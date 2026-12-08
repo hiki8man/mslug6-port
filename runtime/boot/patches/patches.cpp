@@ -10,6 +10,7 @@
 
 namespace dream::boot {
 
+std::unique_ptr<Patch> make_maximum_brightness_patch();
 std::unique_ptr<Patch> make_fast_cart_dma_patch();
 std::unique_ptr<Patch> make_idle_skip_patch();
 std::unique_ptr<Patch> make_fast_section_112_patch();
@@ -17,6 +18,7 @@ std::unique_ptr<Patch> make_fast_section_112_patch();
 namespace {
 
 constexpr std::array kPatchFactories = {
+    make_maximum_brightness_patch,
     make_fast_cart_dma_patch,
     make_idle_skip_patch,
     make_fast_section_112_patch,

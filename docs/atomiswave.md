@@ -60,11 +60,13 @@ CMake target. The registry uses the patch's own key and default for configuratio
 
 | Option | Shipped setting | Effect |
 |---|---|---|
+| `maximum_brightness` | `true` | Enables the game's DIP 3 Maximum Brightness setting. |
 | `fast_cart_dma` | `true` | Shortens cartridge transfers while preserving asynchronous completion. |
 | `idle_skip` | `true` | Advances to the next hardware event when the idle thread repeatedly yields to itself. |
 | `fast_section_112` | `true` | Speeds up the 1-1-2 loading wait in paced windowed runs, until the picture returns. |
 
-`--accurate-load` disables the three loading patches for that run.
+`--accurate-load` disables the three loading patches for that run. The brightness setting is
+independent of loading speed.
 
 ## Where this build stands
 
