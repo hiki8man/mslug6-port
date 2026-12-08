@@ -55,6 +55,7 @@ private:
     static constexpr std::size_t kBlockFrames = 512;  // stereo frames per send
 
     SDL_AudioStream* stream_ = nullptr;
+    bool audio_initialized_ = false;
     std::vector<std::int16_t> block_;
     unsigned rate_ = 44100;
     float rate_ratio_ = 1.0f;

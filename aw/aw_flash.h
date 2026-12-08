@@ -24,6 +24,7 @@ public:
     // An image of exactly kSize bytes, or nothing (an erased chip) when the file is absent.
     bool load(const std::filesystem::path& path, std::string& error);
     bool save(const std::filesystem::path& path) const;
+    void reset_interface() noexcept;
 
     std::uint32_t read(std::uint32_t addr, unsigned size) override;
     void write(std::uint32_t addr, std::uint32_t value, unsigned size) override;

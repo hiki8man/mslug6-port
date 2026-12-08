@@ -20,6 +20,7 @@ bool Sink::open(unsigned rate) {
         error_ = std::string("SDL_InitSubSystem(audio): ") + SDL_GetError();
         return false;
     }
+    audio_initialized_ = true;
     SDL_AudioSpec spec{};
     spec.format = SDL_AUDIO_S16;
     spec.channels = 2;
@@ -27,6 +28,7 @@ bool Sink::open(unsigned rate) {
     stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
     if (!stream_) {
         error_ = std::string("SDL_OpenAudioDeviceStream: ") + SDL_GetError();
+        close();
         return false;
     }
     // A device opened this way starts paused, so that an application can queue something before
@@ -45,6 +47,10 @@ void Sink::close() {
     if (stream_) {
         SDL_DestroyAudioStream(stream_);
         stream_ = nullptr;
+    }
+    if (audio_initialized_) {
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        audio_initialized_ = false;
     }
     block_.clear();
 }

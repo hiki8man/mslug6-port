@@ -27,6 +27,8 @@ public:
     // Returns null and fills `error` when the cart assets are missing or the wrong size.
     static std::unique_ptr<Machine> create(System& sys, const translator::AtomiswaveConfig& cfg,
                                            std::string& error);
+    // Rebuild devices tied to the old system bus. The cartridge and battery-backed data stay live.
+    void attach(System& sys);
     ~Machine();
 
     Machine(const Machine&) = delete;
@@ -47,7 +49,7 @@ public:
 private:
     Machine() = default;
 
-    System* sys_ = nullptr;
+    std::uint8_t key_ = 0;
     std::unique_ptr<CartImage> cart_;
     std::unique_ptr<RomBoard> rom_;
     std::unique_ptr<G1Dma> g1_;

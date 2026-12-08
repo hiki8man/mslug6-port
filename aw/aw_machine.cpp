@@ -65,15 +65,11 @@ bool Sram::save(const std::filesystem::path& path) const {
 std::unique_ptr<Machine> Machine::create(System& sys, const translator::AtomiswaveConfig& cfg,
                                          std::string& error) {
     std::unique_ptr<Machine> m(new Machine);
-    m->sys_ = &sys;
+    m->key_ = cfg.key;
 
     m->cart_ = std::make_unique<CartImage>();
     if (!m->cart_->load(cfg.cart_dir, error))
         return nullptr;
-
-    m->rom_ = std::make_unique<RomBoard>(*m->cart_, cfg.key);
-    m->g1_ = std::make_unique<G1Dma>(sys.sched, sys.holly, sys.memory, *m->rom_);
-    m->board_ = std::make_unique<Board>();
 
     m->flash_ = std::make_unique<Flash>();
     m->sram_ = std::make_unique<Sram>();
@@ -84,22 +80,31 @@ std::unique_ptr<Machine> Machine::create(System& sys, const translator::Atomiswa
         m->flash_path_ = cfg.flash_path;
     }
 
-    // 0x00000000..0x0001FFFF is the BIOS flash (the BIOS ROM window); the uncached mirror at
-    // 0xA0000000 resolves to the same physical range, so mapping the physical window covers both.
-    sys.memory.map_mmio(RomBoard::kBase, RomBoard::kEnd, m->rom_.get());
-    sys.memory.map_mmio(G1Dma::kBase, G1Dma::kEnd, m->g1_.get());
-    sys.memory.map_mmio(Flash::kBase, Flash::kBase + Flash::kSize, m->flash_.get());
-    sys.memory.map_mmio(Board::kBase, Board::kEnd, m->board_.get());
-    m->g2ext_ = std::make_unique<mem::NullRegion>();
-    sys.memory.map_mmio(0x01000000u, 0x02000000u, m->g2ext_.get());
-    // The Atomiswave's battery-backed SRAM (MAME maps 0x00200000..0x0021ffff as RAM). Cart titles
-    // keep task contexts and their file-system cache here; the runtime's default map would answer it
-    // from the console-flash mirror instead.
-    sys.memory.map_mmio(Sram::kBase, Sram::kBase + Sram::kSize, m->sram_.get());
-
+    m->attach(sys);
     std::printf("atomiswave: cart %s (EPR %u KB + 4 MPR banks), board key 0x%02x, MPR offset 0x%08x\n",
                 cfg.cart_dir.string().c_str(), 8u * 1024u, cfg.key, m->rom_->mpr_offset());
     return m;
+}
+
+void Machine::attach(System& sys) {
+    g1_.reset();
+    rom_ = std::make_unique<RomBoard>(*cart_, key_);
+    g1_ = std::make_unique<G1Dma>(sys.sched, sys.holly, sys.memory, *rom_);
+    board_ = std::make_unique<Board>();
+    g2ext_ = std::make_unique<mem::NullRegion>();
+    flash_->reset_interface();
+
+    // 0x00000000..0x0001FFFF is the BIOS flash (the BIOS ROM window); the uncached mirror at
+    // 0xA0000000 resolves to the same physical range, so mapping the physical window covers both.
+    sys.memory.map_mmio(RomBoard::kBase, RomBoard::kEnd, rom_.get());
+    sys.memory.map_mmio(G1Dma::kBase, G1Dma::kEnd, g1_.get());
+    sys.memory.map_mmio(Flash::kBase, Flash::kBase + Flash::kSize, flash_.get());
+    sys.memory.map_mmio(Board::kBase, Board::kEnd, board_.get());
+    sys.memory.map_mmio(0x01000000u, 0x02000000u, g2ext_.get());
+    // The Atomiswave's battery-backed SRAM (MAME maps 0x00200000..0x0021ffff as RAM). Cart titles
+    // keep task contexts and their file-system cache here; the runtime's default map would answer it
+    // from the console-flash mirror instead.
+    sys.memory.map_mmio(Sram::kBase, Sram::kBase + Sram::kSize, sram_.get());
 }
 
 Machine::~Machine() {

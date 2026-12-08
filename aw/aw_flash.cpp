@@ -9,6 +9,11 @@ namespace dream::aw {
 
 Flash::Flash() : data_(kSize, 0xFF) {}
 
+void Flash::reset_interface() noexcept {
+    state_ = State::kArray;
+    autoselect_ = false;
+}
+
 bool Flash::load(const std::filesystem::path& path, std::string& error) {
     std::ifstream f(path, std::ios::binary);
     if (!f) {

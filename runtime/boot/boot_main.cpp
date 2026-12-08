@@ -19,6 +19,7 @@
 #include <ctime>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -89,14 +90,11 @@ void sleep_precise_ns(std::uint64_t ns) noexcept;
 
 namespace {
 
-// When the TOML has an [atomiswave] section the cart machine exists for the whole run: the controls
-// code needs it every frame (the coin switch is board input, not a Maple button), and main() uses it
-// for the shutdown report.
-std::unique_ptr<dream::aw::Machine> g_aw_machine;
-
 struct StopRun {
     const char* why;
 };
+
+struct SoftReset {};
 
 class Mslug6Section112Wait {
 public:
@@ -394,6 +392,8 @@ struct Live {
         std::uint64_t last_render = 0;
     };
 
+    explicit Live(dream::render::vk::Window& host_window) : window(host_window) {}
+
     ~Live() {
         if (window.context().device())
             vkDeviceWaitIdle(window.context().device());
@@ -405,7 +405,7 @@ struct Live {
     bool start(unsigned scale, bool validation, const std::string& title) {
         const std::uint32_t w = kGuestWidth * scale, h = kGuestHeight * scale;
         const float aspect = static_cast<float>(kGuestWidth) / static_cast<float>(kGuestHeight);
-        if (!window.create(title.c_str(), 960, 720, validation, aspect)) {
+        if (!window.context().device() && !window.create(title.c_str(), 960, 720, validation, aspect)) {
             error = window.error();
             return false;
         }
@@ -1004,7 +1004,7 @@ struct Live {
 
     static constexpr std::uint32_t kGuestWidth = 640, kGuestHeight = 480;
 
-    dream::render::vk::Window window;
+    dream::render::vk::Window& window;
     dream::render::vk::Renderer renderer;
     dream::render::vk::Presenter presenter;
     dream::render::DisplayList decoder;
@@ -1526,7 +1526,19 @@ void usage(const char* argv0, std::FILE* out) {
         argv0);
 }
 
-int main(int argc, char** argv) {
+struct BootSession {
+    std::unique_ptr<dream::aw::Machine> atomiswave;
+    std::optional<std::uint32_t> rtc_seconds;
+    std::uint64_t prior_frames = 0, prior_cycles = 0;
+    bool restart = false;
+#ifdef DREAM_WITH_RENDERER
+    dream::render::vk::Window window;
+    std::optional<bool> show_fps;
+    unsigned screenshots = 0, captures = 0;
+#endif
+};
+
+static int run_board(int argc, char** argv, BootSession& session) {
     std::string config, report, sample_file, dump;
     bool stop_on_ta = false;
     // No limit unless one is asked for. A run that stops on its own after a number of frames
@@ -1827,13 +1839,17 @@ int main(int argc, char** argv) {
     // Atomiswave cart: the ROM board, its G1 DMA engine, the BIOS flash and the board window stand
     // in for the GD-ROM side of the Dreamcast hardware. The assets come from [atomiswave].
     if (cfg.atomiswave) {
-        std::string aw_error;
-        g_aw_machine = dream::aw::Machine::create(sys, *cfg.atomiswave, aw_error);
-        if (!g_aw_machine) {
-            std::fprintf(stderr, "%s\n", aw_error.c_str());
-            return 2;
+        if (session.atomiswave) {
+            session.atomiswave->attach(sys);
+        } else {
+            std::string aw_error;
+            session.atomiswave = dream::aw::Machine::create(sys, *cfg.atomiswave, aw_error);
+            if (!session.atomiswave) {
+                std::fprintf(stderr, "%s\n", aw_error.c_str());
+                return 2;
+            }
         }
-        g_aw_machine->set_fast_load(!accurate_load);
+        session.atomiswave->set_fast_load(!accurate_load);
         if (accurate_load)
             std::printf("atomiswave: accurate cart DMA (~7.4 MB/s)\n");
         else
@@ -1932,6 +1948,8 @@ int main(int argc, char** argv) {
     // 0x005F7C00) are stored registers until WP2.5 (AICA DMA) needs them.
     dream::sh4::Dmac dmac(sys.memory);
     dream::holly::SysBlock sysblock(dmac, sys.holly, sys.memory, pvr);
+    if (session.atomiswave)
+        sysblock.on_soft_reset = [] { throw SoftReset{}; };
     sys.memory.map_p4(dream::sh4::Dmac::kBase, dream::sh4::Dmac::kEnd, &dmac);
     sys.memory.map_mmio(dream::holly::SysBlock::kBase, dream::holly::SysBlock::kEnd, &sysblock);
     dream::holly::G2Dma g2(sys.sched, sys.holly, sys.memory);
@@ -2073,15 +2091,16 @@ int main(int argc, char** argv) {
     std::uint64_t recorded = 0;
     Pad last_recorded;
     if (!record_input.empty()) {
-        record_file = std::fopen(record_input.c_str(), "w");
+        record_file = std::fopen(record_input.c_str(), session.rtc_seconds ? "a" : "w");
         if (!record_file) {
             std::fprintf(stderr, "--record-input %s: cannot write it\n", record_input.c_str());
             return 2;
         }
-        std::fprintf(record_file, "# frame buttons rtrigger ltrigger joy_x joy_y joy2_x joy2_y\n");
+        if (!session.rtc_seconds)
+            std::fprintf(record_file, "# frame buttons rtrigger ltrigger joy_x joy_y joy2_x joy2_y\n");
     }
     sys.spg.on_vblank_out = [&] {
-        const std::uint64_t f = sys.spg.frames();
+        const std::uint64_t f = session.prior_frames + sys.spg.frames();
         while (replay_next < replayed.size() && replayed[replay_next].first <= f)
             pad_ptr->state = replayed[replay_next++].second;
         if (!scripted.empty()) {
@@ -2107,7 +2126,7 @@ int main(int argc, char** argv) {
         maple.vblank();
     };
     Mslug6Section112Wait section112(window_mode && !accurate_load && !unthrottled &&
-                                       g_aw_machine && cfg.id == "mslug6",
+                                       session.atomiswave && cfg.id == "mslug6",
                                    std::getenv("DREAM_MSLUG6_112_TRACE") != nullptr);
     dream::aica::Aica* aica_ptr = nullptr;
 #ifdef DREAM_WITH_RENDERER
@@ -2127,12 +2146,12 @@ int main(int argc, char** argv) {
         return state;
     };
     if (window_mode) {
-        live = std::make_unique<Live>();
+        live = std::make_unique<Live>(session.window);
         sysblock.on_texture_dma = [] {
             if (std::getenv("DREAM_TEX_DMA_TRACE"))
                 std::fprintf(stderr, "tex-dma: dirty\n");
         };
-        live->show_fps = start_with_fps;
+        live->show_fps = session.show_fps.value_or(start_with_fps);
         live->shot_presented = shot_presented;
         live->window.set_present_mode(present_mode);
         // The window names the title being run. The config is the only place that name is written
@@ -2143,9 +2162,20 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "window: %s\n", live->error.c_str());
             return 2;
         }
+        if (session.rtc_seconds) {
+            // The window survives a board reset. Clear the previous boot's picture while the
+            // new board starts producing frames.
+            VideoState blank{};
+            blank.regs[0x0E8 / 4] = 8;
+            live->present(blank, 0, 0);
+            live->presented = 0;
+            live->fps_mark = {};
+        }
         live->screenshot_at = screenshot_at;
         live->capture_at = capture_at;
         live->screenshot_every = screenshot_every;
+        live->screenshots = session.screenshots;
+        live->captures = session.captures;
         // After the window, because resolving a binding's name to a code needs SDL initialised.
         live->bindings_path.clear();  // fixed layout: no file is read or written
         live->load_bindings();
@@ -2215,8 +2245,8 @@ int main(int argc, char** argv) {
             }
             // The coin switch is board input, so it follows both the pad's D button (which
             // --press coin@N drives) and the keyboard's coin key (5).
-            if (g_aw_machine) {
-                g_aw_machine->set_coin(0, coin || (pad_ptr->state.buttons & dream::maple::kD) == 0);
+            if (session.atomiswave) {
+                session.atomiswave->set_coin(0, coin || (pad_ptr->state.buttons & dream::maple::kD) == 0);
             }
             if (unthrottled)
                 return;
@@ -2294,9 +2324,9 @@ int main(int argc, char** argv) {
     // The console's clock. Seeded from the host clock so a title shows the right date, but that
     // makes two runs of the same build diverge, and a run that cannot be repeated cannot be
     // compared against another. --rtc-seed fixes it.
-    dream::aica::Rtc aica_rtc((rtc_seed ? static_cast<std::uint32_t>(rtc_seed)
-                                        : static_cast<std::uint32_t>(std::time(nullptr))) +
-                              dream::aica::Rtc::kUnixEpochOffset);
+    const auto initial_rtc = static_cast<std::uint32_t>(rtc_seed ? rtc_seed : std::time(nullptr)) +
+                             dream::aica::Rtc::kUnixEpochOffset;
+    dream::aica::Rtc aica_rtc(session.rtc_seconds.value_or(initial_rtc));
     sys.memory.map_mmio(dream::aica::Rtc::kBase, dream::aica::Rtc::kEnd, &aica_rtc);
     int rtc_tick = -1;
     rtc_tick = sys.sched.add("rtc", [&](std::uint64_t, std::uint64_t) {
@@ -2338,14 +2368,15 @@ int main(int argc, char** argv) {
     FILE* hash_file = nullptr;
     std::uint64_t hashed_frame = ~0ull;
     if (!write_hash.empty()) {
-        hash_file = std::fopen(write_hash.c_str(), "w");
+        hash_file = std::fopen(write_hash.c_str(), session.rtc_seconds ? "a" : "w");
         if (!hash_file) {
             std::fprintf(stderr, "cannot write %s\n", write_hash.c_str());
             return 2;
         }
         sys.memory.hash_writes = true;
         sys.memory.hash_mask_segment = mask_segment;
-        std::fprintf(hash_file, "# frame cycles hash writes\n");
+        std::fprintf(hash_file, "%s", session.rtc_seconds ? "# board reset\n" :
+                                                            "# frame cycles hash writes\n");
     }
     FILE* log_file = nullptr;
     if (!write_log.empty()) {
@@ -2369,8 +2400,8 @@ int main(int argc, char** argv) {
         if (hash_file && sys.spg.frames() != hashed_frame) {
             hashed_frame = sys.spg.frames();
             std::fprintf(hash_file, "%llu %llu %016llx %llu\n",
-                         static_cast<unsigned long long>(hashed_frame),
-                         static_cast<unsigned long long>(now),
+                         static_cast<unsigned long long>(session.prior_frames + hashed_frame),
+                         static_cast<unsigned long long>(session.prior_cycles + now),
                          static_cast<unsigned long long>(sys.memory.write_hash),
                          static_cast<unsigned long long>(sys.memory.writes_hashed));
         }
@@ -2395,9 +2426,9 @@ int main(int argc, char** argv) {
             if (stop_on_unmapped)
                 throw StopRun{"first unmapped memory access"};
         }
-        if (max_frames && sys.spg.frames() >= max_frames)
+        if (max_frames && session.prior_frames + sys.spg.frames() >= max_frames)
             throw StopRun{"frame limit"};
-        if (max_seconds && now >= max_seconds * 200'000'000ull)
+        if (max_seconds && session.prior_cycles + now >= max_seconds * 200'000'000ull)
             throw StopRun{"time limit"};
         sys.sched.request(tick, period);
     });
@@ -2500,6 +2531,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     const char* stop = "returned from the entry function";
+    bool soft_reset = false;
     int rc = 0;
     const auto t0 = std::chrono::steady_clock::now();
     auto guest_stop = t0;
@@ -2531,6 +2563,9 @@ int main(int argc, char** argv) {
                 (void)entry;
                 dream::sh4::run_guest(sys.ctx, sys.memory, cfg.entry);
             }
+        } catch (const SoftReset&) {
+            soft_reset = true;
+            stop = "Atomiswave system reset";
         } catch (const StopRun& s) {
             stop = s.why;
         } catch (const std::exception& e) {
@@ -2574,7 +2609,7 @@ int main(int argc, char** argv) {
             pacing_start = std::chrono::steady_clock::now();
             emulation = std::thread([&] {
                 run_guest();
-                video.close();
+                video.close(soft_reset);
                 guest_done = true;
             });
             while (!guest_done.load() && !close_requested.load()) {
@@ -2604,6 +2639,10 @@ int main(int argc, char** argv) {
             emulation.join();
         if (graphics.joinable())
             graphics.join();
+        if (soft_reset && close_requested.load()) {
+            soft_reset = false;
+            stop = "the window was closed";
+        }
         if (video_failed.load()) {
             stop = "window/render thread fault";
             rc = 1;
@@ -2654,8 +2693,8 @@ int main(int argc, char** argv) {
 #endif
     if (hash_file) {
         std::fprintf(hash_file, "%llu %llu %016llx %llu\n",
-                     static_cast<unsigned long long>(sys.spg.frames()),
-                     static_cast<unsigned long long>(sys.ctx.cycles),
+                     static_cast<unsigned long long>(session.prior_frames + sys.spg.frames()),
+                     static_cast<unsigned long long>(session.prior_cycles + sys.ctx.cycles),
                      static_cast<unsigned long long>(sys.memory.write_hash),
                      static_cast<unsigned long long>(sys.memory.writes_hashed));
         std::fclose(hash_file);
@@ -2689,6 +2728,12 @@ int main(int argc, char** argv) {
             static_cast<unsigned long long>(live->palette_changes));
         if (live->have_frame)
             std::printf("window: last shown %s\n", live->shown.describe().c_str());
+        // Vulkan objects are destroyed now rather than at scope exit, while everything they were
+        // created from is still alive.
+        session.show_fps = live->show_fps;
+        session.screenshots = live->screenshots;
+        session.captures = live->captures;
+        live.reset();
     }
 #endif
     if (!dump_vram.empty()) {
@@ -2846,13 +2891,30 @@ int main(int argc, char** argv) {
         std::ofstream o(report);
         o << text;
     }
-    if (g_aw_machine)
-        g_aw_machine->report();
+    if (session.atomiswave)
+        session.atomiswave->report();
     if (stop_on_ta && !reached_ta && rc == 0)
         rc = 1;
+    if (soft_reset && rc == 0) {
+        session.rtc_seconds = aica_rtc.seconds();
+        session.prior_frames += sys.spg.frames();
+        session.prior_cycles += sys.ctx.cycles;
+        session.restart = true;
+        std::printf("atomiswave: SB_SFRES reboot at frame %llu\n",
+                    static_cast<unsigned long long>(session.prior_frames));
+    }
     return rc;
 }
 
+int main(int argc, char** argv) {
+    BootSession session;
+    for (;;) {
+        session.restart = false;
+        const int status = run_board(argc, argv, session);
+        if (!session.restart)
+            return status;
+    }
+}
 
 
 
