@@ -61,9 +61,37 @@ add_custom_command(
   COMMENT "Translating Metal Slug 6 and splitting the unit"
   VERBATIM)
 
+# The 1-1-2 idle patch returns normally along this call chain to the SH-4 dispatcher.
+# Instrument a second copy of the shard so changes to the guards only rebuild this unit.
+set(_guard_calls ${DREAM_ROOT}/tools/guard_guest_calls.py)
+set(_idle_input ${_gen}/mslug6_part_00.cpp)
+set(_idle_unit ${_gen}/mslug6_part_00_idle.cpp)
+add_custom_command(
+  OUTPUT ${_idle_unit}
+  COMMAND ${Python3_EXECUTABLE} ${_guard_calls} ${_idle_input} ${_idle_unit}
+          8c01c64a:8c01c4b4 8c01c4dc:8c01c3cc 8c01c412:8c037778
+  DEPENDS ${_guard_calls} ${_idle_input}
+  COMMENT "Adding return guards for the Metal Slug 6 idle thread"
+  VERBATIM)
+set(_boot_parts ${_part_units})
+list(REMOVE_ITEM _boot_parts ${_idle_input})
+list(PREPEND _boot_parts ${_idle_unit})
+
+# Let ADXF process a completed archive read before ADXF_GetPtStat polls the partition.
+set(_archive_input ${_gen}/mslug6_part_07.cpp)
+set(_archive_unit ${_gen}/mslug6_part_07_archive.cpp)
+add_custom_command(
+  OUTPUT ${_archive_unit}
+  COMMAND ${Python3_EXECUTABLE} ${_guard_calls} ${_archive_input} ${_archive_unit}
+          8c0d718a:8c0182c8 --before-hook dream::boot::poll_section_112_archive
+  DEPENDS ${_guard_calls} ${_archive_input}
+  COMMENT "Adding the Metal Slug 6 map archive poll hook"
+  VERBATIM)
+string(REPLACE "${_archive_input}" "${_archive_unit}" _boot_parts "${_boot_parts}")
+
 add_executable(mslug6_boot
   ${DREAM_ROOT}/runtime/boot/boot_main.cpp
-  ${_part_units}
+  ${_boot_parts}
   ${_reloc_units}
   ${DREAM_ROOT}/aw/aw_rom_board.cpp
   ${DREAM_ROOT}/aw/g1_dma.cpp
@@ -83,6 +111,6 @@ if(TARGET dream_audio)
 endif()
 dream_target_defaults(mslug6_boot)
 if(NOT MSVC)
-  set_source_files_properties(${_part_units} PROPERTIES COMPILE_OPTIONS "-O1")
+  set_source_files_properties(${_boot_parts} PROPERTIES COMPILE_OPTIONS "-O1")
 endif()
 

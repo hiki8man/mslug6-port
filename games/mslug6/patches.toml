@@ -3,4 +3,4 @@
 maximum_brightness = true  # Enable the game's DIP 3 Maximum Brightness setting.
 fast_cart_dma = true       # Shorten cartridge DMA while keeping the asynchronous completion.
 idle_skip = true           # Advance to the next event when the idle thread repeatedly yields to itself.
-fast_section_112 = true     # Fast-forward the 1-1-2 wait in paced windowed mode.
+fast_section_112 = true     # Optimize 1-1-2 idle returns and process the completed map read sooner.

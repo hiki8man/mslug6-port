@@ -13,7 +13,7 @@ namespace dream::boot {
 std::unique_ptr<Patch> make_maximum_brightness_patch();
 std::unique_ptr<Patch> make_fast_cart_dma_patch();
 std::unique_ptr<Patch> make_idle_skip_patch();
-std::unique_ptr<Patch> make_fast_section_112_patch();
+std::unique_ptr<Patch> make_section_112_patch();
 
 namespace {
 
@@ -21,7 +21,7 @@ constexpr std::array kPatchFactories = {
     make_maximum_brightness_patch,
     make_fast_cart_dma_patch,
     make_idle_skip_patch,
-    make_fast_section_112_patch,
+    make_section_112_patch,
 };
 
 using PatchSettings = std::map<std::string, bool, std::less<>>;
@@ -108,44 +108,32 @@ bool Patches::configure(const std::filesystem::path& game_config, const PatchOpt
     }
     if (has_patch_config)
         std::printf("mslug6 patches:%s\n", status.c_str());
-    update_fast_forwarding();
     return true;
 }
 
 void Patches::on_machine_ready(System& sys, aw::Machine* atomiswave) {
     for (auto& patch : patches_)
         patch->on_machine_ready(sys, atomiswave);
-    update_fast_forwarding();
 }
 
 void Patches::on_guest_vblank(System& sys) {
     for (auto& patch : patches_)
         patch->on_guest_vblank(sys);
-    update_fast_forwarding();
 }
 
 void Patches::on_window_vblank(System& sys, const aica::Aica* aica) {
     for (auto& patch : patches_)
         patch->on_window_vblank(sys, aica);
-    update_fast_forwarding();
 }
 
 void Patches::on_display_render(std::uint64_t frame) {
     for (auto& patch : patches_)
         patch->on_display_render(frame);
-    update_fast_forwarding();
 }
 
 void Patches::on_run_stopped(std::uint64_t frame) {
     for (auto& patch : patches_)
         patch->on_run_stopped(frame);
-    fast_forwarding_ = false;
-}
-
-void Patches::update_fast_forwarding() noexcept {
-    fast_forwarding_ = std::ranges::any_of(patches_, [](const auto& patch) {
-        return patch->fast_forwarding();
-    });
 }
 
 }  // namespace dream::boot

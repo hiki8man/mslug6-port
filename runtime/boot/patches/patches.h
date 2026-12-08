@@ -40,14 +40,9 @@ public:
     void on_window_vblank(System& sys, const aica::Aica* aica);
     void on_display_render(std::uint64_t frame);
     void on_run_stopped(std::uint64_t frame);
-    bool fast_forwarding() const noexcept { return fast_forwarding_; }
 
 private:
-    void update_fast_forwarding() noexcept;
-
     std::vector<std::unique_ptr<Patch>> patches_;
-    // Cache the aggregate request for the per-sample audio callback.
-    bool fast_forwarding_ = false;
 };
 
 }  // namespace dream::boot

@@ -65,9 +65,9 @@ add_subdirectory(translator)
 add_library(dream_boot_patches STATIC
   runtime/boot/patches/patches.cpp
   runtime/boot/patches/fast_cart_dma.cpp
-  runtime/boot/patches/fast_section_112.cpp
   runtime/boot/patches/idle_skip.cpp
   runtime/boot/patches/maximum_brightness.cpp
+  runtime/boot/patches/section_112.cpp
 )
 target_include_directories(dream_boot_patches PRIVATE ${DREAM_ROOT})
 target_link_libraries(dream_boot_patches PRIVATE dream::runtime dream::toml dream::translator)

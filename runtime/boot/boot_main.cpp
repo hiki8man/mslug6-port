@@ -2184,24 +2184,17 @@ static int run_board(int argc, char** argv, BootSession& session) {
         // Real time, so the title runs at the speed it was written for. The guest clock is the
         // reference: sleep only while ahead of it, never speed anything up to catch up, because a
         // frame that took too long is gone and pretending otherwise makes the audio stutter.
-        // Wall-clock time the guest was stopped for, which the pacing below owes back. Without it
-        // the run would sprint to catch up the moment the binding screen closed.
+        // Adjust the wall-clock target after a host stall.
         auto paused_for = std::chrono::steady_clock::duration::zero();
-        bool published_blank = false;
         auto previous_vblank = std::move(sys.spg.on_vblank_out);
-        sys.spg.on_vblank_out = [&, previous_vblank, paused_for, published_blank]() mutable {
+        sys.spg.on_vblank_out = [&, previous_vblank, paused_for]() mutable {
             if (close_requested.load())
                 throw StopRun{"the window was closed"};
             if (previous_vblank)
                 previous_vblank();
             patches.on_window_vblank(sys, aica_ptr);
-            const bool turbo_now = patches.fast_forwarding();
             video.guest_cycles.store(sys.ctx.cycles);
-            const bool blank = (pvr.reg(0x0E8) & 8u) != 0;
-            if (!turbo_now || blank != published_blank) {
-                video.scan_out(snapshot());
-                published_blank = blank;
-            }
+            video.scan_out(snapshot());
             bool coin = false;
             auto input = video.read_input(coin);
             // Scripted presses win while they are held, so --press still works with a window open.
@@ -2223,15 +2216,6 @@ static int run_board(int argc, char** argv, BootSession& session) {
                 pacing_start + paused_for +
                 std::chrono::duration_cast<std::chrono::steady_clock::duration>(guest);
             const auto now = std::chrono::steady_clock::now();
-            if (turbo_now) {
-                // Re-anchor so normal 60 FPS pacing resumes immediately without sleeping back the
-                // fast-forwarded loading frames.
-                if (target > now)
-                    paused_for -= (target - now);
-                else if (now > target + std::chrono::milliseconds(50))
-                    paused_for += (now - target);
-                return;
-            }
             if (target > now && target - now < std::chrono::seconds(1)) {
                 const auto ns =
                     std::chrono::duration_cast<std::chrono::nanoseconds>(target - now).count();
@@ -2310,8 +2294,7 @@ static int run_board(int argc, char** argv, BootSession& session) {
     aica.on_sample = [&](std::int16_t l, std::int16_t r) {
         ++arm_pcs[aica.arm.next_pc()];
 #ifdef DREAM_WITH_AUDIO
-        if (!patches.fast_forwarding())
-            sink.push(l, r);
+        sink.push(l, r);
 #endif
         if (!wav.empty() && pcm.size() < 44100u * 2u * 600u) {  // cap at ten minutes
             pcm.push_back(l);

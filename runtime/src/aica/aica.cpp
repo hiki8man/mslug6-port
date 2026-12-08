@@ -8,13 +8,7 @@ namespace {
 constexpr bool is_dsp_state_register(std::uint32_t offset) noexcept {
     return offset >= 0x4000u && offset < 0x4580u;
 }
-
-bool g_audio_paused = false;
 }  // namespace
-
-void set_audio_paused(bool paused) noexcept {
-    g_audio_paused = paused;
-}
 
 Aica::Aica(sched::Scheduler& sched, holly::Intc& holly, mem::DcMemory& memory)
     : arm(*this),
@@ -24,8 +18,7 @@ Aica::Aica(sched::Scheduler& sched, holly::Intc& holly, mem::DcMemory& memory)
       memory_(memory) {
     reset();
     event_ = sched_.add("aica.sample", [this](std::uint64_t, std::uint64_t) {
-        if (!g_audio_paused)
-            sample_tick();
+        sample_tick();
         sched_.request(event_, kSh4CyclesPerSample);
     });
     sched_.request(event_, kSh4CyclesPerSample);
