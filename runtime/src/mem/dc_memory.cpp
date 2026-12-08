@@ -29,6 +29,14 @@ bool consume_vram_dirty_pages(std::uint64_t out[32]) noexcept {
     return any != 0;
 }
 
+void mark_vram_dirty_range(std::uint32_t begin, std::uint32_t end) noexcept {
+    const auto limit = std::min(end, DcMemory::kVramSize);
+    if (begin >= limit)
+        return;
+    for (auto at = begin & ~0xFFFu; at < limit; at += 4096u)
+        mark_vram_dirty_page(at);
+}
+
 // ---- FaultLog ----------------------------------------------------------------------------------
 
 void FaultLog::record(std::uint32_t addr, unsigned size, bool write) {

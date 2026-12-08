@@ -6,13 +6,13 @@
 // then shown correctly without the renderer knowing anything about it, and double buffering works
 // because the guest nominates the buffer rather than the renderer guessing.
 //
-// One texture, one fullscreen triangle. The image keeps the guest's aspect ratio inside whatever
-// the window happens to be, so a resized window letterboxes instead of stretching.
+// One texture, one triangle restricted to the centred viewport.
 #pragma once
 
+#include <array>
 #include <cstdint>
-#include <functional>
 #include <string>
+#include <string_view>
 
 #include "dream/render/vk/context.h"
 #include "dream/render/vk/resources.h"
@@ -34,28 +34,19 @@ public:
 
     // Uploads one decoded framebuffer. `rgba` is width * height pixels, row 0 at the top. Call
     // outside the render pass: it records a copy. A changed size reallocates the image.
-    //
-    // `decorate`, when given, is called with the frame already copied into the staging buffer and
-    // before it is handed to the GPU, so an overlay can be composited in place. Doing it here
-    // rather than in the caller saves copying the whole frame a second time to change a corner of
-    // it, and leaves the caller's own buffer untouched: what it hands in is still the guest's
-    // picture, which is what a screenshot wants.
     bool upload(VkCommandBuffer cmd, const std::uint32_t* rgba, std::uint32_t width,
-                std::uint32_t height,
-                const std::function<void(std::uint32_t* pixels, std::uint32_t width,
-                                         std::uint32_t height)>& decorate = {});
+                std::uint32_t height);
     // Binds an existing GPU image view (already in VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, e.g.
     // Offscreen::colour_view()) for direct sampling in draw(), avoiding any CPU-side staging copy.
     bool bind_external(VkImageView view, std::uint32_t width, std::uint32_t height);
-    // Draws the uploaded or bound image, fitted to `target`. Call inside the window's render pass.
+    static constexpr std::size_t kMaxExternalViews = 8;
+    // Draws inside a viewport fitted to `target` using the guest's native display dimensions.
+    // The optional counter is composited in the fragment shader. Call inside the render pass.
     // False when nothing has been uploaded/bound yet, which leaves the cleared background showing.
-    bool draw(VkCommandBuffer cmd, VkExtent2D target);
+    bool draw(VkCommandBuffer cmd, VkExtent2D target, VkExtent2D guest,
+              std::string_view counter = {});
 
-    // The sampler's own filter, which now only decides how a *magnified* image is stretched: the
-    // guest's pixels shown as pixels, or blurred between them. Minification no longer goes through
-    // it at all -- draw() measures how many source pixels each drawn pixel covers and the fragment
-    // shader averages them, so --scale finally produces the anti-aliasing it was already paying
-    // for.
+    // Force linear filtering even at an exact integer pixel scale.
     bool smooth = false;
 
     const std::string& error() const noexcept { return error_; }
@@ -70,10 +61,13 @@ private:
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     VkDescriptorSet set_ = VK_NULL_HANDLE;
+    struct ExternalImage {
+        VkImageView view = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+    };
+    std::array<ExternalImage, kMaxExternalViews> external_images_{};
     VkDescriptorSet ext_set_ = VK_NULL_HANDLE;
-    VkImageView bound_ext_view_ = VK_NULL_HANDLE;
     std::uint32_t ext_width_ = 0, ext_height_ = 0;
-    bool use_external_ = false;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
     VkSampler sampler_ = VK_NULL_HANDLE;

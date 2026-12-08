@@ -1,7 +1,10 @@
 // See present.h.
 #include "dream/render/vk/present.h"
 
-#include <cstring>
+#include <algorithm>
+
+#include "dream/render/overlay.h"
+#include "dream/render/presentation.h"
 
 #include "present_frag.h"
 #include "present_vert.h"
@@ -10,12 +13,19 @@ namespace dream::render::vk {
 
 namespace {
 
+constexpr std::size_t kMaxCounterCharacters = 18;
+constexpr auto kMaxCounterPixels = kMaxCounterCharacters * kCellWidth * kGlyphHeight;
+
 struct PushConstants {
-    float scale[2];
-    float offset[2];
-    float texel[2];  // one source texel in texture coordinates
-    float taps[2];   // source texels per output pixel, per axis; 1 or less when magnifying
+    float texel[2];
+    float taps[2];
+    float counter_grid[2];
+    std::uint32_t nearest;
+    std::uint32_t counter_width;
+    // One bit per text pixel, tightly packed in row order. No texture upload is needed.
+    std::uint32_t counter_mask[(kMaxCounterPixels + 31) / 32];
 };
+static_assert(sizeof(PushConstants) == 128);  // Vulkan's guaranteed push-constant size
 
 VkShaderModule make_module(VkDevice device, const std::uint32_t* code, std::size_t bytes) {
     VkShaderModuleCreateInfo ci{};
@@ -51,33 +61,29 @@ bool Presenter::create(Context& ctx, VkRenderPass render_pass) {
         error_ = "vkCreateDescriptorSetLayout failed for the presenter";
         return false;
     }
-    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2};
+    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1 + kMaxExternalViews};
     VkDescriptorPoolCreateInfo dpci{};
     dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    dpci.maxSets = 2;
+    dpci.maxSets = size.descriptorCount;
     dpci.poolSizeCount = 1;
     dpci.pPoolSizes = &size;
     if (vkCreateDescriptorPool(dev, &dpci, nullptr, &pool_) != VK_SUCCESS) {
         error_ = "vkCreateDescriptorPool failed for the presenter";
         return false;
     }
-    VkDescriptorSetLayout layouts[2] = {set_layout_, set_layout_};
-    VkDescriptorSet sets[2]{};
     VkDescriptorSetAllocateInfo dsai{};
     dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
     dsai.descriptorPool = pool_;
-    dsai.descriptorSetCount = 2;
-    dsai.pSetLayouts = layouts;
-    if (vkAllocateDescriptorSets(dev, &dsai, sets) != VK_SUCCESS) {
+    dsai.descriptorSetCount = 1;
+    dsai.pSetLayouts = &set_layout_;
+    if (vkAllocateDescriptorSets(dev, &dsai, &set_) != VK_SUCCESS) {
         error_ = "vkAllocateDescriptorSets failed for the presenter";
         return false;
     }
-    set_ = sets[0];
-    ext_set_ = sets[1];
 
     VkSamplerCreateInfo sci{};
     sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-    sci.magFilter = smooth ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    sci.magFilter = VK_FILTER_LINEAR;
     sci.minFilter = sci.magFilter;
     sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
     sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -89,10 +95,7 @@ bool Presenter::create(Context& ctx, VkRenderPass render_pass) {
         return false;
     }
 
-    // Both stages share one range: the vertex shader fits the quad, the fragment shader
-    // resolves with it.
-    VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                              sizeof(PushConstants)};
+    VkPushConstantRange range{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PushConstants)};
     VkPipelineLayoutCreateInfo plci{};
     plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     plci.setLayoutCount = 1;
@@ -219,10 +222,9 @@ void Presenter::destroy() {
     sampler_ = VK_NULL_HANDLE;
     pool_ = VK_NULL_HANDLE;
     set_ = VK_NULL_HANDLE;
+    external_images_ = {};
     ext_set_ = VK_NULL_HANDLE;
-    bound_ext_view_ = VK_NULL_HANDLE;
     ext_width_ = ext_height_ = 0;
-    use_external_ = false;
     set_layout_ = VK_NULL_HANDLE;
     staging_.destroy();
     ctx_ = nullptr;
@@ -296,9 +298,8 @@ bool Presenter::ensure_image(std::uint32_t width, std::uint32_t height) {
     return true;
 }
 
-bool Presenter::upload(
-    VkCommandBuffer cmd, const std::uint32_t* rgba, std::uint32_t width, std::uint32_t height,
-    const std::function<void(std::uint32_t*, std::uint32_t, std::uint32_t)>& decorate) {
+bool Presenter::upload(VkCommandBuffer cmd, const std::uint32_t* rgba, std::uint32_t width,
+                       std::uint32_t height) {
     if (!ctx_ || !rgba || width == 0 || height == 0)
         return false;
     if (!ensure_image(width, height))
@@ -309,8 +310,6 @@ bool Presenter::upload(
         return false;
     }
     staging_.write(rgba, static_cast<std::size_t>(bytes));
-    if (decorate)
-        decorate(static_cast<std::uint32_t*>(staging_.mapped()), width, height);
 
     // The image was either just created (undefined) or read by the fragment shader last frame.
     // Either way it becomes a transfer destination, and the copy waits for that read to finish.
@@ -343,70 +342,98 @@ bool Presenter::upload(
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &to_read);
     uploaded_ = true;
-    use_external_ = false;
+    ext_set_ = VK_NULL_HANDLE;
     return true;
 }
 
 bool Presenter::bind_external(VkImageView view, std::uint32_t width, std::uint32_t height) {
-    if (!ctx_ || !ext_set_ || view == VK_NULL_HANDLE || width == 0 || height == 0)
+    if (!ctx_ || view == VK_NULL_HANDLE || width == 0 || height == 0)
         return false;
-    if (view != bound_ext_view_) {
+    // Each view keeps its own descriptor so this never rewrites a set in a pending command buffer.
+    auto image = std::find_if(external_images_.begin(), external_images_.end(),
+                              [view](const ExternalImage& entry) {
+                                  return entry.view == view || entry.view == VK_NULL_HANDLE;
+                              });
+    if (image == external_images_.end())
+        return false;
+    if (image->view == VK_NULL_HANDLE) {
+        VkDescriptorSetAllocateInfo dsai{};
+        dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        dsai.descriptorPool = pool_;
+        dsai.descriptorSetCount = 1;
+        dsai.pSetLayouts = &set_layout_;
+        if (vkAllocateDescriptorSets(ctx_->device(), &dsai, &image->set) != VK_SUCCESS)
+            return false;
         VkDescriptorImageInfo dii{};
         dii.sampler = sampler_;
         dii.imageView = view;
         dii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         VkWriteDescriptorSet write{};
         write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstSet = ext_set_;
+        write.dstSet = image->set;
         write.dstBinding = 0;
         write.descriptorCount = 1;
         write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         write.pImageInfo = &dii;
         vkUpdateDescriptorSets(ctx_->device(), 1, &write, 0, nullptr);
-        bound_ext_view_ = view;
+        image->view = view;
     }
     ext_width_ = width;
     ext_height_ = height;
-    use_external_ = true;
+    ext_set_ = image->set;
     return true;
 }
 
-bool Presenter::draw(VkCommandBuffer cmd, VkExtent2D target) {
-    const bool ready = use_external_ ? (bound_ext_view_ != VK_NULL_HANDLE) : uploaded_;
-    const std::uint32_t src_w = use_external_ ? ext_width_ : width_;
-    const std::uint32_t src_h = use_external_ ? ext_height_ : height_;
-    if (!ready || !pipeline_ || src_w == 0 || src_h == 0 || target.width == 0 || target.height == 0)
+bool Presenter::draw(VkCommandBuffer cmd, VkExtent2D target, VkExtent2D guest,
+                     std::string_view counter) {
+    const bool ready = ext_set_ || uploaded_;
+    const std::uint32_t src_w = ext_set_ ? ext_width_ : width_;
+    const std::uint32_t src_h = ext_set_ ? ext_height_ : height_;
+    if (!ready || !pipeline_ || src_w == 0 || src_h == 0)
         return false;
-    // Fit the guest's aspect ratio inside the window: shrink whichever axis has room to spare.
-    const float image_aspect = static_cast<float>(src_w) / static_cast<float>(src_h);
-    const float target_aspect =
-        static_cast<float>(target.width) / static_cast<float>(target.height);
-    PushConstants push{{1.0f, 1.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, {1.0f, 1.0f}};
-    if (target_aspect > image_aspect)
-        push.scale[0] = image_aspect / target_aspect;
-    else
-        push.scale[1] = target_aspect / image_aspect;
+    const auto rect = fit_presentation(target.width, target.height, guest.width, guest.height);
+    if (rect.width == 0 || rect.height == 0)
+        return false;
 
-    // How many source pixels each drawn pixel covers. --scale draws the guest's 640x480 at a
-    // multiple of that and the window is usually smaller than the result, so this is normally
-    // above 1 and the fragment shader averages rather than picking one sample out of several.
-    // Measured against the drawn area rather than the whole window, because letterboxing means
-    // they are not the same thing.
-    const float drawn_w = static_cast<float>(target.width) * push.scale[0];
-    const float drawn_h = static_cast<float>(target.height) * push.scale[1];
-    push.texel[0] = 1.0f / static_cast<float>(src_w);
-    push.texel[1] = 1.0f / static_cast<float>(src_h);
-    if (drawn_w > 0.0f)
-        push.taps[0] = static_cast<float>(src_w) / drawn_w;
-    if (drawn_h > 0.0f)
-        push.taps[1] = static_cast<float>(src_h) / drawn_h;
+    // The fullscreen triangle extends beyond the viewport. Clip it to the same rectangle so
+    // the surrounding pixels retain the render pass's clear colour.
+    const VkViewport viewport{static_cast<float>(rect.x), static_cast<float>(rect.y),
+                              static_cast<float>(rect.width), static_cast<float>(rect.height),
+                              0.0f, 1.0f};
+    const VkRect2D scissor{{static_cast<std::int32_t>(rect.x), static_cast<std::int32_t>(rect.y)},
+                           {rect.width, rect.height}};
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-    VkDescriptorSet active_set = use_external_ ? ext_set_ : set_;
+    PushConstants push{
+        {1.0f / static_cast<float>(src_w), 1.0f / static_cast<float>(src_h)},
+        {static_cast<float>(src_w) / static_cast<float>(rect.width),
+         static_cast<float>(src_h) / static_cast<float>(rect.height)},
+        {static_cast<float>(guest.width) / 2.0f, static_cast<float>(guest.height) / 2.0f},
+        !smooth && rect.width % src_w == 0 && rect.height % src_h == 0 ? 1u : 0u,
+        0,
+        {},
+    };
+    if (!counter.empty()) {
+        const auto text = counter.substr(0, kMaxCounterCharacters);
+        const unsigned width = text_width(text, 1);
+        std::array<std::uint32_t, kMaxCounterPixels> glyphs{};
+        TextStyle style;
+        style.bg = 0;
+        style.scale = 1;
+        draw_text(glyphs.data(), width, width, kGlyphHeight, 0, 0, text, style);
+        push.counter_width = width;
+        for (unsigned i = 0; i < width * kGlyphHeight; ++i) {
+            if (glyphs[i])
+                push.counter_mask[i / 32] |= 1u << (i % 32);
+        }
+    }
+
+    VkDescriptorSet active_set = ext_set_ ? ext_set_ : set_;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &active_set, 0,
                             nullptr);
-    vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                       sizeof push, &push);
+    vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     return true;
 }

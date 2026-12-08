@@ -8,6 +8,7 @@
 // Exit code 0 when the run reached the requested stop (the first TA FIFO write with --stop-on-ta,
 // otherwise the frame or time limit), 1 on a fault, 2 on a setup error.
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -18,6 +19,7 @@
 #include <ctime>
 #include <fstream>
 #include <iterator>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -46,13 +48,18 @@
 #include "dream/audio/sink.h"
 #endif
 #ifdef DREAM_WITH_RENDERER
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <future>
+#include <mutex>
 #include <thread>
+#include <variant>
 
 #include "dream/render/background.h"
 #include "dream/render/display_list.h"
 #include "dream/render/framebuffer.h"
 #include "dream/render/input_menu.h"
-#include "dream/render/overlay.h"
 #include "dream/render/vk/offscreen.h"
 #include "dream/render/vk/present.h"
 #include "dream/render/vk/renderer.h"
@@ -61,6 +68,7 @@
 
 namespace dream::mem {
 bool consume_vram_dirty_pages(std::uint64_t out[32]) noexcept;
+void mark_vram_dirty_range(std::uint32_t begin, std::uint32_t end) noexcept;
 }  // namespace dream::mem
 
 namespace dream::sh4 {
@@ -215,25 +223,200 @@ void print_guest_backtrace() {
 // written region can be worked out precisely enough to be safe, --framebuffer-writeback turns it
 // on and the default leaves video memory alone. Flycast reaches the same conclusion from the other
 // direction: its framebuffer emulation is off unless a title needs it.
+constexpr unsigned kVideoPageSize = 4096;
+using VideoPage = std::array<std::uint8_t, kVideoPageSize>;
+using VideoPages = std::array<std::shared_ptr<const VideoPage>,
+                              dream::mem::DcMemory::kVramSize / kVideoPageSize>;
+
+// Published frames own their view of VRAM. Clean pages can be shared even when the consumer
+// skips a frame. The dirty bitmap and live VRAM belong to the emulation thread.
+class VideoSnapshots {
+public:
+    std::shared_ptr<const VideoPages> capture(dream::mem::DcMemory& memory) {
+        std::uint64_t dirty[32];
+        if (!dream::mem::consume_vram_dirty_pages(dirty) && pages_)
+            return pages_;
+        auto next = pages_ ? std::make_shared<VideoPages>(*pages_) : std::make_shared<VideoPages>();
+        for (std::size_t i = 0; i < next->size(); ++i) {
+            if (pages_ && !(dirty[i / 64] & (1ull << (i % 64))))
+                continue;
+            auto page = std::make_shared<VideoPage>();
+            std::memcpy(page->data(), memory.vram() + i * kVideoPageSize, kVideoPageSize);
+            (*next)[i] = std::move(page);
+        }
+        pages_ = std::move(next);
+        return pages_;
+    }
+
+private:
+    std::shared_ptr<const VideoPages> pages_;
+};
+
+struct VideoState {
+    std::array<std::uint32_t, 0x2000 / sizeof(std::uint32_t)> regs;
+    std::shared_ptr<const VideoPages> pages;
+    std::uint64_t frame;
+};
+
+struct VideoRender {
+    VideoState state;
+    std::vector<std::uint32_t> stream;
+    std::uint32_t address;
+    dream::mem::DcMemory* writeback = nullptr;  // borrowed while the producer waits
+    std::shared_ptr<std::promise<bool>> done;
+};
+
+using VideoWork = std::variant<VideoRender, VideoState>;
+
+class VideoQueue {
+public:
+    enum Request : unsigned { ToggleFps = 1, Screenshot = 2, Capture = 4 };
+    bool enqueue(VideoRender draw) {
+        std::lock_guard lock(mutex_);
+        if (closed_)
+            return false;
+        if (!draw.done) {
+            // Keep the writes feeding a pending scanout ahead of it. Within the next group,
+            // an ordinary draw to the same address replaces the older queued draw.
+            for (auto i = jobs_.end(); i != jobs_.begin();) {
+                --i;
+                const auto* older = std::get_if<VideoRender>(&*i);
+                if (!older || older->done)
+                    break;
+                if (older->address == draw.address) {
+                    jobs_.erase(i);
+                    ++skipped_renders;
+                    break;
+                }
+            }
+        }
+        constexpr auto max_pending = dream::render::vk::Presenter::kMaxExternalViews + 1;
+        if (jobs_.size() >= max_pending) {
+            const auto discard = std::find_if(jobs_.begin(), jobs_.end(), [](const VideoWork& job) {
+                const auto* render = std::get_if<VideoRender>(&job);
+                return render && !render->done;
+            });
+            if (discard != jobs_.end()) {
+                jobs_.erase(discard);
+                ++skipped_renders;
+            }
+        }
+        jobs_.emplace_back(std::move(draw));
+        ready_.notify_one();
+        return true;
+    }
+
+    void scan_out(VideoState display) {
+        std::lock_guard lock(mutex_);
+        if (closed_)
+            return;
+        const auto superseded = std::erase_if(jobs_, [](const VideoWork& job) {
+            return std::holds_alternative<VideoState>(job);
+        });
+        skipped_presents += superseded;
+        if (superseded) {
+            // The old scanout no longer needs the writes on either side of it. Keep the newest
+            // ordinary draw to each address, so a slow renderer does not replay a stale backlog.
+            std::array<std::uint32_t, dream::render::vk::Presenter::kMaxExternalViews + 1> retained{};
+            auto end = retained.begin();
+            for (auto i = jobs_.end(); i != jobs_.begin();) {
+                --i;
+                const auto& draw = std::get<VideoRender>(*i);
+                if (draw.done)
+                    break;
+                if (std::find(retained.begin(), end, draw.address) != end) {
+                    i = jobs_.erase(i);
+                    ++skipped_renders;
+                } else {
+                    *end++ = draw.address;
+                }
+            }
+        }
+        jobs_.emplace_back(std::move(display));
+        ready_.notify_one();
+    }
+
+    bool take(VideoWork& work) {
+        std::unique_lock lock(mutex_);
+        ready_.wait(lock, [&] { return closed_ || !jobs_.empty(); });
+        if (jobs_.empty())
+            return false;
+        work = std::move(jobs_.front());
+        jobs_.pop_front();
+        return true;
+    }
+
+    void close(bool discard = false) {
+        std::lock_guard lock(mutex_);
+        closed_ = true;
+        if (discard)
+            jobs_.clear();
+        ready_.notify_one();
+    }
+
+    void publish_input(const dream::maple::ControllerState& pad, bool coin) {
+        std::lock_guard lock(input_mutex_);
+        pressed_ |= static_cast<std::uint16_t>(input_.buttons & ~pad.buttons);
+        coin_pressed_ |= !coin_ && coin;
+        input_ = pad;
+        coin_ = coin;
+    }
+
+    dream::maple::ControllerState read_input(bool& coin) {
+        std::lock_guard lock(input_mutex_);
+        auto pad = input_;
+        pad.buttons &= static_cast<std::uint16_t>(~pressed_);
+        pressed_ = 0;
+        coin = coin_ || coin_pressed_;
+        coin_pressed_ = false;
+        return pad;
+    }
+
+    std::uint64_t skipped_renders = 0, skipped_presents = 0;
+    std::atomic<std::uint64_t> guest_cycles{0};
+    std::atomic<unsigned> requests{0};
+
+private:
+    std::mutex mutex_, input_mutex_;
+    std::condition_variable ready_;
+    std::deque<VideoWork> jobs_;
+    bool closed_ = false;
+    dream::maple::ControllerState input_{};
+    std::uint16_t pressed_ = 0;
+    bool coin_ = false, coin_pressed_ = false;
+};
+
 struct Live {
-    Live(dream::mem::DcMemory& memory, const dream::pvr::Core& pvr) : memory_(memory), pvr_(pvr) {}
+    struct RenderedTarget {
+        dream::render::vk::Offscreen image;
+        std::vector<std::uint32_t> stream;
+        std::uint32_t address = 0;
+        std::uint64_t last_render = 0;
+    };
+
+    ~Live() {
+        if (window.context().device())
+            vkDeviceWaitIdle(window.context().device());
+    }
 
     // `scale` multiplies the resolution the geometry is drawn at. The frame is resampled back to
     // the guest's own framebuffer on the way into video memory, so a higher setting sharpens the
     // geometry without lying to the guest about the size of its screen.
     bool start(unsigned scale, bool validation, const std::string& title) {
         const std::uint32_t w = kGuestWidth * scale, h = kGuestHeight * scale;
-        if (!window.create(title.c_str(), 960, 720, validation)) {
+        const float aspect = static_cast<float>(kGuestWidth) / static_cast<float>(kGuestHeight);
+        if (!window.create(title.c_str(), 960, 720, validation, aspect)) {
             error = window.error();
             return false;
         }
-        if (!offscreen.create(window.context(), w, h)) {
-            error = offscreen.error();
+        auto& first = targets_.front().image;
+        if (!first.create(window.context(), w, h)) {
+            error = first.error();
             return false;
         }
         // The renderer's pipelines are built against the offscreen render pass, not the window's:
         // that is where the geometry is drawn.
-        if (!renderer.create(window.context(), offscreen.render_pass())) {
+        if (!renderer.create(window.context(), first.render_pass())) {
             error = renderer.error();
             return false;
         }
@@ -241,132 +424,141 @@ struct Live {
             error = presenter.error();
             return false;
         }
-        renderer.set_memory(memory_.vram(), dream::mem::DcMemory::kVramSize,
-                            pvr_.reg_block() + 0x1000 / 4, palette_format());
+        renderer.set_memory(vram_.data(), vram_.size(), nullptr,
+                            dream::render::PaletteFormat::Argb1555);
         std::printf("window: %s, drawing at %ux%u\n", window.context().caps().device_name.c_str(),
                     w, h);
         return true;
     }
 
-    // The system block calls this when a channel-2 transfer has written texture data.
-    void mark_textures_dirty() noexcept { textures_dirty = true; }
+    void select_vram(const std::shared_ptr<const VideoPages>& pages) {
+        if (pages == vram_pages_)
+            return;
+        auto changed = [&](std::size_t i) { return !vram_pages_ || (*vram_pages_)[i] != (*pages)[i]; };
+        for (std::size_t i = 0; i < pages->size();) {
+            if (!changed(i)) {
+                ++i;
+                continue;
+            }
+            const auto first = i;
+            do {
+                std::memcpy(vram_.data() + i * kVideoPageSize, (*pages)[i]->data(), kVideoPageSize);
+                ++i;
+            } while (i < pages->size() && changed(i));
+            renderer.textures().invalidate_range(static_cast<std::uint32_t>(first * kVideoPageSize),
+                                                 static_cast<std::uint32_t>(i * kVideoPageSize));
+        }
+        vram_pages_ = pages;
+    }
 
     // The guest has handed the hardware a display list. Draw it, then put the result where the
     // hardware would have put it.
-    bool render(const std::vector<std::uint32_t>& stream) {
-        // Invalidate any cached textures overlapping VRAM pages written since the last render
-        // (covers CPU direct stores, SH-4 store-queue bursts, and CH2 texture DMA).
-        textures_dirty = false;
-        std::uint64_t dirty_pages[32];
-        if (dream::mem::consume_vram_dirty_pages(dirty_pages)) {
-            std::uint32_t page = 0;
-            while (page < 2048) {
-                if ((dirty_pages[page >> 6] & (1ull << (page & 63u))) == 0) {
-                    ++page;
-                    continue;
-                }
-                const std::uint32_t run_start = page;
-                while (page < 2048 && (dirty_pages[page >> 6] & (1ull << (page & 63u))) != 0)
-                    ++page;
-                renderer.textures().invalidate_range(run_start << 12, page << 12);
-            }
-        }
-        last_stream = stream;  // kept so F11 can write the list that drew what is on screen
+    bool render(VideoRender& job) {
+        // Renderer and the texture cache share upload buffers across render targets.
+        if (last_draw_ && !last_draw_->wait_pending())
+            return report_render_error(*last_draw_);
+
+        select_vram(job.state.pages);
+        const auto* regs = job.state.regs.data();
+        const auto& stream = job.stream;
         decoder.reset();
         decoder.feed_stream(stream.data(), stream.size());
         // The plane the whole frame sits on is not in the stream: the title writes it into the
         // parameter buffer and points a register at it. Without it the screen behind the geometry
         // is whatever the renderer cleared to.
-        if (dream::render::add_background(decoder.frame(), pvr_.reg_block(), memory_.vram(),
-                                          dream::mem::DcMemory::kVramSize))
+        if (dream::render::add_background(decoder.frame(), regs, vram_.data(), vram_.size()))
             ++backgrounds;
         const dream::render::Frame& frame = decoder.frame();
         if (std::getenv("DREAM_TA_SIZE_TRACE"))
             std::fprintf(stderr,
                          "render f=%llu words=%zu polys=%zu verts=%zu first=%08x %08x %08x\n",
-                         (unsigned long long)guest_frame, stream.size(), frame.polygon_count(),
+                         (unsigned long long)job.state.frame, stream.size(), frame.polygon_count(),
                          frame.vertices.size(), stream.size() > 0 ? stream[0] : 0u,
                          stream.size() > 1 ? stream[1] : 0u, stream.size() > 2 ? stream[2] : 0u);
         // PT_ALPHA_REF: the punch-through threshold the guest chose, which changes per scene.
-        geometry.alpha_ref = static_cast<float>(pvr_.reg(0x11C) & 0xFFu) / 255.0f;
+        geometry.alpha_ref = static_cast<float>(regs[0x11C / 4] & 0xFFu) / 255.0f;
         // The fog registers and table, which the title can change at any time.
-        dream::render::describe_fog(pvr_.reg_block(), geometry.fog);
+        dream::render::describe_fog(regs, geometry.fog);
         // Palette memory is re-read every render but only invalidates the cache when it has
         // actually changed, which is rare; dropping it every frame would decode every texture
         // every frame.
-        if (renderer.textures().set_palette(pvr_.reg_block() + 0x1000 / 4, palette_format()))
+        const auto format = static_cast<dream::render::PaletteFormat>(regs[0x108 / 4] & 3u);
+        if (renderer.textures().set_palette(regs + 0x1000 / 4, format))
             ++palette_changes;
-        // A render to texture draws into the same offscreen image as the frames, and a vertical
-        // blank can come before the next frame replaces it. The window keeps the last frame.
-        const bool to_texture = (pvr_.reg(0x060) & 0x01000000u) != 0;
-        if (to_texture && !holding_frame && offscreen.has_image() && offscreen.readback()) {
-            const std::uint32_t* px = offscreen.pixels();
-            held_frame.assign(
-                px, px + static_cast<std::size_t>(offscreen.width()) * offscreen.height());
-            holding_frame = true;
-        }
-        // Only read back to CPU when render-to-texture or explicit --framebuffer-writeback needs
-        // the pixels in VRAM; normal display frames stay on the GPU for direct Presenter sampling.
-        const bool need_readback = to_texture || writeback;
-        if (!offscreen.render(renderer, frame, geometry, need_readback)) {
-            if (!reported_error) {
-                reported_error = true;
-                std::fprintf(stderr, "render: %s\n", offscreen.error().c_str());
-            }
+        dream::render::FramebufferInfo display, target;
+        const bool described = dream::render::describe_framebuffer(regs, display);
+        const bool valid_target = dream::render::describe_write_framebuffer(
+            regs, described ? display.width : kGuestWidth,
+            described ? display.height : kGuestHeight, target);
+        const bool to_texture = (regs[0x060 / 4] & 0x01000000u) != 0;
+        // Keep the buffers independently addressable when scanout still points to an older frame.
+        RenderedTarget* slot =
+            valid_target && !to_texture ? &target_for_write(target.address, display.address) : nullptr;
+        auto& image = slot ? slot->image : scratch_;
+        const auto& first = targets_.front().image;
+        if (!image.render_pass() && !image.create(window.context(), first.width(), first.height())) {
+            report_render_error(image);
+            image.destroy();
             return false;
         }
-        if (!to_texture)
-            holding_frame = false;
-        write_back();
+        if (!image.render(renderer, frame, geometry, valid_target && job.writeback))
+            return report_render_error(image);
+        last_draw_ = &image;
         ++rendered;
-        return !to_texture;
+        if (slot) {
+            slot->address = target.address;
+            slot->last_render = rendered;
+            slot->stream = std::move(job.stream);
+        }
+        if (valid_target && job.writeback) {
+            if (to_texture)
+                write_texture(target, image, *job.writeback);
+            else
+                write_back(target, image, *job.writeback);
+        }
+        return true;
     }
 
-    // What the last render that was not a render to texture drew (reads back on demand if the
-    // frame stayed GPU-only).
-    const std::uint32_t* frame_pixels() {
-        if (holding_frame)
-            return held_frame.data();
-        if (!offscreen.pixels())
-            offscreen.readback();
-        return offscreen.pixels();
-    }
-
-    // True for a buffer the renderer has drawn into at some point. A title alternates between two
-    // and does not swap the displayed one on every render, so asking whether the displayed buffer
-    // is *the* most recent target is too strict; asking whether it is one of ours is the question
-    // that matters. A buffer we have never rendered to holds pixels the title put there itself,
-    // and those have to come out of video memory.
-    bool rendered_into(std::uint32_t address) const {
-        for (std::uint32_t a : targets_)
-            if (a == address)
-                return true;
+    bool report_render_error(const dream::render::vk::Offscreen& image) {
+        if (!reported_error) {
+            reported_error = true;
+            std::fprintf(stderr, "render: %s\n", image.error().c_str());
+        }
         return false;
     }
 
-    // Where the frame went, and optionally the frame itself. The address is always worked out,
-    // because presentation needs to know which buffer holds what the renderer drew.
-    void write_back() {
-        dream::render::FramebufferInfo display;
-        std::uint32_t w = kGuestWidth, h = kGuestHeight;
-        if (dream::render::describe_framebuffer(pvr_.reg_block(), display)) {
-            w = display.width;
-            h = display.height;
+    RenderedTarget* rendered_target(std::uint32_t address) {
+        for (auto& slot : targets_) {
+            if (slot.last_render && slot.address == address)
+                return &slot;
         }
-        dream::render::FramebufferInfo target;
-        if (!dream::render::describe_write_framebuffer(pvr_.reg_block(), w, h, target))
-            return;
-        if (target.texture) {
-            write_texture(target);
-            return;
+        return nullptr;
+    }
+
+    RenderedTarget& target_for_write(std::uint32_t address, std::uint32_t scanout) {
+        if (auto* slot = rendered_target(address))
+            return *slot;
+        RenderedTarget* oldest = nullptr;
+        for (auto& slot : targets_) {
+            if (!slot.last_render)
+                return slot;
+            if (slot.address != scanout && (!oldest || slot.last_render < oldest->last_render))
+                oldest = &slot;
         }
-        target_address = target.address;
-        if (!rendered_into(target.address) && targets_.size() < 8)
-            targets_.push_back(target.address);
-        if (!writeback)
-            return;
-        if (!dream::render::encode_framebuffer(target, offscreen.pixels(), offscreen.width(),
-                                               offscreen.height(), memory_.vram(),
+        return *oldest;
+    }
+
+    const std::uint32_t* frame_pixels() {
+        if (!shown_target_)
+            return pixels.data();
+        auto& image = shown_target_->image;
+        return image.readback() ? image.pixels() : nullptr;
+    }
+
+    void write_back(const dream::render::FramebufferInfo& target,
+                    const dream::render::vk::Offscreen& image, dream::mem::DcMemory& memory) {
+        if (!dream::render::encode_framebuffer(target, image.pixels(), image.width(),
+                                               image.height(), memory.vram(),
                                                dream::mem::DcMemory::kVramSize))
             return;
         ++written_back;
@@ -375,6 +567,7 @@ struct Live {
         // gets the frame it just drew.
         const std::uint32_t bytes =
             (target.width + target.modulus) * target.height * bytes_per_written_pixel(target);
+        dream::mem::mark_vram_dirty_range(target.address, target.address + bytes);
         // DREAM_NO_WRITEBACK_INVALIDATE holds the cache across the write, to tell a texture that
         // went wrong here apart from one that was already wrong: if the picture does not change,
         // the fault is not in this step.
@@ -387,79 +580,83 @@ struct Live {
     // was given, which is the top left of the offscreen image at the render's scale, so that region
     // is written rather than the whole image scaled down. Rez renders a 256x256 texture between
     // its frames; without this its stale bytes show as stripes across the screen.
-    void write_texture(const dream::render::FramebufferInfo& target) {
-        const std::uint32_t sx = std::max(1u, offscreen.width() / kGuestWidth);
-        const std::uint32_t sy = std::max(1u, offscreen.height() / kGuestHeight);
-        const std::uint32_t w = std::min(target.width * sx, offscreen.width());
-        const std::uint32_t h = std::min(target.height * sy, offscreen.height());
-        if (!dream::render::encode_framebuffer(target, offscreen.pixels(), w, h, memory_.vram(),
-                                               dream::mem::DcMemory::kVramSize, offscreen.width()))
+    void write_texture(const dream::render::FramebufferInfo& target,
+                       const dream::render::vk::Offscreen& image, dream::mem::DcMemory& memory) {
+        const std::uint32_t sx = std::max(1u, image.width() / kGuestWidth);
+        const std::uint32_t sy = std::max(1u, image.height() / kGuestHeight);
+        const std::uint32_t w = std::min(target.width * sx, image.width());
+        const std::uint32_t h = std::min(target.height * sy, image.height());
+        if (!dream::render::encode_framebuffer(target, image.pixels(), w, h, memory.vram(),
+                                               dream::mem::DcMemory::kVramSize, image.width()))
             return;
         ++texture_renders;
         const std::uint32_t bytes =
             (target.width + target.modulus) * target.height * bytes_per_written_pixel(target);
+        dream::mem::mark_vram_dirty_range(target.address, target.address + bytes);
         renderer.textures().invalidate_range(target.address, target.address + bytes);
     }
 
-    // Vertical blank: show what the video hardware would be scanning out, and read the keyboard.
-    // Returns false when the user has closed the window.
-    bool present(std::uint64_t frame, std::uint64_t guest_cycles, bool skip_swap = false) {
-        guest_frame = frame;
-        if (!window.poll())
-            return false;
+    // This runs only on the Vulkan owner. SDL events and emulated VBlank proceed independently.
+    void present(const VideoState& display, std::uint64_t guest_cycles, unsigned requests) {
+        guest_frame = display.frame;
+        if (requests & VideoQueue::ToggleFps) {
+            show_fps = !show_fps;
+            fps_mark = {};
+        }
+        pending_requests_ |= requests & (VideoQueue::Screenshot | VideoQueue::Capture);
         update_counter(guest_cycles);
-        pump_menu();
-        if (skip_swap)
-            return true;
 
         dream::render::FramebufferInfo fb;
+        const bool described = dream::render::describe_framebuffer(display.regs.data(), fb);
+
         // A frame with no usable source must not reuse the previous frame's pixels: a failed
         // decode leaves pixels holding whatever the last successful one produced, and showing
         // that under a new frame number is worse than showing nothing.
         have_frame = false;
-        const bool described = dream::render::describe_framebuffer(pvr_.reg_block(), fb);
+        shown_target_ = described && fb.enabled && !fb.blanked ? rendered_target(fb.address)
+                                                             : nullptr;
         // The guest is displaying the buffer the renderer drew into, so show what was drawn rather
         // than a copy of it squeezed back through the guest's pixel format. This is also what makes
         // --scale visible: the window gets the full rendered resolution.
-        from_renderer = described && fb.enabled && rendered_into(fb.address);
-        if (from_renderer) {
+        if (fb.blanked) {
             shown = fb;
-            shown.width = offscreen.width();
-            shown.height = offscreen.height();
+            if (!described) {
+                shown.width = kGuestWidth;
+                shown.height = kGuestHeight;
+            }
             have_frame = true;
-        } else if (described && fb.enabled &&
-                   dream::render::decode_framebuffer(fb, memory_.vram(),
-                                                     dream::mem::DcMemory::kVramSize, pixels)) {
+        } else if (shown_target_) {
             shown = fb;
+            shown.width = shown_target_->image.width();
+            shown.height = shown_target_->image.height();
             have_frame = true;
-            ++decoded_frames;
+        } else if (described && fb.enabled) {
+            select_vram(display.pages);
+            if (dream::render::decode_framebuffer(fb, vram_.data(), vram_.size(), pixels)) {
+                shown = fb;
+                have_frame = true;
+                ++decoded_frames;
+            }
         }
         if (!have_frame)
-            return true;  // nothing displayable yet: the window keeps its cleared background
+            return;  // nothing displayable yet: the window keeps its cleared background
 
         std::uint32_t image = 0;
         VkCommandBuffer cmd = VK_NULL_HANDLE;
-        if (!window.begin_frame(image, cmd)) {
-            window.recreate_swapchain();
-            return true;
+        using FrameStatus = dream::render::vk::Window::FrameStatus;
+        const auto status = window.begin_frame(image, cmd, 5'000'000);
+        if (status != FrameStatus::Ready) {
+            if (status == FrameStatus::Recreate)
+                window.recreate_swapchain();
+            return;
         }
-        // Direct GPU path: sample Offscreen's colour image directly with zero CPU readback or
-        // staging upload when showing the renderer's own frame without the CPU-drawn FPS overlay.
-        if (from_renderer && !holding_frame && !show_fps && offscreen.has_image()) {
-            presenter.bind_external(offscreen.colour_view(), offscreen.width(), offscreen.height());
-        } else {
-            const std::uint32_t* source = from_renderer ? frame_pixels() : pixels.data();
-            // Composited into the frame as it is handed to the GPU, so it costs no extra copy of
-            // the picture. Deliberately not into the buffers screenshot() and capture() read: F12
-            // and F11 are meant to produce the game's own pixels, which is what makes one
-            // comparable with another and usable as a reference image.
-            if (show_fps)
-                presenter.upload(cmd, source, shown.width, shown.height,
-                                 [this](std::uint32_t* px, std::uint32_t w, std::uint32_t h) {
-                                     draw_counter(px, w, h);
-                                 });
-            else
-                presenter.upload(cmd, source, shown.width, shown.height);
+        // Offscreen frames stay on the GPU. Only scanout sourced from guest VRAM needs an upload.
+        bool draw_frame = false;
+        if (shown_target_) {
+            draw_frame = presenter.bind_external(shown_target_->image.colour_view(),
+                                                 shown.width, shown.height);
+        } else if (!fb.blanked) {
+            draw_frame = presenter.upload(cmd, pixels.data(), shown.width, shown.height);
         }
         VkClearValue clears[2]{};
         clears[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
@@ -472,28 +669,21 @@ struct Live {
         rpbi.clearValueCount = 2;
         rpbi.pClearValues = clears;
         vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-        const VkViewport viewport{0.0f,
-                                  0.0f,
-                                  static_cast<float>(window.extent().width),
-                                  static_cast<float>(window.extent().height),
-                                  0.0f,
-                                  1.0f};
-        const VkRect2D scissor{{0, 0}, window.extent()};
-        vkCmdSetViewport(cmd, 0, 1, &viewport);
-        vkCmdSetScissor(cmd, 0, 1, &scissor);
-        presenter.draw(cmd, window.extent());
+        if (draw_frame) {
+            char counter[64]{};
+            if (show_fps)
+                std::snprintf(counter, sizeof counter, "%.1f FPS  %.2fX", fps_shown, speed_shown);
+            presenter.draw(cmd, window.extent(), {kGuestWidth, kGuestHeight}, counter);
+        }
         vkCmdEndRenderPass(cmd);
         if (!window.end_frame(image))
             window.recreate_swapchain();
         ++presented;
-        if (window.pressed(dream::render::vk::Control::ToggleFps)) {
-            show_fps = !show_fps;
-            fps_mark = {};  // start the next average fresh rather than from whenever it last ran
-        }
-        if (window.pressed(dream::render::vk::Control::Screenshot))
+        if (pending_requests_ & VideoQueue::Screenshot)
             screenshot();
-        if (window.pressed(dream::render::vk::Control::Capture))
-            capture();
+        if (pending_requests_ & VideoQueue::Capture)
+            capture(display);
+        pending_requests_ = 0;
         if (screenshot_at && presented == screenshot_at)
             screenshot();
         if (screenshot_every && presented >= screenshot_next && presented > 0 &&
@@ -502,8 +692,7 @@ struct Live {
             screenshot();
         }
         if (capture_at && presented == capture_at)
-            capture();
-        return true;
+            capture(display);
     }
 
     // What the player is pressing, as a Maple controller sees it. The buttons are active low.
@@ -539,6 +728,17 @@ struct Live {
             held |= static_cast<std::uint16_t>(1u << 14);  // aw_pad -> SERVICE
         if (dream::render::vk::test_key_held())
             held |= static_cast<std::uint16_t>(1u << 15);  // aw_pad -> TEST
+        pad.buttons = static_cast<std::uint16_t>(0xFFFFu & ~held);
+        pad.joy_x = dream::maple::axis_byte(window.pad_value(PadControl::StickLeft),
+                                            window.pad_value(PadControl::StickRight));
+        pad.joy_y = dream::maple::axis_byte(window.pad_value(PadControl::StickUp),
+                                            window.pad_value(PadControl::StickDown));
+        pad.ltrigger = dream::maple::trigger_byte(window.pad_value(PadControl::LeftTrigger));
+        pad.rtrigger = dream::maple::trigger_byte(window.pad_value(PadControl::RightTrigger));
+    }
+
+    static void clean_directions(dream::maple::ControllerState& pad) {
+        auto held = static_cast<std::uint16_t>(~pad.buttons);
         // SOCD cleaning for the stick, the GSC2007 third revision the operator asked for: opposite
         // directions on the same frame cancel the one already held, the pair never coexists, and the
         // first frame of a switch reads neutral so a fast roll cannot reverse in one frame.
@@ -565,15 +765,6 @@ struct Live {
             socd.previous = held;
         }
         pad.buttons = static_cast<std::uint16_t>(0xFFFFu & ~held);
-        pad.joy_x = dream::maple::axis_byte(window.pad_value(PadControl::StickLeft),
-                                            window.pad_value(PadControl::StickRight));
-        pad.joy_y = dream::maple::axis_byte(window.pad_value(PadControl::StickUp),
-                                            window.pad_value(PadControl::StickDown));
-        pad.ltrigger = dream::maple::trigger_byte(window.pad_value(PadControl::LeftTrigger));
-        pad.rtrigger = dream::maple::trigger_byte(window.pad_value(PadControl::RightTrigger));
-        // The coin switch is board input on a cart title, not a Maple button.
-        if (g_aw_machine)
-            g_aw_machine->set_coin(0, window.held(dream::render::vk::Control::Coin));
     }
 
     // --- the binding screen --------------------------------------------------------------------
@@ -708,19 +899,6 @@ struct Live {
         fps_guest_at_mark = guest_s;
     }
 
-    // Drawn into the frame the presenter is about to upload, so its size follows --scale and it
-    // stays the same size relative to the picture however the window is resized.
-    void draw_counter(std::uint32_t* px, std::uint32_t w, std::uint32_t h) {
-        char line[64];
-        std::snprintf(line, sizeof line, "%.1f FPS  %.2fX", fps_shown, speed_shown);
-        dream::render::TextStyle style;
-        // One text pixel per two guest pixels at --scale 1, and the same apparent size at every
-        // scale above it, so the counter neither disappears nor swamps the picture.
-        style.scale = std::max(2u, 2u * (w / kGuestWidth));
-        const int margin = static_cast<int>(4 * style.scale);
-        dream::render::draw_text(px, w, w, h, margin, margin, line, style);
-    }
-
     void screenshot() {
         char name[64];
         std::snprintf(name, sizeof name, "screenshot-%03u.ppm", screenshots++);
@@ -749,14 +927,16 @@ struct Live {
             std::fprintf(stderr, "could not read the presented image back\n");
             return;
         }
+        const std::uint32_t* src = shown.blanked ? nullptr : frame_pixels();
+        if (!src && !shown.blanked)
+            return;
         FILE* f = std::fopen(name.c_str(), "wb");
         if (!f)
             return;
         std::fprintf(f, "P6\n%u %u\n255\n", shown.width, shown.height);
-        const std::uint32_t* src = from_renderer ? frame_pixels() : pixels.data();
         const std::size_t n = static_cast<std::size_t>(shown.width) * shown.height;
         for (std::size_t i = 0; i < n; ++i) {
-            const std::uint32_t p = src[i];
+            const std::uint32_t p = src ? src[i] : 0u;
             const unsigned char rgb[3] = {static_cast<unsigned char>(p),
                                           static_cast<unsigned char>(p >> 8),
                                           static_cast<unsigned char>(p >> 16)};
@@ -770,22 +950,24 @@ struct Live {
     // numbers that say where the run had got to. A report that comes with one of these can be
     // rendered again offline with dream_render_view; a report without one is a description of a
     // picture nobody else can see.
-    void capture() {
+    void capture(const VideoState& display) {
         char stem[64];
         std::snprintf(stem, sizeof stem, "capture-%03u", captures++);
         screenshot_to(std::string(stem) + ".ppm");
-        if (!last_stream.empty()) {
+        if (shown_target_ && !shown_target_->stream.empty()) {
+            const auto& stream = shown_target_->stream;
             if (FILE* f = std::fopen((std::string(stem) + ".ta").c_str(), "wb")) {
-                std::fwrite(last_stream.data(), 4, last_stream.size(), f);
+                std::fwrite(stream.data(), sizeof(std::uint32_t), stream.size(), f);
                 std::fclose(f);
             }
         }
         if (FILE* f = std::fopen((std::string(stem) + ".vram").c_str(), "wb")) {
-            std::fwrite(memory_.vram(), 1, dream::mem::DcMemory::kVramSize, f);
+            for (const auto& page : *display.pages)
+                std::fwrite(page->data(), 1, page->size(), f);
             std::fclose(f);
         }
         if (FILE* f = std::fopen((std::string(stem) + ".vram.regs").c_str(), "wb")) {
-            std::fwrite(pvr_.reg_block(), 4, 0x2000 / 4, f);
+            std::fwrite(display.regs.data(), sizeof(std::uint32_t), display.regs.size(), f);
             std::fclose(f);
         }
         if (FILE* f = std::fopen((std::string(stem) + ".txt").c_str(), "w")) {
@@ -800,16 +982,13 @@ struct Live {
                          renderer.textures().decoded, renderer.textures().failed,
                          renderer.textures().overwritten);
             std::fprintf(f, "display: %s\n", shown.describe().c_str());
-            std::fprintf(f, "source: %s\n", from_renderer ? "the renderer" : "video memory");
-            std::fprintf(f, "parameter words: %zu\n", last_stream.size());
+            const char* source = shown_target_ ? "the renderer" : "video memory";
+            std::fprintf(f, "source: %s\n", shown.blanked ? "video blank" : source);
+            std::fprintf(f, "parameter words: %zu\n", shown_target_ ? shown_target_->stream.size() : 0);
             std::fclose(f);
         }
         std::printf("captured %s.{ppm,ta,vram,vram.regs,txt} at guest frame %llu\n", stem,
                     static_cast<unsigned long long>(guest_frame));
-    }
-
-    dream::render::PaletteFormat palette_format() const {
-        return static_cast<dream::render::PaletteFormat>(pvr_.reg(0x108) & 3u);
     }
 
     static unsigned bytes_per_written_pixel(const dream::render::FramebufferInfo& info) {
@@ -827,7 +1006,6 @@ struct Live {
 
     dream::render::vk::Window window;
     dream::render::vk::Renderer renderer;
-    dream::render::vk::Offscreen offscreen;
     dream::render::vk::Presenter presenter;
     dream::render::DisplayList decoder;
     dream::render::vk::FrameGeometry geometry;
@@ -836,14 +1014,7 @@ struct Live {
     std::string error;
     std::uint64_t rendered = 0, written_back = 0, presented = 0, palette_changes = 0,
                   decoded_frames = 0, backgrounds = 0, texture_renders = 0;
-    std::vector<std::uint32_t> held_frame;  // the last frame, while a render to texture is drawn
-    bool holding_frame = false;
-    std::uint32_t target_address = 0;
     std::uint64_t guest_frame = 0;
-    std::vector<std::uint32_t> last_stream;
-    // Set by the system block when a channel-2 transfer writes texture data: the texture cache has
-    // to be dropped before the next draw.
-    bool textures_dirty = false;
     unsigned screenshots = 0, captures = 0;
     // The on-screen counter. Two numbers, because they answer different questions: how smooth it
     // looks (frames actually presented per second of wall clock) and whether it is keeping up
@@ -869,14 +1040,17 @@ struct Live {
     std::uint64_t fps_frames_at_mark = 0;
     double fps_guest_at_mark = 0;
     double fps_shown = 0, speed_shown = 0;
-    bool writeback = false;       // --framebuffer-writeback
     bool shot_presented = false;  // --screenshot-presented
-    bool have_frame = false, from_renderer = false, reported_error = false;
+    bool have_frame = false, reported_error = false;
 
 private:
-    dream::mem::DcMemory& memory_;
-    const dream::pvr::Core& pvr_;
-    std::vector<std::uint32_t> targets_;  // every buffer the renderer has drawn into
+    std::vector<std::uint8_t> vram_ = std::vector<std::uint8_t>(dream::mem::DcMemory::kVramSize);
+    std::shared_ptr<const VideoPages> vram_pages_;
+    unsigned pending_requests_ = 0;
+    std::array<RenderedTarget, dream::render::vk::Presenter::kMaxExternalViews> targets_;
+    dream::render::vk::Offscreen scratch_;  // renders that don't write to a display buffer
+    dream::render::vk::Offscreen* last_draw_ = nullptr;
+    RenderedTarget* shown_target_ = nullptr;
 };
 #endif  // DREAM_WITH_RENDERER
 
@@ -1280,9 +1454,8 @@ void usage(const char* argv0, std::FILE* out) {
         "  --window               open a window and play; implies sound\n"
         "  --scale N              draw at N times the guest's 640x480 (1 to 4, default 1)\n"
         "  --fps                  start with the on-screen frame-rate counter showing\n"
-        "  --present-mode M       vsync (default), mailbox or immediate. The default paces the\n"
-        "                         whole run to the panel, so --unthrottled with a window measures\n"
-        "                         the refresh rate rather than the emulator.\n"
+        "  --present-mode M       vsync (default), mailbox or immediate for the window.\n"
+        "                         Guest clock pacing is controlled separately by --unthrottled.\n"
         "  --bindings FILE        controller bindings; the default is one file per user, shared\n"
         "                         by every title. F1 (or a pad's select button) opens the screen\n"
         "                         that edits them, and writes them back here.\n"
@@ -1371,8 +1544,7 @@ int main(int argc, char** argv) {
     // pixels. For looking at the display path -- overlays, letterboxing, the resolve.
     bool shot_presented = false;
 #ifdef DREAM_WITH_RENDERER
-    // --present-mode: vsync paces the run to the panel, which is right for playing and wrong for
-    // measuring. Nothing about the guest changes either way.
+    // The swapchain mode controls host presentation. The guest has its own pacing.
     auto present_mode = dream::render::vk::Window::PresentMode::Fifo;
 #endif
     // --bindings FILE: where the controller layout is read from and written back to. Unset means
@@ -1943,22 +2115,26 @@ int main(int argc, char** argv) {
     // headless run uses. Both hooks may already be taken (--dump-ta captures renders, the scripted
     // presses run at vblank), so each is chained rather than replaced.
     std::unique_ptr<Live> live;
+    VideoQueue video;
+    VideoSnapshots snapshots;
+    std::atomic<bool> close_requested{false};
+    auto pacing_start = std::chrono::steady_clock::time_point{};
+    auto snapshot = [&] {
+        VideoState state;
+        std::copy_n(pvr.reg_block(), state.regs.size(), state.regs.begin());
+        state.pages = snapshots.capture(sys.memory);
+        state.frame = sys.spg.frames();
+        return state;
+    };
     if (window_mode) {
-        live = std::make_unique<Live>(sys.memory, pvr);
-    sysblock.on_texture_dma = [&live] {
-        if (live) {
+        live = std::make_unique<Live>();
+        sysblock.on_texture_dma = [] {
             if (std::getenv("DREAM_TEX_DMA_TRACE"))
                 std::fprintf(stderr, "tex-dma: dirty\n");
-            live->mark_textures_dirty();
-        }
-    };
-        live->writeback = writeback;
+        };
         live->show_fps = start_with_fps;
         live->shot_presented = shot_presented;
         live->window.set_present_mode(present_mode);
-        live->screenshot_at = screenshot_at;
-        live->capture_at = capture_at;
-        live->screenshot_every = screenshot_every;
         // The window names the title being run. The config is the only place that name is written
         // down for a human, and a config without one still gets a window with a name on it.
         if (!live->start(
@@ -1967,51 +2143,87 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "window: %s\n", live->error.c_str());
             return 2;
         }
+        live->screenshot_at = screenshot_at;
+        live->capture_at = capture_at;
+        live->screenshot_every = screenshot_every;
         // After the window, because resolving a binding's name to a code needs SDL initialised.
         live->bindings_path.clear();  // fixed layout: no file is read or written
         live->load_bindings();
 
         auto previous_render = std::move(pvr.on_render);
-        pvr.on_render = [&live, previous_render, &sys, &section112](
-                            const std::vector<std::uint32_t>& stream) {
+        pvr.on_render = [&, previous_render](const std::vector<std::uint32_t>& stream) {
             if (previous_render)
                 previous_render(stream);
+            if (close_requested.load())
+                throw StopRun{"the window was closed"};
             if (std::getenv("DREAM_TA_SIZE_TRACE"))
                 std::fprintf(stderr, "render f=%llu words=%zu\n",
                              (unsigned long long)sys.spg.frames(), stream.size());
-            if (live->render(stream))
+            const bool to_texture = (pvr.reg(0x060) & 0x01000000u) != 0;
+            VideoRender job{snapshot(), stream, pvr.reg(0x060) & 0x00FFFFFFu,
+                            nullptr, {}};
+            std::future<bool> completed;
+            if (to_texture || writeback) {
+                // The guest may read these pixels immediately. It transfers exclusive memory
+                // access to the renderer while waiting for the writeback.
+                job.writeback = &sys.memory;
+                job.done = std::make_shared<std::promise<bool>>();
+                completed = job.done->get_future();
+            }
+            if (!video.enqueue(std::move(job)))
+                throw StopRun{"the window was closed"};
+            if (completed.valid()) {
+                try {
+                    if (!completed.get())
+                        throw std::runtime_error("framebuffer writeback render failed");
+                } catch (const std::future_error&) {
+                    if (close_requested.load())
+                        throw StopRun{"the window was closed"};
+                    throw;
+                }
+            }
+            // Ending the 1-1-2 pause follows the guest render, independent of host presentation.
+            if (!to_texture)
                 section112.display_render(sys.spg.frames());
         };
         // Real time, so the title runs at the speed it was written for. The guest clock is the
         // reference: sleep only while ahead of it, never speed anything up to catch up, because a
         // frame that took too long is gone and pretending otherwise makes the audio stutter.
-        const auto started = std::chrono::steady_clock::now();
         // Wall-clock time the guest was stopped for, which the pacing below owes back. Without it
         // the run would sprint to catch up the moment the binding screen closed.
         auto paused_for = std::chrono::steady_clock::duration::zero();
+        bool published_blank = false;
         auto previous_vblank = std::move(sys.spg.on_vblank_out);
-        sys.spg.on_vblank_out = [&, previous_vblank, started] {
+        sys.spg.on_vblank_out = [&, previous_vblank, paused_for, published_blank]() mutable {
+            if (close_requested.load())
+                throw StopRun{"the window was closed"};
             if (previous_vblank)
                 previous_vblank();
             const bool turbo_now = section112.vblank(sys, aica_ptr);
-            if (!live->present(sys.spg.frames(), sys.ctx.cycles, turbo_now))
-                throw StopRun{"the window was closed"};
+            video.guest_cycles.store(sys.ctx.cycles);
+            const bool blank = (pvr.reg(0x0E8) & 8u) != 0;
+            if (!turbo_now || blank != published_blank) {
+                video.scan_out(snapshot());
+                published_blank = blank;
+            }
+            bool coin = false;
+            auto input = video.read_input(coin);
             // Scripted presses win while they are held, so --press still works with a window open.
-            if (replayed.empty() && (scripted.empty() || pad_ptr->state.buttons == 0xFFFFu))
-                live->read_controls(pad_ptr->state);
+            if (replayed.empty() && (scripted.empty() || pad_ptr->state.buttons == 0xFFFFu)) {
+                Live::clean_directions(input);
+                pad_ptr->state = input;
+            }
             // The coin switch is board input, so it follows both the pad's D button (which
             // --press coin@N drives) and the keyboard's coin key (5).
             if (g_aw_machine) {
-                const bool coin = ((pad_ptr->state.buttons & dream::maple::kD) == 0) ||
-                                  live->window.held(dream::render::vk::Control::Coin);
-                g_aw_machine->set_coin(0, coin);
+                g_aw_machine->set_coin(0, coin || (pad_ptr->state.buttons & dream::maple::kD) == 0);
             }
             if (unthrottled)
                 return;
             const auto guest =
                 std::chrono::duration<double>(static_cast<double>(sys.ctx.cycles) / 200e6);
             const auto target =
-                started + paused_for +
+                pacing_start + paused_for +
                 std::chrono::duration_cast<std::chrono::steady_clock::duration>(guest);
             const auto now = std::chrono::steady_clock::now();
             if (turbo_now) {
@@ -2290,52 +2502,124 @@ int main(int argc, char** argv) {
     const char* stop = "returned from the entry function";
     int rc = 0;
     const auto t0 = std::chrono::steady_clock::now();
-    try {
+    auto guest_stop = t0;
+    auto run_guest = [&] {
+        try {
 #ifdef DREAM_DEV_INTERPRETER
-        if (interpret_all) {
-            // Everything interpreted: the translated code is never entered, so a divergence
-            // between this run and the translated one points at the emitter.
-            dream::devinterp::Options iopt;
-            iopt.call_translated = false;
-            iopt.native_lo = dream::hle::Bios::kHookSystem;
-            iopt.native_hi = dream::hle::Bios::kHookGd2 + 2;
-            sys.interpret_all = true;
-            sys.ctx.pc = cfg.entry;
-            // A cooperative task switch abandons the guest context it was running in: rte()
-            // throws NonLocalReturn past every host frame between there and here. run_guest()
-            // drives that loop for translated code, and this path does not go through it, so
-            // until now the first task switch under --interpret reached terminate -- and the
-            // handler below could not have caught it either, NonLocalReturn being a plain struct
-            // rather than a std::exception. Resuming an interpreted context needs nothing more
-            // than interpreting from the new PC; there is no entry point to re-enter.
-            for (;;) {
-                try {
-                    dream::devinterp::run(sys.ctx, sys.memory, 0, iopt, nullptr);
-                    break;
-                } catch (const dream::sh4::NonLocalReturn& n) {
-                    if (n.pc == 0)
-                        break;  // the return_to this run was started with
-                    sys.ctx.pc = n.pc;
+            if (interpret_all) {
+                // The interpreter resumes directly at the new PC after a cooperative task switch.
+                dream::devinterp::Options iopt;
+                iopt.call_translated = false;
+                iopt.native_lo = dream::hle::Bios::kHookSystem;
+                iopt.native_hi = dream::hle::Bios::kHookGd2 + 2;
+                sys.interpret_all = true;
+                sys.ctx.pc = cfg.entry;
+                for (;;) {
+                    try {
+                        dream::devinterp::run(sys.ctx, sys.memory, 0, iopt, nullptr);
+                        break;
+                    } catch (const dream::sh4::NonLocalReturn& n) {
+                        if (n.pc == 0)
+                            break;  // the return_to this run was started with
+                        sys.ctx.pc = n.pc;
+                    }
                 }
-            }
-        } else
+            } else
 #endif
-        {
-            (void)interpret_all;
-            (void)entry;
-            dream::sh4::run_guest(sys.ctx, sys.memory, cfg.entry);
+            {
+                (void)interpret_all;
+                (void)entry;
+                dream::sh4::run_guest(sys.ctx, sys.memory, cfg.entry);
+            }
+        } catch (const StopRun& s) {
+            stop = s.why;
+        } catch (const std::exception& e) {
+            stop = "fault";
+            std::fprintf(stderr, "fault: %s (hooks at fault: %p, system: %p)\n", e.what(),
+                         static_cast<void*>(dream::sh4::hooks()), static_cast<void*>(&sys));
+            rc = 1;
+        } catch (...) {
+            stop = "unexpected guest exception";
+            rc = 1;
         }
-    } catch (const StopRun& s) {
-        stop = s.why;
-    } catch (const std::exception& e) {
-        stop = "fault";
-        std::fprintf(stderr, "fault: %s (hooks at fault: %p, system: %p)\n", e.what(),
-                     static_cast<void*>(dream::sh4::hooks()), static_cast<void*>(&sys));
-        rc = 1;
-    }
+        guest_stop = std::chrono::steady_clock::now();
+    };
+#ifdef DREAM_WITH_RENDERER
+    if (live) {
+        using dream::render::vk::Control;
+        std::atomic<bool> guest_done{false};
+        std::atomic<bool> video_failed{false};
+        std::thread graphics, emulation;
+        try {
+            graphics = std::thread([&] {
+                try {
+                    VideoWork work;
+                    while (video.take(work)) {
+                        if (auto* draw = std::get_if<VideoRender>(&work)) {
+                            const bool result = live->render(*draw);
+                            if (draw->done)
+                                draw->done->set_value(result);
+                        } else {
+                            live->present(std::get<VideoState>(work), video.guest_cycles.load(),
+                                          video.requests.exchange(0));
+                        }
+                    }
+                } catch (...) {
+                    video_failed = true;
+                    close_requested = true;
+                    // A failed writeback may be the job that just unwound out of this loop.
+                    video.close(true);
+                }
+            });
+            pacing_start = std::chrono::steady_clock::now();
+            emulation = std::thread([&] {
+                run_guest();
+                video.close();
+                guest_done = true;
+            });
+            while (!guest_done.load() && !close_requested.load()) {
+                if (!live->window.poll()) {
+                    close_requested = true;
+                    video.close(true);
+                    break;
+                }
+                dream::maple::ControllerState input;
+                live->read_controls(input);
+                video.publish_input(input, live->window.held(Control::Coin));
+                if (live->window.pressed(Control::ToggleFps))
+                    video.requests.fetch_xor(VideoQueue::ToggleFps);
+                if (live->window.pressed(Control::Screenshot))
+                    video.requests.fetch_or(VideoQueue::Screenshot);
+                if (live->window.pressed(Control::Capture))
+                    video.requests.fetch_or(VideoQueue::Capture);
+                dream::render::vk::sleep_precise_ns(2'000'000);
+            }
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "window thread: %s\n", e.what());
+            video_failed = true;
+            close_requested = true;
+            video.close(true);
+        }
+        if (emulation.joinable())
+            emulation.join();
+        if (graphics.joinable())
+            graphics.join();
+        if (video_failed.load()) {
+            stop = "window/render thread fault";
+            rc = 1;
+        }
+    } else
+#endif
+        run_guest();
     section112.stop(sys.spg.frames());
-    const double host_s =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    const double host_s = std::chrono::duration<double>(guest_stop - t0).count();
+#ifdef DREAM_WITH_RENDERER
+    if (live) {
+        std::printf("video queues: %llu draws superseded, %llu presentations superseded\n",
+                    static_cast<unsigned long long>(video.skipped_renders),
+                    static_cast<unsigned long long>(video.skipped_presents));
+    }
+#endif
 #ifdef DREAM_DEV_INTERPRETER
     if (dream::devinterp::replay()) {
         dream::devinterp::set_replay(nullptr);
@@ -2405,9 +2689,6 @@ int main(int argc, char** argv) {
             static_cast<unsigned long long>(live->palette_changes));
         if (live->have_frame)
             std::printf("window: last shown %s\n", live->shown.describe().c_str());
-        // Vulkan objects are destroyed now rather than at scope exit, while everything they were
-        // created from is still alive.
-        live.reset();
     }
 #endif
     if (!dump_vram.empty()) {

@@ -13,6 +13,11 @@ namespace dream::render::vk {
 namespace {
 constexpr std::uint32_t kFramesInFlight = 2;
 
+std::uint64_t pack_size(int width, int height) {
+    return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(width)) << 32) |
+           static_cast<std::uint32_t>(height);
+}
+
 // The keyboard layout, in Control order. Scancodes rather than key codes, so the physical key is
 // the same wherever the layout puts the letter on it.
 constexpr SDL_Scancode kScancodes[static_cast<unsigned>(Control::Count)] = {
@@ -42,7 +47,8 @@ Window::~Window() {
     destroy();
 }
 
-bool Window::create(const char* title, int width, int height, bool want_validation) {
+bool Window::create(const char* title, int width, int height, bool want_validation,
+                    float aspect_ratio) {
     // Gamepads are optional: a machine with none, or an SDL built without the subsystem, still
     // gets a window and a keyboard. Failing the whole launch over a missing joystick driver would
     // be a poor trade.
@@ -57,6 +63,10 @@ bool Window::create(const char* title, int width, int height, bool want_validati
         error_ = std::string("SDL_CreateWindow: ") + SDL_GetError();
         return false;
     }
+    if (aspect_ratio > 0.0f && !SDL_SetWindowAspectRatio(window_, aspect_ratio, aspect_ratio))
+        std::fprintf(stderr, "SDL_SetWindowAspectRatio: %s\n", SDL_GetError());
+    SDL_GetWindowSizeInPixels(window_, &width, &height);
+    drawable_size_.store(pack_size(width, height));
 
     std::uint32_t ext_count = 0;
     const char* const* sdl_exts = SDL_Vulkan_GetInstanceExtensions(&ext_count);
@@ -136,6 +146,7 @@ VkPresentModeKHR Window::choose_present_mode() const {
 }
 
 bool Window::create_swapchain() {
+    swapchain_size_ = drawable_size_.load();
     VkSurfaceCapabilitiesKHR caps{};
     vkGetPhysicalDeviceSurfaceCapabilitiesKHR(ctx_.physical_device(), surface_, &caps);
 
@@ -144,6 +155,8 @@ bool Window::create_swapchain() {
     std::vector<VkSurfaceFormatKHR> formats(format_count);
     vkGetPhysicalDeviceSurfaceFormatsKHR(ctx_.physical_device(), surface_, &format_count,
                                          formats.data());
+    if (formats.empty())
+        return false;
     VkSurfaceFormatKHR chosen = formats[0];
     for (const auto& f : formats)
         if (f.format == VK_FORMAT_B8G8R8A8_UNORM &&
@@ -153,11 +166,13 @@ bool Window::create_swapchain() {
 
     extent_ = caps.currentExtent;
     if (extent_.width == 0xFFFFFFFFu) {
-        int w = 0, h = 0;
-        SDL_GetWindowSizeInPixels(window_, &w, &h);
-        extent_.width = std::clamp(static_cast<std::uint32_t>(w), caps.minImageExtent.width,
+        const auto w = static_cast<std::uint32_t>(swapchain_size_ >> 32);
+        const auto h = static_cast<std::uint32_t>(swapchain_size_);
+        if (!w || !h)
+            return true;
+        extent_.width = std::clamp(w, caps.minImageExtent.width,
                                    caps.maxImageExtent.width);
-        extent_.height = std::clamp(static_cast<std::uint32_t>(h), caps.minImageExtent.height,
+        extent_.height = std::clamp(h, caps.minImageExtent.height,
                                     caps.maxImageExtent.height);
     }
     if (extent_.width == 0 || extent_.height == 0)
@@ -293,6 +308,8 @@ void Window::destroy_swapchain() {
 }
 
 bool Window::recreate_swapchain() {
+    if (drawable_size_.load() == 0)
+        return true;
     destroy_swapchain();
     return create_swapchain();
 }
@@ -380,6 +397,21 @@ bool Window::poll() {
             case SDL_EVENT_QUIT:
             case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
                 running_ = false;
+                break;
+            case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+                if (ev.window.windowID == SDL_GetWindowID(window_))
+                    drawable_size_.store(pack_size(ev.window.data1, ev.window.data2));
+                break;
+            case SDL_EVENT_WINDOW_MINIMIZED:
+                if (ev.window.windowID == SDL_GetWindowID(window_))
+                    drawable_size_.store(0);
+                break;
+            case SDL_EVENT_WINDOW_RESTORED:
+                if (ev.window.windowID == SDL_GetWindowID(window_)) {
+                    int w = 0, h = 0;
+                    SDL_GetWindowSizeInPixels(window_, &w, &h);
+                    drawable_size_.store(pack_size(w, h));
+                }
                 break;
             case SDL_EVENT_GAMEPAD_ADDED:
             case SDL_EVENT_GAMEPAD_REMOVED:
@@ -537,16 +569,31 @@ bool Window::pressed(Control c) const noexcept {
 }
 
 bool Window::begin_frame(std::uint32_t& image_index, VkCommandBuffer& cmd) {
-    if (!swapchain_)
-        return false;
-    vkWaitForFences(ctx_.device(), 1, &fences_[frame_], VK_TRUE, UINT64_MAX);
-    const VkResult r = vkAcquireNextImageKHR(ctx_.device(), swapchain_, UINT64_MAX,
+    return begin_frame(image_index, cmd, UINT64_MAX) == FrameStatus::Ready;
+}
+
+Window::FrameStatus Window::begin_frame(std::uint32_t& image_index, VkCommandBuffer& cmd,
+                                       std::uint64_t timeout_ns) {
+    const auto size = drawable_size_.load();
+    if (!size)
+        return FrameStatus::Busy;
+    if (!swapchain_ || size != swapchain_size_)
+        return FrameStatus::Recreate;
+    const VkResult ready = vkWaitForFences(ctx_.device(), 1, &fences_[frame_], VK_TRUE, timeout_ns);
+    if (ready == VK_TIMEOUT)
+        return FrameStatus::Busy;
+    if (ready != VK_SUCCESS)
+        return FrameStatus::Recreate;
+    const VkResult r = vkAcquireNextImageKHR(ctx_.device(), swapchain_, timeout_ns,
                                              acquired_[frame_], VK_NULL_HANDLE, &image_index);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR)
-        return false;
-    if (r != VK_SUCCESS) {
+    if (r == VK_TIMEOUT || r == VK_NOT_READY)
+        return FrameStatus::Busy;
+    if (r == VK_ERROR_OUT_OF_DATE_KHR)
+        return FrameStatus::Recreate;
+    // SUBOPTIMAL still acquires an image and signals the semaphore.
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
         error_ = "vkAcquireNextImageKHR failed";
-        return false;
+        return FrameStatus::Recreate;
     }
     vkResetFences(ctx_.device(), 1, &fences_[frame_]);
     cmd = cmds_[frame_];
@@ -555,7 +602,7 @@ bool Window::begin_frame(std::uint32_t& image_index, VkCommandBuffer& cmd) {
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd, &bi);
-    return true;
+    return FrameStatus::Ready;
 }
 
 bool Window::end_frame(std::uint32_t image_index) {

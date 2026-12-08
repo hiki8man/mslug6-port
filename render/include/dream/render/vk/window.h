@@ -2,6 +2,7 @@
 // renderer, and the probe draws a triangle to prove the stack works on this machine.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -57,10 +58,8 @@ public:
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;
 
-    // How finished frames reach the display. FIFO is vsync and is the only mode Vulkan guarantees
-    // exists, so it is the default and the fallback. The others matter for measurement: under FIFO
-    // the swapchain paces the whole run to the panel, so an unthrottled windowed benchmark reports
-    // the refresh rate rather than what the emulator can do.
+    // How finished frames reach the display. FIFO is vsync and is the only mode Vulkan guarantees,
+    // so it is the default and the fallback.
     enum class PresentMode { Fifo, Mailbox, Immediate };
     // Call before create(). A mode the surface does not offer falls back to FIFO rather than
     // failing: a benchmark flag should not be able to stop the window opening.
@@ -68,12 +67,16 @@ public:
 
     // Opens the window and creates the context, surface and swapchain. False on failure with
     // error() set; a machine with no display is an ordinary failure, not an exception.
-    bool create(const char* title, int width, int height, bool want_validation);
+    bool create(const char* title, int width, int height, bool want_validation,
+                float aspect_ratio = 0.0f);
     void destroy();
 
     // Acquires the next image. Returns false when the swapchain needs rebuilding (a resize), in
     // which case the caller should call recreate_swapchain() and try again.
     bool begin_frame(std::uint32_t& image_index, VkCommandBuffer& cmd);
+    enum class FrameStatus { Ready, Busy, Recreate };
+    FrameStatus begin_frame(std::uint32_t& image_index, VkCommandBuffer& cmd,
+                            std::uint64_t timeout_ns);
     bool end_frame(std::uint32_t image_index);
     bool recreate_swapchain();
 
@@ -157,6 +160,9 @@ private:
     bool held_[static_cast<unsigned>(Control::Count)]{};
     bool pressed_[static_cast<unsigned>(Control::Count)]{};
     bool running_ = true;
+    // SDL publishes drawable size on the event thread. The Vulkan owner keeps its own copy.
+    std::atomic<std::uint64_t> drawable_size_{0};
+    std::uint64_t swapchain_size_ = 0;
     std::string error_;
 
     // One binding resolved to the codes SDL actually compares against.

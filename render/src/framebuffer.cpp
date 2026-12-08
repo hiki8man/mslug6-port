@@ -19,6 +19,7 @@ constexpr std::size_t kFbWCtrl = 0x048 / 4;
 constexpr std::size_t kFbRSof1 = 0x050 / 4;
 constexpr std::size_t kFbRSize = 0x05C / 4;
 constexpr std::size_t kFbWSof1 = 0x060 / 4;
+constexpr std::size_t kVoControl = 0x0E8 / 4;
 // FB_W_LINESTRIDE sits between FB_W_CTRL and FB_R_SOF1, not after the write addresses. Reading it
 // at 0x06C lands on FB_Y_CLIP, whose low bits are the clip's first line and so are normally zero:
 // the wrong register gives a plausible answer, which is how it survives a glance.
@@ -81,7 +82,8 @@ std::string FramebufferInfo::describe() const {
     const unsigned f = static_cast<unsigned>(format);
     char buf[160];
     std::snprintf(buf, sizeof buf, "%ux%u %s at 0x%06x, stride +%u%s", width, height,
-                  kNames[f < 6 ? f : 0], address, modulus, enabled ? "" : " (display off)");
+                  kNames[f < 6 ? f : 0], address, modulus,
+                  blanked ? " (video blank)" : (enabled ? "" : " (display off)"));
     return buf;
 }
 
@@ -90,6 +92,7 @@ bool describe_framebuffer(const std::uint32_t* pvr_regs, FramebufferInfo& out) {
     const u32 ctrl = pvr_regs[kFbRCtrl];
     const u32 size = pvr_regs[kFbRSize];
     out.enabled = ctrl_enable(ctrl) != 0;
+    out.blanked = (pvr_regs[kVoControl] & 8u) != 0;
     out.format = static_cast<FramebufferFormat>(ctrl_depth(ctrl));
     out.concat = ctrl_concat(ctrl);
     out.address = pvr_regs[kFbRSof1] & 0x00FFFFFFu;

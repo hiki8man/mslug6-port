@@ -43,6 +43,22 @@ void put16(std::vector<std::uint8_t>& v, std::size_t at, std::uint16_t value) {
 
 }  // namespace
 
+TEST_CASE("framebuffer: VO_CONTROL can blank an enabled scanout") {
+    Regs r;
+    r.control(1);
+    r.size(640, 480, 1);
+    r.read_address(0x200000);
+    FramebufferInfo info;
+    r.at(0x0E8) = 0x108;
+    REQUIRE(describe_framebuffer(r.words.data(), info));
+    CHECK(info.enabled);
+    CHECK(info.blanked);
+    CHECK(info.address == 0x200000);
+    r.at(0x0E8) = 0x100;
+    REQUIRE(describe_framebuffer(r.words.data(), info));
+    CHECK_FALSE(info.blanked);
+}
+
 TEST_CASE("framebuffer: the registers give size, format and stride") {
     Regs r;
     r.control(1);         // RGB565

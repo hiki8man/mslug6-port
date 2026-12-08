@@ -41,6 +41,7 @@ struct FramebufferInfo {
     // texture unit reads it: a render to texture. The display reads only the 32-bit path.
     bool texture = false;
     bool enabled = false;
+    bool blanked = false;  // VO_CONTROL disables scanout independently of FB_R_CTRL.
     std::string describe() const;
 };
 

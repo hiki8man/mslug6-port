@@ -50,6 +50,9 @@ public:
     bool render(Renderer& renderer, const Frame& frame, const FrameGeometry& geometry,
                 bool readback = true);
 
+    // Wait for the shared renderer's resources to be reusable before drawing to another target.
+    bool wait_pending();
+
     // Copies the last rendered image back to host memory on demand (e.g. screenshot or
     // render-to-texture hold). No-op if pixels() is already up to date.
     bool readback();
@@ -67,8 +70,6 @@ public:
     std::uint64_t frames = 0;
 
 private:
-    bool wait_pending();
-
     Context* ctx_ = nullptr;
     VkExtent2D extent_{};
     AttachmentImage colour_, depth_;
