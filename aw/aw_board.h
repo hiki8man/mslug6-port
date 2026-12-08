@@ -1,0 +1,29 @@
+// The Atomiswave's board/modem window at 0x00600000: coin inputs, the EX-IO control type the
+// BIOS latches and the coin-counter output. MAME calls this aw_modem_r/aw_modem_w
+// (dc_atomiswave.cpp, LGPL-2.1+, Samuele Zannoli and others); the offsets below are its comments.
+#pragma once
+
+#include <cstdint>
+
+#include "dream/runtime/mem/dc_memory.h"
+
+namespace dream::aw {
+
+class Board final : public mem::MmioHandler {
+public:
+    static constexpr std::uint32_t kBase = 0x00600000u, kEnd = 0x00600800u;
+
+    std::uint32_t read(std::uint32_t addr, unsigned size) override;
+    void write(std::uint32_t addr, std::uint32_t value, unsigned size) override;
+
+    // Host side: the coin switch is active low on the board and the game polls it every frame.
+    void set_coin(std::uint32_t player, bool pressed);
+
+private:
+    std::uint32_t ctrl_type_ = 0xF0;  // 0x600284: EX-IO type latch (read back what was written)
+    std::uint32_t counters_ = 0;      // 0x600288: coin counters / lockouts
+    std::uint32_t ex_pout_ = 0;       // 0x60028C: 3P/4P counter output
+    bool coin_[2] = {false, false};   // 1P/2P coin switch, active low when read
+};
+
+}  // namespace dream::aw

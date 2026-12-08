@@ -1,0 +1,88 @@
+# Metal Slug 6 (Atomiswave, ax3001). Translation happens at build time; because the generated unit
+# for a 3.4 MB program is around 200 MB of C++, it is split into compile-sized parts so the build is
+# parallel and an edit-build-run loop exists at all. Everything else matches dream_add_game().
+#
+# The Atomiswave board itself (ROM board, G1 DMA, BIOS flash, coin window) lives in aw/ at the top
+# of this repository and is linked into the same executable.
+
+set(_mslug6_dir ${CMAKE_CURRENT_SOURCE_DIR})
+set(_mslug6_toml ${_mslug6_dir}/mslug6.toml)
+set(_mslug6_bin ${_mslug6_dir}/extracted/mslug6_payload.bin)
+set(_mslug6_symbols ${_mslug6_dir}/symbols.tsv)
+if(NOT EXISTS ${_mslug6_bin})
+  return()  # nobody's dump here: nothing to translate
+endif()
+
+set(_gen ${CMAKE_CURRENT_BINARY_DIR}/gen)
+file(MAKE_DIRECTORY ${_gen})
+
+set(_parts 16)
+set(_part_units "")
+foreach(_i RANGE 0 15)
+  if(_i LESS 10)
+    set(_nn "0${_i}")
+  else()
+    set(_nn "${_i}")
+  endif()
+  list(APPEND _part_units ${_gen}/mslug6_part_${_nn}.cpp)
+endforeach()
+
+# One unit per [[relocations]] destination, named the way the generator names them.
+set(_reloc_units "")
+set(_reloc_headers "")
+file(READ ${_mslug6_toml} _toml_text)
+string(REGEX MATCHALL "dest = 0x[0-9A-Fa-f]+" _dests "${_toml_text}")
+set(_seen "")
+foreach(d IN LISTS _dests)
+  string(REGEX REPLACE "dest = 0x" "" d "${d}")
+  string(TOLOWER "${d}" d)
+  list(APPEND _seen ${d})
+  set(_nth 0)
+  foreach(s IN LISTS _seen)
+    if(s STREQUAL d)
+      math(EXPR _nth "${_nth} + 1")
+    endif()
+  endforeach()
+  if(_nth GREATER 1)
+    set(d "${d}_${_nth}")
+  endif()
+  list(APPEND _reloc_units ${_gen}/mslug6_reloc_${d}.cpp)
+  list(APPEND _reloc_headers ${_gen}/mslug6_reloc_${d}.h)
+endforeach()
+
+set(_splitter ${DREAM_ROOT}/tools/split_generated_unit.py)
+
+add_custom_command(
+  OUTPUT ${_part_units} ${_gen}/mslug6.h ${_reloc_units} ${_reloc_headers}
+  COMMAND dream-translate game --config ${_mslug6_toml} --out-dir ${_gen}
+  COMMAND ${Python3_EXECUTABLE} ${_splitter} ${_gen}/mslug6.cpp ${_gen}/mslug6_part ${_parts}
+  COMMAND ${CMAKE_COMMAND} -E rm -f ${_gen}/mslug6.cpp
+  DEPENDS dream-translate ${_mslug6_toml} ${_mslug6_symbols} ${_mslug6_bin} ${_splitter}
+  COMMENT "Translating Metal Slug 6 and splitting the unit"
+  VERBATIM)
+
+add_executable(mslug6_boot
+  ${DREAM_ROOT}/runtime/boot/boot_main.cpp
+  ${_part_units}
+  ${_reloc_units}
+  ${DREAM_ROOT}/aw/aw_rom_board.cpp
+  ${DREAM_ROOT}/aw/g1_dma.cpp
+  ${DREAM_ROOT}/aw/aw_flash.cpp
+  ${DREAM_ROOT}/aw/aw_board.cpp
+  ${DREAM_ROOT}/aw/aw_machine.cpp
+    ${DREAM_ROOT}/aw/aw_pad.cpp)
+target_include_directories(mslug6_boot PRIVATE ${DREAM_ROOT})
+target_link_libraries(mslug6_boot PRIVATE dream::runtime dream::translator)
+if(TARGET dream_render_vk)
+  target_link_libraries(mslug6_boot PRIVATE dream::render_vk)
+  target_compile_definitions(mslug6_boot PRIVATE DREAM_WITH_RENDERER)
+endif()
+if(TARGET dream_audio)
+  target_link_libraries(mslug6_boot PRIVATE dream::audio)
+  target_compile_definitions(mslug6_boot PRIVATE DREAM_WITH_AUDIO)
+endif()
+dream_target_defaults(mslug6_boot)
+if(NOT MSVC)
+  set_source_files_properties(${_part_units} PROPERTIES COMPILE_OPTIONS "-O1")
+endif()
+
