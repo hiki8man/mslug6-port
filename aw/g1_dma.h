@@ -21,8 +21,8 @@ public:
     static constexpr std::uint32_t kBase = 0x005F7400u, kEnd = 0x005F7500u;
     // ~7.4 MB/s on the cartridge bus, in SH-4 cycles at 200 MHz (used when fast_load_ is false).
     static constexpr std::uint64_t kCyclesPerByte = 27;
-    // One scheduler step moves at most this much in accurate mode, so SB_GDST reads back as busy
-    // for a transfer the guest is still polling while the interrupt has already arrived.
+    // One scheduler step moves at most this much in accurate mode. SB_GDST remains busy and
+    // the completion interrupt stays clear through the intermediate steps.
     static constexpr std::uint32_t kStepBytes = 1024;
     // Fast-load mode preserves the async interrupt + brief SB_GDST busy window while completing
     // the full transfer in one short step (~1.28 us of guest time instead of ~7.4 MB/s).

@@ -63,8 +63,11 @@ void G1Dma::write(std::uint32_t addr, std::uint32_t value, unsigned size) {
             gdst_ = value & 1u;
             if (!was && gdst_ && gden_)
                 start();
-            else if (was && !gdst_)
+            else if (was && !gdst_) {
+                sched_.cancel(event_);
+                transfer_left_ = 0;
                 gdstard_ = gdstar_ + gdlen_;  // an abort still leaves the end address readable
+            }
             return;
         }
         default:
@@ -79,11 +82,7 @@ void G1Dma::start() {
     ++stats_.transfers;
     if (std::getenv("DREAM_AW_G1_TRACE"))
         std::fprintf(stderr, "g1 dma start dest=%08x len=%06x\n", gdstar_, gdlen_);
-    // The interrupt lands when the transfer starts and SB_GDST reads busy until the last block is
-    // in RAM, which is the window a loader's read helper waits on. Even the first block waits for
-    // the bus: completing it inline makes a short transfer look instant and the title's polling
-    // loop takes a different branch than the hardware would give it.
-    intc_.raise(holly::Irq::GdromDma);
+    // Even the first block waits for the bus. SB_GDST stays busy until RAM contains all the data.
     const std::uint64_t delay =
         fast_load_
             ? kFastLoadCycles
@@ -95,10 +94,8 @@ void G1Dma::start() {
 }
 
 void G1Dma::step() {
-    if (!transfer_left_) {
-        gdst_ = 0;
+    if (!gdst_)
         return;
-    }
     const std::uint32_t chunk =
         fast_load_ ? transfer_left_ : std::min<std::uint32_t>(transfer_left_, kStepBytes);
     std::uint32_t done = 0;
@@ -129,9 +126,11 @@ void G1Dma::step() {
     transfer_left_ -= chunk;
     if (!transfer_left_) {
         gdst_ = 0;
+        intc_.raise(holly::Irq::GdromDma);
         return;
     }
-    sched_.request(event_, static_cast<std::uint64_t>(chunk) * kCyclesPerByte);
+    const auto next = std::min(transfer_left_, kStepBytes);
+    sched_.request(event_, static_cast<std::uint64_t>(next) * kCyclesPerByte);
 }
 
 }  // namespace dream::aw
