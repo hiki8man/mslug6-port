@@ -12,6 +12,7 @@
 // cleverer rather than a reason to do it now.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -42,6 +43,9 @@ public:
     // How many samples the device still has to play. The launcher uses it to tell "the guest is
     // ahead" from "the guest is behind" when it reports.
     unsigned queued_samples() const;
+    // Count device requests that exceeded the available stream data during a measurement.
+    void monitor_underflow(bool enable);
+    std::uint64_t underflow_requests() const noexcept { return underflow_requests_.load(); }
 
     // How full the queue is allowed to get before samples are dropped. Roughly a fifth of a second
     // at 44.1 kHz: enough to ride out a slow frame, short enough that sound stays in step with the
@@ -59,6 +63,7 @@ private:
     std::vector<std::int16_t> block_;
     unsigned rate_ = 44100;
     float rate_ratio_ = 1.0f;
+    std::atomic<std::uint64_t> underflow_requests_{0};
     std::string error_;
 };
 

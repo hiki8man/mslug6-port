@@ -14,6 +14,7 @@ Sink::~Sink() {
 bool Sink::open(unsigned rate) {
     close();
     rate_ = rate;
+    underflow_requests_ = 0;
     // SDL_Init is safe to call again when the window has already initialised the video subsystem;
     // each subsystem is counted separately.
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
@@ -62,6 +63,20 @@ unsigned Sink::queued_samples() const {
     if (bytes <= 0)
         return 0;
     return static_cast<unsigned>(bytes) / 4u;  // 16-bit stereo
+}
+
+void Sink::monitor_underflow(bool enable) {
+    if (!stream_)
+        return;
+    if (enable) {
+        SDL_SetAudioStreamGetCallback(
+            stream_, [](void* data, SDL_AudioStream*, int additional, int) {
+                if (additional > 0)
+                    static_cast<Sink*>(data)->underflow_requests_.fetch_add(1);
+            }, this);
+    } else {
+        SDL_SetAudioStreamGetCallback(stream_, nullptr, nullptr);
+    }
 }
 
 void Sink::push(std::int16_t left, std::int16_t right) {

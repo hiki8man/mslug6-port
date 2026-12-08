@@ -18,6 +18,7 @@
 #endif
 #include <ctime>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <optional>
 #include <stdexcept>
@@ -384,6 +385,41 @@ private:
     bool coin_ = false, coin_pressed_ = false;
 };
 
+struct VideoStress {
+    enum class Point { None, Baseline, Offscreen, Present, Logic };
+    Point point = Point::None;
+    std::uint64_t first = 4500, last = 5100;
+    std::chrono::milliseconds delay{100};
+    std::uint64_t stalls = 0;
+
+    VideoStress() {
+        if (const char* mode = std::getenv("DREAM_VIDEO_STRESS")) {
+            if (!std::strcmp(mode, "present"))
+                point = Point::Present;
+            else if (!std::strcmp(mode, "offscreen"))
+                point = Point::Offscreen;
+            else if (!std::strcmp(mode, "logic"))
+                point = Point::Logic;
+            else if (!std::strcmp(mode, "baseline"))
+                point = Point::Baseline;
+        }
+        if (const char* value = std::getenv("DREAM_VIDEO_STRESS_FIRST"))
+            first = std::strtoull(value, nullptr, 10);
+        if (const char* value = std::getenv("DREAM_VIDEO_STRESS_LAST"))
+            last = std::strtoull(value, nullptr, 10);
+    }
+
+    void stall(Point stage, std::uint64_t frame) {
+        // Stall logic once after the baseline sample has enabled the audio monitor.
+        if (stage == Point::Logic && frame != first + 1)
+            return;
+        if (point == stage && frame >= first && frame < last) {
+            ++stalls;
+            std::this_thread::sleep_for(delay);
+        }
+    }
+};
+
 struct Live {
     struct RenderedTarget {
         dream::render::vk::Offscreen image;
@@ -454,6 +490,7 @@ struct Live {
     // The guest has handed the hardware a display list. Draw it, then put the result where the
     // hardware would have put it.
     bool render(VideoRender& job) {
+        stress.stall(VideoStress::Point::Offscreen, job.state.frame);
         // Renderer and the texture cache share upload buffers across render targets.
         if (last_draw_ && !last_draw_->wait_pending())
             return report_render_error(*last_draw_);
@@ -641,6 +678,7 @@ struct Live {
         if (!have_frame)
             return;  // nothing displayable yet: the window keeps its cleared background
 
+        stress.stall(VideoStress::Point::Present, display.frame);
         std::uint32_t image = 0;
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         using FrameStatus = dream::render::vk::Window::FrameStatus;
@@ -1015,6 +1053,7 @@ struct Live {
     std::uint64_t rendered = 0, written_back = 0, presented = 0, palette_changes = 0,
                   decoded_frames = 0, backgrounds = 0, texture_renders = 0;
     std::uint64_t guest_frame = 0;
+    VideoStress stress;
     unsigned screenshots = 0, captures = 0;
     // The on-screen counter. Two numbers, because they answer different questions: how smooth it
     // looks (frames actually presented per second of wall clock) and whether it is keeping up
@@ -2137,6 +2176,7 @@ static int run_board(int argc, char** argv, BootSession& session) {
     VideoQueue video;
     VideoSnapshots snapshots;
     std::atomic<bool> close_requested{false};
+    std::function<void(std::uint64_t)> measure_vblank;
     auto pacing_start = std::chrono::steady_clock::time_point{};
     auto snapshot = [&] {
         VideoState state;
@@ -2250,6 +2290,7 @@ static int run_board(int argc, char** argv, BootSession& session) {
             }
             if (unthrottled)
                 return;
+            live->stress.stall(VideoStress::Point::Logic, sys.spg.frames());
             const auto guest =
                 std::chrono::duration<double>(static_cast<double>(sys.ctx.cycles) / 200e6);
             const auto target =
@@ -2274,6 +2315,8 @@ static int run_board(int argc, char** argv, BootSession& session) {
                 // Re-anchor after a transient stall so the loop never sprints to catch up.
                 paused_for += (now - target);
             }
+            if (measure_vblank)
+                measure_vblank(sys.spg.frames());
         };
     }
 #endif
@@ -2309,6 +2352,35 @@ static int run_board(int argc, char** argv, BootSession& session) {
                      "audio: this build has no playback (SDL3 was not found); --wav still records "
                      "the mixer's output\n");
     (void)no_audio;
+#endif
+#ifdef DREAM_WITH_RENDERER
+    using HostClock = std::chrono::steady_clock;
+    HostClock::time_point first_measured{}, last_measured{};
+    std::uint64_t first_cycles = 0, last_cycles = 0;
+    std::vector<double> logic_intervals;
+    if (live && live->stress.point != VideoStress::Point::None) {
+        measure_vblank = [&](std::uint64_t frame) {
+            if (frame < live->stress.first || frame > live->stress.last)
+                return;
+            const auto now = HostClock::now();
+            if (first_measured == HostClock::time_point{}) {
+                first_measured = now;
+                first_cycles = sys.ctx.cycles;
+#ifdef DREAM_WITH_AUDIO
+                sink.monitor_underflow(true);
+#endif
+            } else {
+                logic_intervals.push_back(
+                    std::chrono::duration<double, std::milli>(now - last_measured).count());
+            }
+            last_measured = now;
+            last_cycles = sys.ctx.cycles;
+#ifdef DREAM_WITH_AUDIO
+            if (frame == live->stress.last)
+                sink.monitor_underflow(false);
+#endif
+        };
+    }
 #endif
     aica.on_sample = [&](std::int16_t l, std::int16_t r) {
         ++arm_pcs[aica.arm.next_pc()];
@@ -2657,6 +2729,23 @@ static int run_board(int argc, char** argv, BootSession& session) {
         std::printf("video queues: %llu draws superseded, %llu presentations superseded\n",
                     static_cast<unsigned long long>(video.skipped_renders),
                     static_cast<unsigned long long>(video.skipped_presents));
+        if (!logic_intervals.empty()) {
+            std::sort(logic_intervals.begin(), logic_intervals.end());
+            const auto wall = std::chrono::duration<double>(last_measured - first_measured).count();
+            const double guest = static_cast<double>(last_cycles - first_cycles) / 200e6;
+            std::printf("video stress: %llu delays of %lld ms, %zu VBlanks, guest %.4fx, "
+                        "frame interval p99 %.2f ms, max %.2f ms\n",
+                        static_cast<unsigned long long>(live->stress.stalls),
+                        static_cast<long long>(live->stress.delay.count()), logic_intervals.size(),
+                        guest / wall, logic_intervals[(logic_intervals.size() - 1) * 99 / 100],
+                        logic_intervals.back());
+#ifdef DREAM_WITH_AUDIO
+            sink.monitor_underflow(false);
+            if (sink.is_open())
+                std::printf("video stress audio: %llu SDL requests short of samples\n",
+                            static_cast<unsigned long long>(sink.underflow_requests()));
+#endif
+        }
     }
 #endif
 #ifdef DREAM_DEV_INTERPRETER
