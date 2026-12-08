@@ -29,6 +29,9 @@ public:
     // RBP/RBL (0x2804) changed; DSP programme memory (0x3400..0x3BFF) changed.
     void ring_buffer_written();
     void dsp_program_written();
+    // CPU view of the live TEMP, MEMS and MIXS registers (0x4000..0x457F).
+    std::uint32_t dsp_state_read(unsigned offset, unsigned size) noexcept;
+    void dsp_state_write(unsigned offset, std::uint32_t value, unsigned size) noexcept;
     // Refreshes the monitor registers (MIBUF at 0x2808, EG/SGC/LP at 0x2810, CA at 0x2814) before
     // a read of `offset` (0x2808..0x2817).
     void common_reg_read(unsigned offset, bool byte);
@@ -70,6 +73,7 @@ private:
     Channel* chans_;  // 64, allocated by the constructor
     std::uint64_t active_mask_ = 0;
     DspState dsp_{};
+    std::int32_t& dsp_state_entry(unsigned offset) noexcept;
     void dsp_step();
     void channels_init();
     void channels_free();

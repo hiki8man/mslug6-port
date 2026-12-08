@@ -5,6 +5,10 @@
 namespace dream::aica {
 
 namespace {
+constexpr bool is_dsp_state_register(std::uint32_t offset) noexcept {
+    return offset >= 0x4000u && offset < 0x4580u;
+}
+
 bool g_audio_paused = false;
 }  // namespace
 
@@ -45,6 +49,8 @@ void Aica::set16(std::uint32_t offset, std::uint32_t value) noexcept {
 // Registers are 16 bits wide on 32-bit slots: a 32-bit read returns the low half, as Flycast does.
 std::uint32_t Aica::reg_read(std::uint32_t offset, unsigned size) {
     offset &= 0x7FFFu;
+    if (is_dsp_state_register(offset))
+        return mixer.dsp_state_read(offset, size);
     if (offset >= 0x2808u && offset < 0x2818u)
         mixer.common_reg_read(offset, size == 1);
     if (size == 1)
@@ -72,6 +78,10 @@ void Aica::reg_write(std::uint32_t offset, std::uint32_t value, unsigned size) {
     }
     if (offset >= 0x3000u) {  // DSP coefficients, programme and data
         ++dsp_writes;
+        if (is_dsp_state_register(offset)) {
+            mixer.dsp_state_write(offset, value, size);
+            return;
+        }
         store(offset, value, size);
         if (offset >= 0x3400u && offset < 0x3C00u)
             mixer.dsp_program_written();

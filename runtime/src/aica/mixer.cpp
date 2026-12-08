@@ -102,12 +102,7 @@ struct DspData {
     u32 MADRS[64];      // +0x200 15:0
     u8 pad0[0x100];     // +0x300
     u32 MPRO[128 * 4];  // +0x400 15:0
-    u8 pad1[0x400];     // +0xC00
-    struct Pair {
-        u32 l, h;
-    } TEMP[128];    // +0x1000
-    Pair MEMS[32];  // +0x1400
-    Pair MIXS[16];  // +0x1500
+    u8 pad1[0x980];     // +0xC00; TEMP, MEMS and MIXS are held in Mixer::DspState
     u32 EFREG[16];  // +0x1580 15:0
     u32 EXTS[2];    // +0x15C0 15:0
 };
@@ -857,6 +852,44 @@ void Mixer::dsp_program_written() {
     dsp_.dirty = true;
 }
 
+s32& Mixer::dsp_state_entry(unsigned offset) noexcept {
+    if (offset < 0x4400u)
+        return dsp_.TEMP[(offset - 0x4000u) / 8];
+    if (offset < 0x4500u)
+        return dsp_.MEMS[(offset - 0x4400u) / 8];
+    return dsp_.MIXS[(offset - 0x4500u) / 8];
+}
+
+u32 Mixer::dsp_state_read(unsigned offset, unsigned size) noexcept {
+    if (offset & 2u)
+        return 0;  // only the first halfword of each 32-bit register is populated
+    const unsigned low_bits = offset < 0x4500u ? 8 : 4;
+    const u32 state = static_cast<u32>(dsp_state_entry(offset));
+    const u32 word = (offset & 4u) ? (state >> low_bits) & 0xFFFFu : state & ((1u << low_bits) - 1);
+    return size == 1 ? (word >> ((offset & 1u) * 8)) & 0xFFu : word;
+}
+
+void Mixer::dsp_state_write(unsigned offset, u32 value, unsigned size) noexcept {
+    if (offset & 2u)
+        return;
+    // Each entry has a low 8-bit (TEMP/MEMS) or 4-bit (MIXS) field and a high 16-bit field.
+    const unsigned low_bits = offset < 0x4500u ? 8 : 4;
+    const bool high_word = (offset & 4u) != 0;
+    const unsigned shift = high_word ? low_bits : 0;
+    u32 mask = high_word ? 0xFFFFu : (1u << low_bits) - 1;
+    if (size == 1) {
+        const unsigned byte_shift = (offset & 1u) * 8;
+        mask &= 0xFFu << byte_shift;
+        if (mask == 0)
+            return;
+        value <<= byte_shift;
+    }
+    s32& entry = dsp_state_entry(offset);
+    const u32 combined = (static_cast<u32>(entry) & ~(mask << shift)) | ((value & mask) << shift);
+    const unsigned sign_shift = 16 - low_bits;
+    entry = static_cast<s32>(combined << sign_shift) >> sign_shift;
+}
+
 void Mixer::common_reg_read(unsigned offset, bool byte) {
     CommonRegs* common = reinterpret_cast<CommonRegs*>(regs_ + 0x2800);
     switch (offset) {
@@ -1035,8 +1068,8 @@ void Mixer::dsp_step() {
 
 void Mixer::sample(std::int16_t& left, std::int16_t& right) {
     ++samples;
-    // Fast-path pure silence: no active voices and DSP is idle (or no channel has ever keyed on).
-    if (key_ons == 0 || (active_mask_ == 0 && !dsp_.dirty && dsp_.stopped)) {
+    // A loaded DSP programme runs even when no voice is active.
+    if (active_mask_ == 0 && !dsp_.dirty && dsp_.stopped) {
         left = 0;
         right = 0;
         return;

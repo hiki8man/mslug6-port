@@ -119,6 +119,46 @@ TEST_CASE("mixer: noise source and idle DSP") {
     CHECK(r.aica.mixer.dsp_running());
 }
 
+TEST_CASE("mixer: the CPUs and DSP share the DSP data registers") {
+    Rig r;
+    const auto read = [&](std::uint32_t offset, unsigned size = 2) {
+        return r.aica.read(A::kRegBase + offset, size);
+    };
+
+    r.aica.arm_reg_write(0x43F8, 0x123456CD, 4);  // TEMP[127] low 8 bits
+    r.w(0x43FC, 0x5A98);                         // TEMP[127] high 16 bits
+    r.w(0x43FD, 0x80, 1);                        // replace only the high byte
+    r.w(0x43F9, 0xFF, 1);                        // unused byte of the low field
+    r.w(0x43FA, 0xFFFF);                         // unused upper halfword
+    CHECK(read(0x43F8, 4) == 0xCD);
+    CHECK(read(0x43FA) == 0);
+    CHECK(r.aica.arm_reg_read(0x43FC, 2) == 0x8098);
+
+    r.w(0x44F8, 0xFFFF);  // MEMS[31] low 8 bits
+    r.w(0x44FC, 0xABCD);
+    CHECK(read(0x44F8) == 0xFF);
+    CHECK(read(0x44FC) == 0xABCD);
+    r.w(0x4578, 0xFFFF);  // MIXS[15] low 4 bits
+    r.w(0x457C, 0xFEDC);
+    CHECK(read(0x4578) == 0xF);
+    CHECK(read(0x457C) == 0xFEDC);
+
+    // The DSP reads TEMP[127] on step 0, then copies it to TEMP[1] and EFREG[0].
+    r.w(0x3400, 126u << 9);  // TRA + initial MDEC_CT (1)
+    r.w(0x3410, 0x0100);     // TWT, TWA = 0
+    r.w(0x3418, 0x1000);     // EWT, EWA = 0
+    r.aica.sample_tick();
+    CHECK(read(0x4008) == 0xCD);
+    CHECK(read(0x400C) == 0x8098);
+    CHECK(read(0x4580) == 0x8098);
+
+    r.aica.arm_reg_write(0x4008, 0, 4);
+    r.aica.arm_reg_write(0x400C, 0, 4);
+    r.w(0x3400, 1u << 9);  // read TEMP[1] after the DSP's ring counter advances
+    r.aica.sample_tick();
+    CHECK(read(0x4580) == 0);
+}
+
 TEST_CASE("mixer: identical inputs give identical output") {
     Rig a, b;
     for (Rig* r : {&a, &b}) {
