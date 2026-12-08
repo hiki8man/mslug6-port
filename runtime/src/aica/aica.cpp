@@ -5,9 +5,6 @@
 namespace dream::aica {
 
 namespace {
-// Batch AICA ticks like Demul/Flycast (32 samples ≈ 0.72 ms) so the SH-4 scheduler is not
-// interrupted 44,100 times per second, while still stepping timers, ARM7, and mixer per sample.
-constexpr unsigned kSamplesPerBatch = 32;
 bool g_audio_paused = false;
 }  // namespace
 
@@ -23,13 +20,11 @@ Aica::Aica(sched::Scheduler& sched, holly::Intc& holly, mem::DcMemory& memory)
       memory_(memory) {
     reset();
     event_ = sched_.add("aica.sample", [this](std::uint64_t, std::uint64_t) {
-        if (!g_audio_paused) {
-            for (unsigned i = 0; i < kSamplesPerBatch; ++i)
-                sample_tick();
-        }
-        sched_.request(event_, kSh4CyclesPerSample * kSamplesPerBatch);
+        if (!g_audio_paused)
+            sample_tick();
+        sched_.request(event_, kSh4CyclesPerSample);
     });
-    sched_.request(event_, kSh4CyclesPerSample * kSamplesPerBatch);
+    sched_.request(event_, kSh4CyclesPerSample);
 }
 
 void Aica::reset() {

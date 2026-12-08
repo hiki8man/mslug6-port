@@ -162,8 +162,11 @@ TEST_CASE("aica: ARM reset register and the scheduled sample tick") {
     r.load({0xE3A00005u, kHalt});
     r.release_arm();
     CHECK_FALSE(r.aica.arm_in_reset());
-    // Two sample ticks on the virtual clock run the ARM for its share of cycles.
-    r.sys.sched.advance(2 * A::kSh4CyclesPerSample + 1);
+    r.sys.sched.advance(A::kSh4CyclesPerSample - 1);
+    CHECK(r.aica.samples == 0);
+    r.sys.sched.advance(1);
+    CHECK(r.aica.samples == 1);
+    r.sys.sched.advance(A::kSh4CyclesPerSample);
     CHECK(r.aica.samples == 2);
     CHECK(r.aica.arm.reg(0) == 5);
     r.aica.write(A::kRegBase + A::kArmRst, 1, 1);
