@@ -61,6 +61,17 @@ add_library(dream::toml ALIAS dream_toml)
 add_subdirectory(render)
 add_subdirectory(audio)
 add_subdirectory(translator)
+
+add_library(dream_boot_patches STATIC
+  runtime/boot/patches/patches.cpp
+  runtime/boot/patches/fast_cart_dma.cpp
+  runtime/boot/patches/fast_section_112.cpp
+  runtime/boot/patches/idle_skip.cpp
+)
+target_include_directories(dream_boot_patches PRIVATE ${DREAM_ROOT})
+target_link_libraries(dream_boot_patches PRIVATE dream::runtime dream::toml dream::translator)
+dream_target_defaults(dream_boot_patches)
+
 # Every games/<id>/ with a CMakeLists.txt, so adding a title is adding a directory rather than
 # editing this file too. Each is a no-op without that title's extracted executable, which is every
 # checkout but the one whose owner dumped the disc.

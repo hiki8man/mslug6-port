@@ -26,6 +26,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "patches/patches.h"
+
 #include "dream/runtime/aica/aica.h"
 #include "dream/runtime/aica/rtc.h"
 #include "dream/runtime/gdrom/disc.h"
@@ -73,14 +75,6 @@ bool consume_vram_dirty_pages(std::uint64_t out[32]) noexcept;
 void mark_vram_dirty_range(std::uint32_t begin, std::uint32_t end) noexcept;
 }  // namespace dream::mem
 
-namespace dream::sh4 {
-void set_idle_skip(bool enabled) noexcept;
-}  // namespace dream::sh4
-
-namespace dream::aica {
-void set_audio_paused(bool paused) noexcept;
-}  // namespace dream::aica
-
 #ifdef DREAM_WITH_RENDERER
 namespace dream::render::vk {
 bool service_key_held() noexcept;
@@ -96,75 +90,6 @@ struct StopRun {
 };
 
 struct SoftReset {};
-
-class Mslug6Section112Wait {
-public:
-    Mslug6Section112Wait(bool enabled, bool trace) : enabled_(enabled), trace_(trace) {}
-
-    bool vblank(dream::System& sys, const dream::aica::Aica* aica) {
-        if (!enabled_)
-            return false;
-
-        // ax3001's script cursor stays on this specific 1-1-2 command while it opens the
-        // map animation archive. The same archive and loader are also used in other scenes.
-        constexpr std::uint32_t kScriptCursor = 0x8c3fb844u;
-        constexpr std::uint32_t kOpenSection112Animation = 0x8c309462u;
-        constexpr std::uint32_t kMapAnimationLoadState = 0x8cb49e60u;
-        constexpr std::uint32_t kOpeningMapAnimation = 0xfffffffeu;
-        const bool waiting = sys.memory.read32(kScriptCursor) == kOpenSection112Animation &&
-                             sys.memory.read32(kMapAnimationLoadState) == kOpeningMapAnimation;
-        if (waiting && !was_waiting_)
-            armed_ = true;
-        was_waiting_ = waiting;
-
-        // Battle renders every other VBlank. The measured gap is six VBlanks with no
-        // picture, so skip at most five waits, even if the loader takes longer.
-        constexpr unsigned kLastFastVBlank = 6;
-        if (picture_ready_)
-            picture_ready_ = false;
-        else if (stale_vblanks_ <= kLastFastVBlank)
-            ++stale_vblanks_;
-        if (stale_vblanks_ > kLastFastVBlank)
-            armed_ = false;
-
-        const bool fast = armed_ && stale_vblanks_ >= 2;
-        const bool pause = fast && aica && aica->mixer.active_channels() > 0;
-        set_fast_forward(fast, pause, sys.spg.frames(), fast ? "loading" : "pacing");
-        return fast;
-    }
-
-    void display_render(std::uint64_t frame) {
-        if (!enabled_)
-            return;
-        picture_ready_ = true;
-        stale_vblanks_ = 0;
-        armed_ = false;
-        set_fast_forward(false, false, frame, "display render");
-    }
-
-    void stop(std::uint64_t frame) { set_fast_forward(false, false, frame, "run stopped"); }
-    bool fast_forwarding() const noexcept { return fast_forwarding_; }
-
-private:
-    void set_fast_forward(bool fast, bool pause, std::uint64_t frame, const char* reason) {
-        if (pause != audio_paused_)
-            dream::aica::set_audio_paused(pause);
-        if (trace_ && (fast != fast_forwarding_ || pause != audio_paused_))
-            std::fprintf(stderr, "mslug6 1-1-2: frame=%llu fast=%d aica_paused=%d (%s)\n",
-                         static_cast<unsigned long long>(frame), fast, pause, reason);
-        fast_forwarding_ = fast;
-        audio_paused_ = pause;
-    }
-
-    const bool enabled_;
-    const bool trace_;
-    unsigned stale_vblanks_ = 0;
-    bool picture_ready_ = false;
-    bool was_waiting_ = false;
-    bool armed_ = false;
-    bool fast_forwarding_ = false;
-    bool audio_paused_ = false;
-};
 
 // The guest program counter in the context is only refreshed where the emitted code checks for an
 // interrupt, so it names the last such point and not the instruction that faulted. The host stack
@@ -1507,13 +1432,13 @@ void usage(const char* argv0, std::FILE* out) {
         "                         that is not a card is refused, never overwritten.\n"
         "  --no-create-vmu        fail instead of creating a missing card\n"
         "  --unthrottled          run as fast as the host can rather than at the guest's clock\n"
-        "  --accurate-load        throttle Atomiswave cart G1 DMA to hardware speed (~7.4 MB/s)\n"
-        "                         instead of fast loading\n"
+        "  --accurate-load        disable loading speed patches and use hardware-rate cart DMA\n"
         "  --no-audio / --audio   force sound off, or on for a headless run\n"
         "\n"
         "In the window: WASD or arrow keys move, J/K/L/U/I/O are arcade Buttons 1-6,\n"
         "The top-row 1 starts P1, 5 inserts a coin, F2 is Service and F3 is Test. F10 toggles\n"
         "the frame-rate counter, F11 captures the frame, F12 writes a screenshot, and Escape quits.\n"
+        "Metal Slug 6 reads runtime patch options from patches.toml next to the game config.\n"
         "\n"
         "How long to run:\n"
         "  --max-frames N         stop after N guest frames. Without it, and without\n"
@@ -1819,6 +1744,13 @@ static int run_board(int argc, char** argv, BootSession& session) {
         std::fprintf(stderr, "%s\n", err.c_str());
         return 2;
     }
+    dream::boot::Patches patches;
+    const dream::boot::PatchOptions patch_options{
+        cfg.id, cfg.atomiswave.has_value(), accurate_load, window_mode && !unthrottled};
+    if (!patches.configure(config, patch_options, err)) {
+        std::fprintf(stderr, "%s\n", err.c_str());
+        return 2;
+    }
     std::unique_ptr<dream::gdrom::Disc> disc;
     if (cfg.disc_image) {
         disc = dream::gdrom::open_disc(*cfg.disc_image, err);
@@ -1888,13 +1820,8 @@ static int run_board(int argc, char** argv, BootSession& session) {
                 return 2;
             }
         }
-        session.atomiswave->set_fast_load(!accurate_load);
-        if (accurate_load)
-            std::printf("atomiswave: accurate cart DMA (~7.4 MB/s)\n");
-        else
-            std::printf("atomiswave: fast cart DMA enabled (pass --accurate-load for hardware speed)\n");
     }
-    dream::sh4::set_idle_skip(!accurate_load);
+    patches.on_machine_ready(sys, session.atomiswave.get());
     // PowerVR core: register block and TA FIFO (headless: lists are parsed and counted, nothing
     // drawn).
     dream::pvr::Core pvr(sys.sched, sys.holly, sys.spg, sys.memory);
@@ -2139,6 +2066,7 @@ static int run_board(int argc, char** argv, BootSession& session) {
             std::fprintf(record_file, "# frame buttons rtrigger ltrigger joy_x joy_y joy2_x joy2_y\n");
     }
     sys.spg.on_vblank_out = [&] {
+        patches.on_guest_vblank(sys);
         const std::uint64_t f = session.prior_frames + sys.spg.frames();
         while (replay_next < replayed.size() && replayed[replay_next].first <= f)
             pad_ptr->state = replayed[replay_next++].second;
@@ -2164,9 +2092,6 @@ static int run_board(int argc, char** argv, BootSession& session) {
         }
         maple.vblank();
     };
-    Mslug6Section112Wait section112(window_mode && !accurate_load && !unthrottled &&
-                                       session.atomiswave && cfg.id == "mslug6",
-                                   std::getenv("DREAM_MSLUG6_112_TRACE") != nullptr);
     dream::aica::Aica* aica_ptr = nullptr;
 #ifdef DREAM_WITH_RENDERER
     // --window: the renderer, the offscreen target and the window, hung off the same two hooks the
@@ -2252,9 +2177,9 @@ static int run_board(int argc, char** argv, BootSession& session) {
                     throw;
                 }
             }
-            // Ending the 1-1-2 pause follows the guest render, independent of host presentation.
+            // Notify patches when the guest renders, independent of host presentation.
             if (!to_texture)
-                section112.display_render(sys.spg.frames());
+                patches.on_display_render(sys.spg.frames());
         };
         // Real time, so the title runs at the speed it was written for. The guest clock is the
         // reference: sleep only while ahead of it, never speed anything up to catch up, because a
@@ -2269,7 +2194,8 @@ static int run_board(int argc, char** argv, BootSession& session) {
                 throw StopRun{"the window was closed"};
             if (previous_vblank)
                 previous_vblank();
-            const bool turbo_now = section112.vblank(sys, aica_ptr);
+            patches.on_window_vblank(sys, aica_ptr);
+            const bool turbo_now = patches.fast_forwarding();
             video.guest_cycles.store(sys.ctx.cycles);
             const bool blank = (pvr.reg(0x0E8) & 8u) != 0;
             if (!turbo_now || blank != published_blank) {
@@ -2325,7 +2251,6 @@ static int run_board(int argc, char** argv, BootSession& session) {
     // (WP2.5; no sound generation yet).
     dream::aica::Aica aica(sys.sched, sys.holly, sys.memory);
     aica_ptr = &aica;
-    dream::aica::set_audio_paused(false);
     sys.memory.map_mmio(dream::aica::Aica::kRegBase, dream::aica::Aica::kRegEnd, &aica);
     // ARM7 program-counter histogram sampled once per 44.1 kHz tick (where the driver spends its
     // time), and the optional recording.
@@ -2385,7 +2310,7 @@ static int run_board(int argc, char** argv, BootSession& session) {
     aica.on_sample = [&](std::int16_t l, std::int16_t r) {
         ++arm_pcs[aica.arm.next_pc()];
 #ifdef DREAM_WITH_AUDIO
-        if (!section112.fast_forwarding())
+        if (!patches.fast_forwarding())
             sink.push(l, r);
 #endif
         if (!wav.empty() && pcm.size() < 44100u * 2u * 600u) {  // cap at ten minutes
@@ -2722,7 +2647,7 @@ static int run_board(int argc, char** argv, BootSession& session) {
     } else
 #endif
         run_guest();
-    section112.stop(sys.spg.frames());
+    patches.on_run_stopped(sys.spg.frames());
     const double host_s = std::chrono::duration<double>(guest_stop - t0).count();
 #ifdef DREAM_WITH_RENDERER
     if (live) {

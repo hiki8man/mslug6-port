@@ -72,7 +72,7 @@ add_executable(mslug6_boot
   ${DREAM_ROOT}/aw/aw_machine.cpp
     ${DREAM_ROOT}/aw/aw_pad.cpp)
 target_include_directories(mslug6_boot PRIVATE ${DREAM_ROOT})
-target_link_libraries(mslug6_boot PRIVATE dream::runtime dream::translator)
+target_link_libraries(mslug6_boot PRIVATE dream::runtime dream::translator dream_boot_patches)
 if(TARGET dream_render_vk)
   target_link_libraries(mslug6_boot PRIVATE dream::render_vk)
   target_compile_definitions(mslug6_boot PRIVATE DREAM_WITH_RENDERER)

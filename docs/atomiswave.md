@@ -49,6 +49,23 @@ in order. The top-row 1 starts P1, 5 inserts a coin, F2 sends Service, and F3 se
 controls the actions assigned to the numbered buttons. The launcher always installs the fixed
 keyboard layout from `Bindings::defaults()`.
 
+## Metal Slug 6 patches
+
+The launcher reads the optional [`patches.toml`](../games/mslug6/patches.toml) beside
+the game TOML at startup. Restart the game after an edit. Each patch has its own source file in
+[`runtime/boot/patches/`](../runtime/boot/patches/).
+To add a patch, implement the relevant hooks from `patch.h` in a new source file, add its
+factory to `kPatchFactories` in `patches.cpp`, and list the source in the `dream_boot_patches`
+CMake target. The registry uses the patch's own key and default for configuration.
+
+| Option | Shipped setting | Effect |
+|---|---|---|
+| `fast_cart_dma` | `true` | Shortens cartridge transfers while preserving asynchronous completion. |
+| `idle_skip` | `true` | Advances to the next hardware event when the idle thread repeatedly yields to itself. |
+| `fast_section_112` | `true` | Speeds up the 1-1-2 loading wait in paced windowed runs, until the picture returns. |
+
+`--accurate-load` disables the three loading patches for that run.
+
 ## Where this build stands
 
 Verified against a reference emulator run frame by frame (same seed, same flash image, same
