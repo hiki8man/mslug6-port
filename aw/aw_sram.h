@@ -4,6 +4,8 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
+#include <string>
 #include <vector>
 
 #include "dream/runtime/mem/dc_memory.h"
@@ -15,6 +17,9 @@ public:
     static constexpr std::uint32_t kBase = 0x00200000u, kSize = 0x00020000u;
 
     Sram() : bytes_(kSize, 0) {}
+
+    bool load(const std::filesystem::path& path, std::string& error);
+    bool save(const std::filesystem::path& path) const;
 
     std::uint32_t read(std::uint32_t addr, unsigned size) override {
         ++reads_;

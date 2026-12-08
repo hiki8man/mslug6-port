@@ -1,10 +1,66 @@
 #include "aw/aw_machine.h"
 
+#include <chrono>
 #include <cstdio>
+#include <fstream>
 
 #include "dream/runtime/system.h"
 
 namespace dream::aw {
+
+namespace {
+std::filesystem::path sram_path(std::filesystem::path flash_path) {
+    flash_path += ".sram.bin";
+    return flash_path;
+}
+
+std::string path_for_log(const std::filesystem::path& path) {
+    const auto utf8 = path.u8string();
+    return {utf8.begin(), utf8.end()};
+}
+}  // namespace
+
+bool Sram::load(const std::filesystem::path& path, std::string& error) {
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec) && !ec)
+        return true;  // first boot uses zero-filled SRAM
+
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file || file.tellg() != kSize) {
+        error = "SRAM: cannot open " + path_for_log(path) + " as a " + std::to_string(kSize) +
+                "-byte image";
+        return false;
+    }
+    file.seekg(0);
+    if (!file.read(reinterpret_cast<char*>(bytes_.data()), kSize)) {
+        error = "SRAM: could not read " + path_for_log(path);
+        return false;
+    }
+    return true;
+}
+
+bool Sram::save(const std::filesystem::path& path) const {
+    std::error_code ec;
+    if (path.has_parent_path())
+        std::filesystem::create_directories(path.parent_path(), ec);
+    if (ec)
+        return false;
+
+    auto temporary = path;
+    temporary += "." +
+                 std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) +
+                 ".tmp";
+    std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+    file.write(reinterpret_cast<const char*>(bytes_.data()), kSize);
+    file.close();
+    if (file) {
+        std::filesystem::rename(temporary, path, ec);
+        if (!ec)
+            return true;
+    }
+    std::filesystem::remove(temporary, ec);
+    return false;
+}
 
 std::unique_ptr<Machine> Machine::create(System& sys, const translator::AtomiswaveConfig& cfg,
                                          std::string& error) {
@@ -20,8 +76,10 @@ std::unique_ptr<Machine> Machine::create(System& sys, const translator::Atomiswa
     m->board_ = std::make_unique<Board>();
 
     m->flash_ = std::make_unique<Flash>();
+    m->sram_ = std::make_unique<Sram>();
     if (cfg.flash_path) {
-        if (!m->flash_->load(*cfg.flash_path, error))
+        if (!m->flash_->load(*cfg.flash_path, error) ||
+            !m->sram_->load(sram_path(*cfg.flash_path), error))
             return nullptr;
         m->flash_path_ = cfg.flash_path;
     }
@@ -37,9 +95,7 @@ std::unique_ptr<Machine> Machine::create(System& sys, const translator::Atomiswa
     // The Atomiswave's battery-backed SRAM (MAME maps 0x00200000..0x0021ffff as RAM). Cart titles
     // keep task contexts and their file-system cache here; the runtime's default map would answer it
     // from the console-flash mirror instead.
-    m->sram_ = std::make_unique<Sram>();  // byte-accurate RAM
-
-    sys.memory.map_mmio(0x00200000u, 0x00220000u, m->sram_.get());
+    sys.memory.map_mmio(Sram::kBase, Sram::kBase + Sram::kSize, m->sram_.get());
 
     std::printf("atomiswave: cart %s (EPR %u KB + 4 MPR banks), board key 0x%02x, MPR offset 0x%08x\n",
                 cfg.cart_dir.string().c_str(), 8u * 1024u, cfg.key, m->rom_->mpr_offset());
@@ -47,8 +103,12 @@ std::unique_ptr<Machine> Machine::create(System& sys, const translator::Atomiswa
 }
 
 Machine::~Machine() {
-    if (flash_ && flash_path_)
+    if (flash_path_) {
         flash_->save(*flash_path_);
+        const auto path = sram_path(*flash_path_);
+        if (!sram_->save(path))
+            std::fprintf(stderr, "SRAM: could not save %s\n", path_for_log(path).c_str());
+    }
 }
 
 void Machine::report() const {
