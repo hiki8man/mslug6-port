@@ -5,11 +5,8 @@
 // same clock, and everything awkward about audio output follows from that: run the guest faster
 // than real time and samples pile up, slower and the device runs dry.
 //
-// This is deliberately a queue and not a resampler. The launcher already paces the guest against
-// the wall clock in windowed mode, so the two rates agree to within the jitter of a frame; the sink
-// only has to absorb that jitter and say plainly when it could not. A title that needs more than
-// that will show up as a non-zero dropped or starved count, which is the signal to do something
-// cleverer rather than a reason to do it now.
+// The launcher paces the guest against the wall clock in windowed mode. The sink keeps SDL's
+// playback ratio fixed and queues samples to absorb scheduling jitter without changing pitch.
 #pragma once
 
 #include <atomic>
@@ -61,8 +58,6 @@ private:
     SDL_AudioStream* stream_ = nullptr;
     bool audio_initialized_ = false;
     std::vector<std::int16_t> block_;
-    unsigned rate_ = 44100;
-    float rate_ratio_ = 1.0f;
     std::atomic<std::uint64_t> underflow_requests_{0};
     std::string error_;
 };

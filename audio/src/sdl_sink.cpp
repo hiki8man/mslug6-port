@@ -1,8 +1,6 @@
 // See sink.h.
 #include "dream/audio/sink.h"
 
-#include <algorithm>
-
 #include <SDL3/SDL.h>
 
 namespace dream::audio {
@@ -13,7 +11,6 @@ Sink::~Sink() {
 
 bool Sink::open(unsigned rate) {
     close();
-    rate_ = rate;
     underflow_requests_ = 0;
     // SDL_Init is safe to call again when the window has already initialised the video subsystem;
     // each subsystem is counted separately.
@@ -40,7 +37,7 @@ bool Sink::open(unsigned rate) {
         return false;
     }
     block_.reserve(kBlockFrames * 2);
-    rate_ratio_ = 1.0f;
+    // New SDL audio streams play at the nominal 1.0 ratio. Keep it fixed for the entire run.
     return true;
 }
 
@@ -95,19 +92,6 @@ void Sink::push(std::int16_t left, std::int16_t right) {
         block_.clear();
         return;
     }
-    // Dynamic Rate Control via SDL3's built-in resampler: keep the playback queue near a low
-    // target (~46 ms at 44.1 kHz) by nudging the stream frequency ratio within +/-0.5%, absorbing
-    // the small clock mismatch between the SH-4 virtual 44.1 kHz tick and the host audio device
-    // without dropping blocks or causing audible pitch shifts.
-    const unsigned target = std::min(2048u, std::max(512u, high_water / 2u));
-    const float err =
-        std::clamp((static_cast<float>(queued) - static_cast<float>(target)) /
-                       static_cast<float>(target),
-                   -1.0f, 1.0f);
-    constexpr float kMaxSkew = 0.005f;
-    const float wanted = 1.0f + err * kMaxSkew;
-    rate_ratio_ = rate_ratio_ * 0.85f + wanted * 0.15f;
-    SDL_SetAudioStreamFrequencyRatio(stream_, rate_ratio_);
     flush();
 }
 
