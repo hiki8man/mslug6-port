@@ -337,4 +337,40 @@ TEST_CASE("native: map_obj_hit_check matches coordinates and logs hit") {
     CHECK(mem.read32(0x8c406e3cu) == 0u);
 }
 
+TEST_CASE("native: bitmask_slot_find and cb_dispatch_noop") {
+    NativeGuard guard(true);
+    DcMemory mem;
+    Ctx c{};
+
+    // cb_dispatch_noop: fast-paths 0x8c03eb40, falls back otherwise
+    mem.write32(0x8c370a04u, 0x8c03eb40u);
+    c.r[4] = 0u;
+    c.r[0] = 123u;
+    REQUIRE(cb_dispatch_noop(c, mem));
+    CHECK(c.r[0] == 0u);
+
+    mem.write32(0x8c370a04u + 8u, 0x8c012345u);
+    c.r[4] = 1u;
+    CHECK(!cb_dispatch_noop(c, mem));
+
+    // bitmask_slot_find: clears bits in 0x8c372758 and returns lowest 0-bit
+    mem.write32(0x8c372740u, 8u);
+    mem.write32(0x8c37274cu, 0x0Fu);  // bits 0..3 busy, bit 4 free
+    mem.write32(0x8c372758u, 0x04u);  // clear bit 2
+    mem.write32(0x8c373950u, 0u);
+    REQUIRE(bitmask_slot_find(c, mem));
+    CHECK(c.r[0] == 2u);
+    CHECK(mem.read32(0x8c37274cu) == 0x0Bu);
+    CHECK(mem.read32(0x8c372758u) == 0u);
+
+    // All busy in fn_8c0213fe with noop callback -> returns -1 and advances to next_event
+    mem.write32(0x8c37274cu, 0xFFu);
+    c.pr = 0x8c021588u;
+    c.cycles = 1000u;
+    c.next_event = 50000u;
+    REQUIRE(bitmask_slot_find(c, mem));
+    CHECK(c.r[0] == 0xFFFFFFFFu);
+    CHECK(c.cycles == 50000u);
+}
+
 }  // namespace

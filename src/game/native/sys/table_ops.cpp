@@ -1,3 +1,4 @@
+#include <bit>
 #include <cstdint>
 
 #include "dream/runtime/sh4/ops.h"
@@ -18,7 +19,68 @@ constexpr std::uint32_t kAuxEntryStride = 40u;
 constexpr std::uint32_t kSpriteMgrAddr = 0x8c25ea00u;
 constexpr std::uint32_t kSpriteSlotStride = 24u;
 
+constexpr std::uint32_t kSlotCountAddr = 0x8c372740u;
+constexpr std::uint32_t kSlotMaskAddr = 0x8c37274cu;
+constexpr std::uint32_t kSlotClearAddr = 0x8c372758u;
+constexpr std::uint32_t kSlotFlagAddr = 0x8c372764u;
+constexpr std::uint32_t kSlotPrefIdxAddr = 0x8c37394cu;
+constexpr std::uint32_t kSlotPrefEnAddr = 0x8c373950u;
+constexpr std::uint32_t kCbTableAddr = 0x8c370a04u;
+constexpr std::uint32_t kNoopCbAddr = 0x8c03eb40u;
+
 }  // namespace
+
+// 0x8c03fe00: callback table dispatcher. Fast-paths the no-op callback (0x8c03eb40 = rts; nop)
+// to avoid expensive call_indirect hash lookups inside busy-wait loops; falls back otherwise.
+bool cb_dispatch_noop(dream::sh4::Ctx& c, dream::Memory& m) noexcept {
+    if (!is_enabled())
+        return false;
+    const std::uint32_t entry = kCbTableAddr + (c.r[4] << 3);
+    if (m.read32(entry) != kNoopCbAddr)
+        return false;
+    c.r[0] = 0u;
+    c.cycles += 16u;
+    return true;
+}
+
+// 0x8c02102e: clears pending release bits in *(0x8c37274c) and finds the first free (0) bit
+// slot in [0, *(0x8c372740)). When all slots are busy inside fn_8c0213fe's polling loop with
+// the no-op callback installed, fast-forwards idle cycles to c.next_event.
+bool bitmask_slot_find(dream::sh4::Ctx& c, dream::Memory& m) noexcept {
+    if (!is_enabled())
+        return false;
+    const std::uint32_t to_clear = m.read32(kSlotClearAddr);
+    if (to_clear != 0u) {
+        m.write32(kSlotClearAddr, 0u);
+        m.write32(kSlotFlagAddr, 1u);
+        m.write32(kSlotMaskAddr, m.read32(kSlotMaskAddr) & ~to_clear);
+        m.write32(kSlotMaskAddr + 24u, 0u);
+    }
+    const std::uint32_t mask = m.read32(kSlotMaskAddr);
+    if (m.read32(kSlotPrefEnAddr) != 0u) {
+        const std::uint32_t pref = m.read32(kSlotPrefIdxAddr);
+        const std::uint32_t bit = dream::sh4::shad(1u, pref);
+        c.r[0] = (mask & bit) != 0u ? 0xFFFFFFFFu : pref;
+        c.cycles += 20u;
+    } else {
+        const std::uint32_t count = m.read32(kSlotCountAddr);
+        const std::uint32_t first_zero = static_cast<std::uint32_t>(std::countr_one(mask));
+        if (first_zero < count) {
+            c.r[0] = first_zero;
+            c.cycles += 16u + first_zero * 9u;
+            return true;
+        }
+        c.r[0] = 0xFFFFFFFFu;
+        c.cycles += 16u + count * 9u;
+    }
+    // If spinning in fn_8c0213fe waiting for an interrupt to free a slot while the callback is a
+    // verified no-op, skip directly to c.next_event instead of burning host CPU on empty polls.
+    if (c.r[0] == 0xFFFFFFFFu && (c.pr == 0x8c021588u || c.pr == 0x8c02143eu) &&
+        m.read32(kCbTableAddr) == kNoopCbAddr && c.cycles < c.next_event) {
+        c.cycles = c.next_event;
+    }
+    return true;
+}
 
 // 0x8c039f52: set SH-4 SR interrupt mask bits (bits 7..4) to (r4 & 0xF), returning the previous
 // 4-bit mask in r0.

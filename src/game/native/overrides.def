@@ -16,6 +16,8 @@ NATIVE_OVERRIDE(0x8c1ddaba, aw_crc32)
 
 // sys/ — Generic SH-4 system / table / list helpers (sys/table_ops.cpp)
 NATIVE_OVERRIDE(0x8c039f52, set_imask)
+NATIVE_OVERRIDE(0x8c03fe00, cb_dispatch_noop)
+NATIVE_OVERRIDE(0x8c02102e, bitmask_slot_find)
 NATIVE_OVERRIDE(0x8c01b904, deref_u32)
 NATIVE_OVERRIDE(0x8c01d516, obj_mask_check)
 NATIVE_OVERRIDE(0x8c01d5dc, obj_table_find)
