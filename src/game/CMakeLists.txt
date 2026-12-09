@@ -9,6 +9,17 @@ set(_mslug6_dir ${CMAKE_CURRENT_SOURCE_DIR})
 set(_mslug6_toml ${_mslug6_dir}/mslug6.toml)
 set(_mslug6_bin ${_mslug6_dir}/extracted/mslug6_payload.bin)
 set(_mslug6_symbols ${_mslug6_dir}/symbols.tsv)
+set(_mslug6_hle_defs ${_mslug6_dir}/native/overrides.def)
+
+add_library(mslug6_native STATIC
+  ${_mslug6_dir}/native/shc_crt.cpp
+  ${_mslug6_dir}/native/aw_sdk.cpp
+  ${_mslug6_dir}/native/object_table.cpp
+)
+target_include_directories(mslug6_native PUBLIC ${DREAM_ROOT}/src)
+target_link_libraries(mslug6_native PUBLIC dream::runtime)
+dream_target_defaults(mslug6_native)
+
 if(NOT EXISTS ${_mslug6_bin})
   return()  # nobody's dump here: nothing to translate
 endif()
@@ -55,9 +66,10 @@ set(_splitter ${DREAM_ROOT}/tools/split_generated_unit.py)
 add_custom_command(
   OUTPUT ${_part_units} ${_gen}/mslug6.h ${_reloc_units} ${_reloc_headers}
   COMMAND dream-translate game --config ${_mslug6_toml} --out-dir ${_gen}
+          --hle-defs ${_mslug6_hle_defs} --hle-namespace dream::mslug6::native
   COMMAND ${Python3_EXECUTABLE} ${_splitter} ${_gen}/mslug6.cpp ${_gen}/mslug6_part ${_parts}
   COMMAND ${CMAKE_COMMAND} -E rm -f ${_gen}/mslug6.cpp
-  DEPENDS dream-translate ${_mslug6_toml} ${_mslug6_symbols} ${_mslug6_bin} ${_splitter}
+  DEPENDS dream-translate ${_mslug6_toml} ${_mslug6_symbols} ${_mslug6_hle_defs} ${_mslug6_bin} ${_splitter}
   COMMENT "Translating Metal Slug 6 and splitting the unit"
   VERBATIM)
 
@@ -111,8 +123,8 @@ add_executable(mslug6_boot
 target_include_directories(mslug6_boot PRIVATE ${DREAM_ROOT}/src)
 target_include_directories(mslug6_boot SYSTEM PRIVATE
   ${DREAM_ROOT}/third_party/libchdr/deps/miniz-3.1.2)
-target_compile_definitions(mslug6_boot PRIVATE DREAM_MSLUG6_ROM_SETUP)
-target_link_libraries(mslug6_boot PRIVATE dream::runtime dream::translator dream_boot_patches miniz)
+target_compile_definitions(mslug6_boot PRIVATE DREAM_MSLUG6_ROM_SETUP DREAM_MSLUG6_NATIVE)
+target_link_libraries(mslug6_boot PRIVATE dream::runtime dream::translator dream_boot_patches mslug6_native miniz)
 if(TARGET dream_render_vk)
   target_link_libraries(mslug6_boot PRIVATE dream::render_vk)
   target_compile_definitions(mslug6_boot PRIVATE DREAM_WITH_RENDERER)

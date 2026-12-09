@@ -15,10 +15,12 @@ add_executable(dream_runtime_tests
   test_rtc.cpp
   test_overlay.cpp
   test_i18n.cpp
-  test_native_overrides.cpp
+  test_native.cpp
   test_socd.cpp
   ../boot/boot_socd.cpp
-  ../boot/patches/native_overrides.cpp
+  ../../game/native/shc_crt.cpp
+  ../../game/native/aw_sdk.cpp
+  ../../game/native/object_table.cpp
 )
 target_include_directories(dream_runtime_tests PRIVATE ${DREAM_ROOT}/src)
 target_include_directories(dream_runtime_tests SYSTEM PRIVATE ${DREAM_ROOT}/third_party/doctest)

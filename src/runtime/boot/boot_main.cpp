@@ -35,6 +35,9 @@
 #ifdef DREAM_MSLUG6_ROM_SETUP
 #include "runtime/boot/rom_setup.h"
 #endif
+#ifdef DREAM_MSLUG6_NATIVE
+#include "game/native/native.h"
+#endif
 
 #ifdef DREAM_WITH_RENDERER
 namespace dream::render::vk {
@@ -111,6 +114,9 @@ int run_board(int argc, char** argv, BootSession& session) {
         std::fprintf(stderr, "%s\n", err.c_str());
         return 2;
     }
+#ifdef DREAM_MSLUG6_NATIVE
+    dream::mslug6::native::set_enabled(!opt.no_native);
+#endif
 
     BootMachine machine;
     if (!machine.init(opt, cfg, patches, session.atomiswave, session.rtc_seconds,

@@ -50,9 +50,10 @@ struct EmitOptions {
     bool replay_hooks = false;
     bool irq_checks = true;  // interrupt polls at entry and back-edges (ADR 7)
     bool overlay = false;    // table entries carry the code words they were translated from
-    // Optional toggleable native overrides: guest entry -> dream::boot::<handler>(c, m) returning
-    // true when handled natively, false to fall through to the translated body.
+    // Optional toggleable native overrides: guest entry -> ::<hle_namespace>::<handler>(c, m)
+    // returning true when handled natively, false to fall through to the translated body.
     std::map<std::uint32_t, std::string> hle;
+    std::string hle_namespace = "dream::boot";
 };
 
 // A run of bytes inside a function that discovery never decoded. Often a literal pool, sometimes

@@ -429,17 +429,28 @@ int translate_view(const dream::translator::GameConfig& cfg, const dream::transl
         for (auto& f : fns) f.name += suffix;
     }
     auto emit_opt = opt;
-    if (!opt.overlay)
-        emit_opt.hle = cfg.hle;
+    if (!opt.overlay) {
+        for (const auto& [addr, handler] : cfg.hle) emit_opt.hle.try_emplace(addr, handler);
+    } else {
+        emit_opt.hle.clear();
+    }
     const auto res = dream::translator::emit_unit(img, fns, emit_opt);
     mark("emit_unit");
     const auto base = out_dir / stem;
-    {
-        std::ofstream o(base.string() + ".cpp");
-        o << res.source;
-        std::ofstream h(base.string() + ".h");
-        h << res.header;
-    }
+    auto write_if_changed = [](const std::string& path, const std::string& content) {
+        {
+            std::ifstream existing(path, std::ios::binary);
+            if (existing) {
+                std::string old((std::istreambuf_iterator<char>(existing)), {});
+                if (old == content)
+                    return;
+            }
+        }
+        std::ofstream o(path, std::ios::binary);
+        o << content;
+    };
+    write_if_changed(base.string() + ".cpp", res.source);
+    write_if_changed(base.string() + ".h", res.header);
     write_functions_json(base.string() + ".functions.json", fns, r);
     mark("write side files");
     {
@@ -464,14 +475,63 @@ int translate_view(const dream::translator::GameConfig& cfg, const dream::transl
     return 0;
 }
 
+bool load_hle_defs(const std::string& path, std::map<std::uint32_t, std::string>& out,
+                   std::string& err) {
+    std::ifstream in(path);
+    if (!in) {
+        err = "cannot open hle defs file: " + path;
+        return false;
+    }
+    std::string line;
+    std::size_t lineno = 0;
+    while (std::getline(in, line)) {
+        ++lineno;
+        const auto pos = line.find("NATIVE_OVERRIDE(");
+        if (pos == std::string::npos)
+            continue;
+        // Skip comments before the macro
+        const auto comment = line.find("//");
+        if (comment != std::string::npos && comment < pos)
+            continue;
+        const auto open = pos + std::strlen("NATIVE_OVERRIDE(");
+        const auto close = line.find(')', open);
+        const auto comma = line.find(',', open);
+        if (close == std::string::npos || comma == std::string::npos || comma > close) {
+            err = path + ":" + std::to_string(lineno) + ": malformed NATIVE_OVERRIDE(...)";
+            return false;
+        }
+        auto trim = [](std::string s) {
+            const auto first = s.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos)
+                return std::string{};
+            const auto last = s.find_last_not_of(" \t\r\n");
+            return s.substr(first, last - first + 1);
+        };
+        const std::string addr_str = trim(line.substr(open, comma - open));
+        const std::string name_str = trim(line.substr(comma + 1, close - comma - 1));
+        char* endp = nullptr;
+        const unsigned long addr = std::strtoul(addr_str.c_str(), &endp, 0);
+        if (!endp || *endp != '\0' || name_str.empty()) {
+            err = path + ":" + std::to_string(lineno) + ": invalid address or handler name";
+            return false;
+        }
+        out[static_cast<std::uint32_t>(addr)] = name_str;
+    }
+    return true;
+}
+
 int cmd_game(int argc, char** argv) {
-    std::string config, out_dir;
+    std::string config, out_dir, hle_defs;
     dream::translator::EmitOptions opt;
     for (int i = 2; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--config") && i + 1 < argc)
             config = argv[++i];
         else if (!std::strcmp(argv[i], "--out-dir") && i + 1 < argc)
             out_dir = argv[++i];
+        else if (!std::strcmp(argv[i], "--hle-defs") && i + 1 < argc)
+            hle_defs = argv[++i];
+        else if (!std::strcmp(argv[i], "--hle-namespace") && i + 1 < argc)
+            opt.hle_namespace = argv[++i];
         else if (!std::strcmp(argv[i], "--no-fold"))
             opt.fold_literals = false;
         else if (!std::strcmp(argv[i], "--replay-hooks"))
@@ -485,6 +545,13 @@ int cmd_game(int argc, char** argv) {
     }
     if (config.empty() || out_dir.empty())
         return usage(2);
+    if (!hle_defs.empty()) {
+        std::string herr;
+        if (!load_hle_defs(hle_defs, opt.hle, herr)) {
+            std::fprintf(stderr, "%s\n", herr.c_str());
+            return 2;
+        }
+    }
     dream::translator::GameConfig cfg;
     std::string err;
     if (!dream::translator::load_game_config(config, cfg, err)) {

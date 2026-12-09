@@ -56,6 +56,7 @@ struct BootOptions {
     bool unthrottled = false;
     bool writeback = false;
     bool accurate_load = false;
+    bool no_native = false;
     bool start_with_fps = false;
     bool mask_segment = false;
     bool audio = false;

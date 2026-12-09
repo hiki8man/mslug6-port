@@ -317,9 +317,16 @@ public:
             }
         }
         out << "}\n";
-        out << "void " << name << "(Ctx& c, Memory& m) { ";
-        if (const auto hit = opt_.hle.find(spec_.entry); hit != opt_.hle.end())
-            out << "if (dream::boot::" << hit->second << "(c, m)) return; ";
+        if (const auto hit = opt_.hle.find(spec_.entry); hit != opt_.hle.end()) {
+            out << "}  // namespace dream::gen\n"
+                << "namespace " << opt_.hle_namespace << " { bool " << hit->second
+                << "(dream::sh4::Ctx& c, dream::Memory& m) noexcept; }\n"
+                << "namespace dream::gen {\n"
+                << "void " << name << "(Ctx& c, Memory& m) { if (::" << opt_.hle_namespace
+                << "::" << hit->second << "(c, m)) return; ";
+        } else {
+            out << "void " << name << "(Ctx& c, Memory& m) { ";
+        }
         if (opt_.replay_hooks) {
             // The mode this function was compiled for travels with the hook, so a development run
             // can check it against the mode the guest actually arrives in (ADR 6). A bit that was
@@ -1728,16 +1735,6 @@ EmitResult emit_unit(const Image& image, const std::vector<FunctionSpec>& functi
         << "#include <cstdint>\n#include \"dream/runtime/memory.h\"\n#include "
            "\"dream/runtime/sh4/abi.h\"\n"
         << "#include \"dream/runtime/sh4/ctx.h\"\n#include \"dream/runtime/sh4/ops.h\"\n\n";
-    if (!options.hle.empty()) {
-        src << "namespace dream::boot {\n";
-        std::set<std::string> declared;
-        for (const auto& [addr, handler] : options.hle) {
-            (void)addr;
-            if (declared.insert(handler).second)
-                src << "bool " << handler << "(dream::sh4::Ctx& c, dream::Memory& m) noexcept;\n";
-        }
-        src << "}  // namespace dream::boot\n\n";
-    }
     src << "namespace dream::gen {\nusing namespace dream::sh4;\nusing dream::Memory;\n\n";
     for (const auto& f : specs) {
         hdr << "void " << f.name << "(dream::sh4::Ctx& c, dream::Memory& m);\n";

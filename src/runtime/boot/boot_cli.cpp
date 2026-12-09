@@ -170,6 +170,8 @@ ParseResult parse_boot_args(int argc, char** argv, BootOptions& opt) {
             opt.unthrottled = true;
         else if (!std::strcmp(argv[i], "--accurate-load"))
             opt.accurate_load = true;
+        else if (!std::strcmp(argv[i], "--no-native"))
+            opt.no_native = true;
         else if (!std::strcmp(argv[i], "--framebuffer-writeback"))
             opt.writeback = true;
         else if (!std::strcmp(argv[i], "--fps"))

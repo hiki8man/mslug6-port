@@ -111,8 +111,6 @@ bool ImGuiOverlay::init(Window& window) {
          "Crop top and bottom 16px overscan bars (640x448, 10:7 aspect ratio).", false},
         {"debug_menu", "patch.debug_menu", "Enable the built-in debug menu (0x8c38693c = 0xFF).",
          false},
-        {"native_overrides", "patch.native_overrides",
-         "Use native C++ replacements for hot SH-4 helper functions.", false},
         {"fast_cart_dma", "patch.fast_cart_dma",
          "Shorten cartridge DMA while keeping the asynchronous completion.", true},
         {"idle_skip", "patch.idle_skip",

@@ -111,10 +111,19 @@ def split(unit_path, out_prefix, parts):
         out.extend(table_lines[-1:])  # `};`
         out.extend(trailer)
         path = f"{out_prefix}_{part:02d}.cpp"
-        with open(path, "w", encoding="utf-8", newline="") as f:
-            f.write("\n".join(out))
+        content = "\n".join(out)
+        unchanged = False
+        try:
+            with open(path, "r", encoding="utf-8", newline="") as f:
+                unchanged = (f.read() == content)
+        except FileNotFoundError:
+            pass
+        if not unchanged:
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(content)
         total += len(names)
-        print(f"  {path}: {len(chunk)} functions")
+        suffix = " (unchanged)" if unchanged else ""
+        print(f"  {path}: {len(chunk)} functions{suffix}")
     print(f"{out_prefix}: {total} functions in {parts} units")
 
 
