@@ -2,6 +2,8 @@
 
 A native PC static recompilation port of **Metal Slug 6** (Atomiswave `ax3001`), built on a clean SH-4 static translator, Dreamcast/Atomiswave runtime, Vulkan PVR renderer, SDL3 audio/input backend, and an integrated MAME-style Dear ImGui menu.
 
+> **AI-Assisted Development Notice:** This project was developed with extensive use of AI.
+>
 > **Legal Notice:** This repository contains **no copyrighted game assets, ROMs, BIOS, or decrypted game binaries**. You must supply your own legally obtained MAME `mslug6` Atomiswave ROM dump.
 
 ## Features
@@ -62,3 +64,13 @@ mslug6-port/
 ## License & Third-Party Notices
 
 Licensed under **GPL-2.0** (see [LICENSE](LICENSE)). See [docs/THIRD-PARTY.md](docs/THIRD-PARTY.md) for all vendored libraries and hardware documentation attributions.
+
+## Acknowledgements
+
+Special thanks to the following projects and their contributors for their hardware documentation, emulation research, and recompilation inspiration:
+
+- **MAME**
+- **Flycast**
+- **DEmul**
+- **dream-recomp**
+- **kofxi-port**
