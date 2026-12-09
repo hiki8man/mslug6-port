@@ -1,6 +1,4 @@
-# Metal Slug 6 (Atomiswave, ax3001) — function symbols.
-# Format: address<TAB>name<TAB>source (manual | cri | task | ghidra).
-# Incremental Ghidra imports can be merged via dream-translate symbols --ghidra functions.json --out src/game/symbols.tsv.
+# address	name	source
 0x8c010000	_start	manual
 0x8c017ba6	ADXT_StartMem	cri
 0x8c017c3a	ADXT_StartMemIdx	cri
@@ -21,7 +19,7 @@
 0x8c018e7c	ADXF_GetStat	cri
 0x8c01c3cc	nindows_yield_inner	manual
 0x8c01c4b4	nindows_yield	manual
-0x8c01c64a	nindows_idle_loop	manual
+0x8c01c5cc	nindows_idle_loop	manual
 0x8c030654	GFS_ExecOne	manual
 0x8c037778	nindows_switch_task	manual
 0x8c0394f2	gdGdcExecServer	manual
