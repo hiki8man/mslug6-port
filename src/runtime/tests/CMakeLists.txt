@@ -21,6 +21,7 @@ add_executable(dream_runtime_tests
   ../../game/native/shc_crt.cpp
   ../../game/native/aw_sdk.cpp
   ../../game/native/object_table.cpp
+  ../../game/native/game_render.cpp
 )
 target_include_directories(dream_runtime_tests PRIVATE ${DREAM_ROOT}/src)
 target_include_directories(dream_runtime_tests SYSTEM PRIVATE ${DREAM_ROOT}/third_party/doctest)

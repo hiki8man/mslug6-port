@@ -18,6 +18,26 @@ constexpr std::uint32_t kSpriteSlotStride = 24u;
 
 }  // namespace
 
+// 0x8c01b904: 3-instruction getter `return *reinterpret_cast<uint32_t*>(r4)`.
+bool deref_u32(dream::sh4::Ctx& c, dream::Memory& m) noexcept {
+    if (!is_enabled())
+        return false;
+    c.r[0] = m.read32(c.r[4]);
+    c.cycles += 2u;
+    return true;
+}
+
+// 0x8c01d516: checks whether ((r4 & 0xFF00) >> 8) is in [5..8] or [19..22].
+bool obj_mask_check(dream::sh4::Ctx& c, dream::Memory&) noexcept {
+    if (!is_enabled())
+        return false;
+    const std::uint32_t hi = (c.r[4] >> 8) & 0xFFu;
+    const bool match = (hi >= 5u && hi <= 8u) || (hi >= 19u && hi <= 22u);
+    c.r[0] = match ? 1u : 0u;
+    c.cycles += match ? 12u : 30u;
+    return true;
+}
+
 // 0x8c01d5dc: linear search over the 24-byte object table for an entry whose *(entry+12) != 0
 // and **(entry+12) == r4. Returns matching index in r0 or -1.
 bool obj_table_find(dream::sh4::Ctx& c, dream::Memory& m) noexcept {
@@ -115,6 +135,32 @@ bool sprite_slot_alloc(dream::sh4::Ctx& c, dream::Memory& m) noexcept {
     }
     c.r[0] = 0u;
     c.cycles += 10u + count * 16u;
+    return true;
+}
+
+// 0x8c050430: doubly-linked list push_front(head_ptr=r4, tail_ptr=r5, node=r6).
+// Node links: prev at @(4, node), next at @(8, node).
+bool sprite_list_push_front(dream::sh4::Ctx& c, dream::Memory& m) noexcept {
+    if (!is_enabled())
+        return false;
+    const std::uint32_t head_ptr = c.r[4];
+    const std::uint32_t tail_ptr = c.r[5];
+    const std::uint32_t node = c.r[6];
+    const std::uint32_t head = m.read32(head_ptr);
+    if (head == 0u) {
+        m.write32(node + 4u, 0u);
+        m.write32(node + 8u, 0u);
+        m.write32(head_ptr, node);
+        m.write32(tail_ptr, node);
+        c.cycles += 11u;
+    } else {
+        const std::uint32_t prev = m.read32(head + 4u);
+        m.write32(node + 4u, prev);
+        m.write32(node + 8u, head);
+        m.write32(head + 4u, node);
+        m.write32(head_ptr, node);
+        c.cycles += 13u;
+    }
     return true;
 }
 

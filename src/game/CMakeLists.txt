@@ -15,6 +15,7 @@ add_library(mslug6_native STATIC
   ${_mslug6_dir}/native/shc_crt.cpp
   ${_mslug6_dir}/native/aw_sdk.cpp
   ${_mslug6_dir}/native/object_table.cpp
+  ${_mslug6_dir}/native/game_render.cpp
 )
 target_include_directories(mslug6_native PUBLIC ${DREAM_ROOT}/src)
 target_link_libraries(mslug6_native PUBLIC dream::runtime)

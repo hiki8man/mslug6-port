@@ -3,6 +3,7 @@
 #include <limits>
 
 #include "dream/runtime/mem/dc_memory.h"
+#include "dream/runtime/sh4/ops.h"
 
 #include "doctest.h"
 #include "game/native/native.h"
@@ -212,6 +213,128 @@ TEST_CASE("native: obj_table_find, obj_table_alloc, and sprite_slot_alloc") {
     // Now full -> returns 0
     REQUIRE(sprite_slot_alloc(c, mem));
     CHECK(c.r[0] == 0u);
+}
+
+TEST_CASE("native: set_imask, deref_u32, obj_mask_check, sprite_list_push_front") {
+    NativeGuard guard(true);
+    DcMemory mem;
+    Ctx c{};
+
+    // set_imask
+    dream::sh4::write_sr(c, 0x40000050u);  // imask = 5
+    c.r[4] = 15u;
+    REQUIRE(set_imask(c, mem));
+    CHECK(c.r[0] == 5u);
+    CHECK(((dream::sh4::read_sr(c) >> 4) & 0xFu) == 15u);
+
+    // deref_u32
+    mem.write32(0x8c140000u, 0xCAFEBABEu);
+    c.r[4] = 0x8c140000u;
+    REQUIRE(deref_u32(c, mem));
+    CHECK(c.r[0] == 0xCAFEBABEu);
+
+    // obj_mask_check
+    c.r[4] = 0x00000599u;
+    REQUIRE(obj_mask_check(c, mem));
+    CHECK(c.r[0] == 1u);
+    c.r[4] = 0x00001600u;
+    REQUIRE(obj_mask_check(c, mem));
+    CHECK(c.r[0] == 1u);
+    c.r[4] = 0x00000900u;
+    REQUIRE(obj_mask_check(c, mem));
+    CHECK(c.r[0] == 0u);
+
+    // sprite_list_push_front (empty then non-empty)
+    constexpr std::uint32_t kHead = 0x8c141000u;
+    constexpr std::uint32_t kTail = 0x8c141004u;
+    constexpr std::uint32_t kNode1 = 0x8c142000u;
+    constexpr std::uint32_t kNode2 = 0x8c142020u;
+    mem.write32(kHead, 0u);
+    mem.write32(kTail, 0u);
+    c.r[4] = kHead;
+    c.r[5] = kTail;
+    c.r[6] = kNode1;
+    REQUIRE(sprite_list_push_front(c, mem));
+    CHECK(mem.read32(kHead) == kNode1);
+    CHECK(mem.read32(kTail) == kNode1);
+
+    c.r[4] = kHead;
+    c.r[5] = kTail;
+    c.r[6] = kNode2;
+    REQUIRE(sprite_list_push_front(c, mem));
+    CHECK(mem.read32(kHead) == kNode2);
+    CHECK(mem.read32(kTail) == kNode1);
+    CHECK(mem.read32(kNode2 + 8u) == kNode1);
+    CHECK(mem.read32(kNode1 + 4u) == kNode2);
+}
+
+TEST_CASE("native: sprite_radix_sort is stable and orders by 16-bit key") {
+    NativeGuard guard(true);
+    DcMemory mem;
+    constexpr std::uint32_t kTable = 0x8c3869d8u;
+    constexpr std::uint32_t kListA = 0x8c3ba9d8u;
+    constexpr std::uint32_t kCount = 0x8c3bb9deu;
+
+    // 5 sprites with duplicate keys to verify stability:
+    // idx 0 -> key 0x0201, idx 1 -> key 0x00FF, idx 2 -> key 0x0201, idx 3 -> key 0x0100, idx 4 ->
+    // key 0x0002
+    const std::uint16_t keys[5] = {0x0201u, 0x00FFu, 0x0201u, 0x0100u, 0x0002u};
+    for (std::uint16_t i = 0; i < 5; ++i) {
+        mem.write16(kTable + static_cast<std::uint32_t>(i) * 104u, keys[i]);
+        mem.write16(kListA + static_cast<std::uint32_t>(i) * 2u, i);
+    }
+    mem.write16(kCount, 5u);
+
+    Ctx c{};
+    REQUIRE(sprite_radix_sort(c, mem));
+    // Expected order by key: idx 4 (0x0002), idx 1 (0x00FF), idx 3 (0x0100), idx 0 (0x0201), idx 2
+    // (0x0201)
+    CHECK(mem.read16(kListA + 0u) == 4u);
+    CHECK(mem.read16(kListA + 2u) == 1u);
+    CHECK(mem.read16(kListA + 4u) == 3u);
+    CHECK(mem.read16(kListA + 6u) == 0u);
+    CHECK(mem.read16(kListA + 8u) == 2u);
+}
+
+TEST_CASE("native: map_obj_hit_check matches coordinates and logs hit") {
+    NativeGuard guard(true);
+    DcMemory mem;
+    // Set scale_k = 1.0f at 0x8c0cdd2c, step = 10, inner_count = 3, cam = (0, 0), bias = (0, 0)
+    mem.write32(0x8c0cdd2cu, dream::sh4::f2u(1.0f));
+    mem.write32(0x8c408adcu, 10u);
+    mem.write32(0x8c408ad8u, 3u);
+    mem.write32(0x8c406988u, 0u);
+    mem.write32(0x8c40698cu, 0u);
+    mem.write32(0x8c4069acu + 4u, dream::sh4::f2u(0.0f));  // layer 1 bias_x
+    mem.write32(0x8c4069b8u + 4u, dream::sh4::f2u(0.0f));  // layer 1 bias_y
+    mem.write32(0x8c406d18u, 0u);
+
+    // Entry 0: active (1), x=100, y=-50 (so -y = 50), layer=1
+    mem.write32(0x8c408658u + 0u, 1u);
+    mem.write32(0x8c408658u + 4u, 100u);
+    mem.write32(0x8c408658u + 8u, static_cast<std::uint32_t>(-50));
+    mem.write32(0x8c408658u + 12u, 1u);
+    // Entry 1: terminator (-1)
+    mem.write32(0x8c408658u + 16u, 0xFFFFFFFFu);
+
+    constexpr std::uint32_t kOutFlag = 0x8c150000u;
+    constexpr std::uint32_t kStack = 0x8c150100u;
+    mem.write32(kOutFlag, 0u);
+    // For k=2: dx_off=20 -> sx=(100+20)*2 = 240; sy=50*2 = 100
+    mem.write32(kStack, 100u);
+
+    Ctx c{};
+    c.r[4] = 1u;        // layer
+    c.r[5] = 0x777u;    // tag
+    c.r[6] = kOutFlag;  // out_flag_ptr
+    c.r[7] = 240u;      // target_x
+    c.r[15] = kStack;   // target_y at *r15
+    REQUIRE(map_obj_hit_check(c, mem));
+    CHECK(mem.read32(kOutFlag) == 0xFFFFFFFFu);
+    CHECK(mem.read32(0x8c408658u) == 0u);
+    CHECK(mem.read32(0x8c406d18u) == 1u);
+    CHECK(mem.read32(0x8c406d1cu) == 0x777u);
+    CHECK(mem.read32(0x8c406e3cu) == 0u);
 }
 
 }  // namespace
