@@ -56,6 +56,7 @@ add_subdirectory(src/translator)
 add_library(dream_boot_patches STATIC
   src/runtime/boot/patches/patches.cpp
   src/runtime/boot/patches/blood_violence.cpp
+  src/runtime/boot/patches/debug_menu.cpp
   src/runtime/boot/patches/fast_cart_dma.cpp
   src/runtime/boot/patches/idle_skip.cpp
   src/runtime/boot/patches/maximum_brightness.cpp

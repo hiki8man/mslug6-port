@@ -109,6 +109,8 @@ bool ImGuiOverlay::init(Window& window) {
          "Enable the game's DIP 3 Maximum Brightness setting.", true},
         {"crop_448p", "patch.crop_448p",
          "Crop top and bottom 16px overscan bars (640x448, 10:7 aspect ratio).", false},
+        {"debug_menu", "patch.debug_menu", "Enable the built-in debug menu (0x8c38693c = 0xFF).",
+         false},
         {"fast_cart_dma", "patch.fast_cart_dma",
          "Shorten cartridge DMA while keeping the asynchronous completion.", true},
         {"idle_skip", "patch.idle_skip",

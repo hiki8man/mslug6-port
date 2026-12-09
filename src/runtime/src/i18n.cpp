@@ -124,6 +124,7 @@ constexpr BuiltinRow kBuiltin[] = {
     {"patch.blood_violence", "Blood & Violence", "血腥效果", "血腥效果"},
     {"patch.maximum_brightness", "Maximum Brightness", "最大亮度", "最大亮度"},
     {"patch.crop_448p", "Crop to 448p", "裁剪画面为448p", "裁剪畫面為448p"},
+    {"patch.debug_menu", "Debug Menu", "调试菜单", "除錯選單"},
     {"patch.fast_cart_dma", "Fast Cart Read", "卡带快速读取", "卡匣快速讀取"},
     {"patch.idle_skip", "Idle Skip", "空转加速跳过", "空轉加速跳過"},
     {"patch.fast_section_112", "1-1-2 Map Load Boost", "1-1-2 地图加载优化", "1-1-2 地圖載入優化"},
