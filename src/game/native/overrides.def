@@ -3,7 +3,7 @@
 //
 // Format: NATIVE_OVERRIDE(<guest_entry_hex>, <cpp_handler_name>)
 
-// Hitachi SHC compiler runtime library (shc_crt.cpp)
+// crt/ — SH-4 compiler runtime helpers (crt/shc_crt.cpp)
 NATIVE_OVERRIDE(0x8c1dd004, sdivsi3)
 NATIVE_OVERRIDE(0x8c1dd0b8, udivsi3)
 NATIVE_OVERRIDE(0x8c1dd1b0, smodsi3)
@@ -11,11 +11,11 @@ NATIVE_OVERRIDE(0x8c1dd278, umodsi3)
 NATIVE_OVERRIDE(0x8c1dd330, movstr_si_even)
 NATIVE_OVERRIDE(0x8c1dd33c, movstr_si_odd)
 
-// Atomiswave System SDK / Nindows2 (aw_sdk.cpp)
+// aw/ — Atomiswave board library (aw/aw_sdk.cpp)
 NATIVE_OVERRIDE(0x8c1ddaba, aw_crc32)
-NATIVE_OVERRIDE(0x8c039f52, set_imask)
 
-// Underlying object / slot / list helpers (object_table.cpp)
+// sys/ — Generic SH-4 system / table / list helpers (sys/table_ops.cpp)
+NATIVE_OVERRIDE(0x8c039f52, set_imask)
 NATIVE_OVERRIDE(0x8c01b904, deref_u32)
 NATIVE_OVERRIDE(0x8c01d516, obj_mask_check)
 NATIVE_OVERRIDE(0x8c01d5dc, obj_table_find)
@@ -23,6 +23,6 @@ NATIVE_OVERRIDE(0x8c01d614, obj_table_alloc)
 NATIVE_OVERRIDE(0x8c050364, sprite_slot_alloc)
 NATIVE_OVERRIDE(0x8c050430, sprite_list_push_front)
 
-// Game core rendering / map hot loops (game_render.cpp)
+// game/ — Metal Slug 6 game-specific hot loops (game/render_ops.cpp)
 NATIVE_OVERRIDE(0x8c05e6ce, sprite_radix_sort)
 NATIVE_OVERRIDE(0x8c0cdc8c, map_obj_hit_check)

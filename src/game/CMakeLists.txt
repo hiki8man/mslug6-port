@@ -12,10 +12,10 @@ set(_mslug6_symbols ${_mslug6_dir}/symbols.tsv)
 set(_mslug6_hle_defs ${_mslug6_dir}/native/overrides.def)
 
 add_library(mslug6_native STATIC
-  ${_mslug6_dir}/native/shc_crt.cpp
-  ${_mslug6_dir}/native/aw_sdk.cpp
-  ${_mslug6_dir}/native/object_table.cpp
-  ${_mslug6_dir}/native/game_render.cpp
+  ${_mslug6_dir}/native/crt/shc_crt.cpp
+  ${_mslug6_dir}/native/aw/aw_sdk.cpp
+  ${_mslug6_dir}/native/sys/table_ops.cpp
+  ${_mslug6_dir}/native/game/render_ops.cpp
 )
 target_include_directories(mslug6_native PUBLIC ${DREAM_ROOT}/src)
 target_link_libraries(mslug6_native PUBLIC dream::runtime)

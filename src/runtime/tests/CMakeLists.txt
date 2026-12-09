@@ -18,10 +18,10 @@ add_executable(dream_runtime_tests
   test_native.cpp
   test_socd.cpp
   ../boot/boot_socd.cpp
-  ../../game/native/shc_crt.cpp
-  ../../game/native/aw_sdk.cpp
-  ../../game/native/object_table.cpp
-  ../../game/native/game_render.cpp
+  ../../game/native/crt/shc_crt.cpp
+  ../../game/native/aw/aw_sdk.cpp
+  ../../game/native/sys/table_ops.cpp
+  ../../game/native/game/render_ops.cpp
 )
 target_include_directories(dream_runtime_tests PRIVATE ${DREAM_ROOT}/src)
 target_include_directories(dream_runtime_tests SYSTEM PRIVATE ${DREAM_ROOT}/third_party/doctest)

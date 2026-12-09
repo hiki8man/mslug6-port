@@ -280,6 +280,86 @@ public:
             if (!blocks_.count(r))
                 out << "            case " << hexu(r) << ": goto " << label(r) << ";\n";
         out << "            default: resume_miss(c, m, resume_pc); return;\n        }\n    }\n";
+        const std::size_t fp_branches_before = result_.fp_runtime_branches;
+        emit_blocks(out);
+        out << "}\n";
+        const std::size_t fp_branches_in_fn = result_.fp_runtime_branches - fp_branches_before;
+
+        // ADR 6 mode-specialised clone: when entry PR/SZ is unknown and the function has many
+        // runtime FP branches (>= 8), emit a branchless PR=0, SZ=0 fast-path clone (`__fp0`)
+        // entered from the plain wrapper when (c.fpscr & (FPSCR_PR | FPSCR_SZ)) == 0.
+        bool has_fp0_clone = false;
+        const FpMode em = entry_mode(false);
+        if ((em.pr == kUnknown || em.sz == kUnknown) && fp_branches_in_fn >= 8) {
+            const auto saved_insns = result_.instructions;
+            const auto saved_unlowered = result_.unlowered;
+            const auto saved_fp_branches = result_.fp_runtime_branches;
+            const auto saved_switches = result_.switches_recovered;
+            const auto saved_direct = result_.direct_calls;
+            const auto saved_patched = result_.patched_words;
+            const auto saved_warnings = result_.warnings.size();
+
+            analyse_fp_modes(/*relative=*/false, FpMode{0, 0});
+            std::ostringstream fp0_body;
+            emit_blocks(fp0_body);
+            const std::size_t fp0_branches = result_.fp_runtime_branches - saved_fp_branches;
+
+            result_.instructions = saved_insns;
+            result_.unlowered = saved_unlowered;
+            result_.fp_runtime_branches = saved_fp_branches;
+            result_.switches_recovered = saved_switches;
+            result_.direct_calls = saved_direct;
+            result_.patched_words = saved_patched;
+            result_.warnings.resize(saved_warnings);
+
+            if (fp0_branches < fp_branches_in_fn) {
+                has_fp0_clone = true;
+                out << "static void " << name << "__fp0(Ctx& c, Memory& m) {\n";
+                out << "    constexpr std::uint32_t resume_pc = 0;\n";
+                out << "    [[maybe_unused]] const std::uint32_t entry_pr = c.pr;\n";
+                if (opt_.irq_checks)
+                    out << "    if (c.cycles >= c.next_event) { c.pc = " << hexu(spec_.entry)
+                        << "; deliver_irq(c, m); }\n";
+                out << fp0_body.str();
+                out << "}\n";
+            }
+        }
+
+        if (const auto hit = opt_.hle.find(spec_.entry); hit != opt_.hle.end()) {
+            out << "}  // namespace dream::gen\n"
+                << "namespace " << opt_.hle_namespace << " { bool " << hit->second
+                << "(dream::sh4::Ctx& c, dream::Memory& m) noexcept; }\n"
+                << "namespace dream::gen {\n"
+                << "void " << name << "(Ctx& c, Memory& m) { if (::" << opt_.hle_namespace
+                << "::" << hit->second << "(c, m)) return; ";
+        } else {
+            out << "void " << name << "(Ctx& c, Memory& m) { ";
+        }
+        if (opt_.replay_hooks) {
+            // The mode this function was compiled for travels with the hook, so a development run
+            // can check it against the mode the guest actually arrives in (ADR 6). A bit that was
+            // inferred as unknown is not checked: those already get a runtime branch.
+            const FpMode assumed = entry_mode(false);
+            std::uint32_t bits = 0;
+            if (assumed.pr != kUnknown)
+                bits |= 0x1u | (static_cast<std::uint32_t>(assumed.pr) << 1);
+            if (assumed.sz != kUnknown)
+                bits |= 0x4u | (static_cast<std::uint32_t>(assumed.sz) << 3);
+            out << "ReplayScope _replay(" << hexu(spec_.entry) << ", " << hexu(bits) << "); ";
+        }
+        if (has_fp0_clone) {
+            out << "if ((c.fpscr & (FPSCR_PR | FPSCR_SZ)) == 0) { " << name
+                << "__fp0(c, m); return; } ";
+        }
+        out << name << "__resume(c, m, 0); }\n";
+        // After the body, so every literal the lowering read has been recorded and a pool is not
+        // mistaken for code that went missing.
+        report_coverage();
+        return out.str();
+    }
+
+private:
+    void emit_blocks(std::ostringstream& out) {
         for (auto it = blocks_.begin(); it != blocks_.end(); ++it) {
             const std::uint32_t start = *it;
             const std::uint32_t stop = block_end_.at(start);
@@ -316,37 +396,7 @@ public:
                 }
             }
         }
-        out << "}\n";
-        if (const auto hit = opt_.hle.find(spec_.entry); hit != opt_.hle.end()) {
-            out << "}  // namespace dream::gen\n"
-                << "namespace " << opt_.hle_namespace << " { bool " << hit->second
-                << "(dream::sh4::Ctx& c, dream::Memory& m) noexcept; }\n"
-                << "namespace dream::gen {\n"
-                << "void " << name << "(Ctx& c, Memory& m) { if (::" << opt_.hle_namespace
-                << "::" << hit->second << "(c, m)) return; ";
-        } else {
-            out << "void " << name << "(Ctx& c, Memory& m) { ";
-        }
-        if (opt_.replay_hooks) {
-            // The mode this function was compiled for travels with the hook, so a development run
-            // can check it against the mode the guest actually arrives in (ADR 6). A bit that was
-            // inferred as unknown is not checked: those already get a runtime branch.
-            const FpMode assumed = entry_mode(false);
-            std::uint32_t bits = 0;
-            if (assumed.pr != kUnknown)
-                bits |= 0x1u | (static_cast<std::uint32_t>(assumed.pr) << 1);
-            if (assumed.sz != kUnknown)
-                bits |= 0x4u | (static_cast<std::uint32_t>(assumed.sz) << 3);
-            out << "ReplayScope _replay(" << hexu(spec_.entry) << ", " << hexu(bits) << "); ";
-        }
-        out << name << "__resume(c, m, 0); }\n";
-        // After the body, so every literal the lowering read has been recorded and a pool is not
-        // mistaken for code that went missing.
-        report_coverage();
-        return out.str();
     }
-
-private:
     Instr at(std::uint32_t a) const { return sh4::decode(img_.read16(a)); }
 
     Op last_op(std::uint32_t start) const {
@@ -685,7 +735,7 @@ private:
                 // `lds.l @r15+,fpscr` paired with a `sts.l fpscr,@-r15` in the same function is the
                 // prologue/epilogue save-restore idiom: the mode returns to its entry value.
                 if (i.m == 15 && saves_fpscr_)
-                    return {kEntry, kEntry};
+                    return active_entry_mode_;
                 return {kUnknown, kUnknown};
             case Op::BSR: {
                 const std::uint32_t t = sh4::pcrel_target(i, pc);
@@ -764,7 +814,7 @@ private:
         return out;
     }
 
-    void analyse_fp_modes(bool relative) {
+    void analyse_fp_modes(bool relative, std::optional<FpMode> forced_entry = std::nullopt) {
         saves_fpscr_ = false;
         for (std::uint32_t b : blocks_) {
             for (std::uint32_t pc = b; pc < block_end_[b]; pc += 2) {
@@ -773,8 +823,9 @@ private:
                     saves_fpscr_ = true;
             }
         }
+        active_entry_mode_ = forced_entry ? *forced_entry : entry_mode(relative);
         for (std::uint32_t b : blocks_) block_mode_[b] = {kUnknown, kUnknown};
-        block_mode_[spec_.entry] = entry_mode(relative);
+        block_mode_[spec_.entry] = active_entry_mode_;
         std::vector<std::uint32_t> work{spec_.entry};
         std::set<std::uint32_t> reached{spec_.entry};
         bool have_exit = false;
@@ -1686,6 +1737,7 @@ private:
     const Summaries& summaries_;
     EmitResult& result_;
     FpMode summary_{kEntry, kEntry};
+    FpMode active_entry_mode_{kUnknown, kUnknown};
     bool saves_fpscr_ = false;
     const std::set<std::uint32_t>* written_ = nullptr;  // image words stored to by unit code
     std::set<std::uint32_t> blocks_;
