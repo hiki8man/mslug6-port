@@ -77,7 +77,9 @@ TEST_CASE("memory: sound RAM, flash, boot ROM and on-chip RAM") {
     DcMemory m;
     m.write16(0xA0800100u, 0xBEEFu);
     CHECK(m.read16(0x00800100u) == 0xBEEFu);
-    CHECK(m.read16(0x00A00100u) == 0xBEEFu);  // 2 MB mirror within the 8 MB window
+    m.write16(0xA0A00100u, 0xCAFEu);
+    CHECK(m.read16(0x00A00100u) == 0xCAFEu);  // distinct address within 8 MB Atomiswave ARAM
+    CHECK(m.read16(0x00800100u) == 0xBEEFu);
     CHECK(m.aram()[0x100] == 0xEFu);
     m.flash()[0x1A000] = 0x42;
     CHECK(m.read8(0xA021A000u) == 0x42u);
