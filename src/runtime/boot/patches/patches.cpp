@@ -28,7 +28,7 @@ using PatchSettings = std::map<std::string, bool, std::less<>>;
 
 bool read_config(const std::filesystem::path& path,
                  const std::vector<std::unique_ptr<Patch>>& patches, PatchSettings& settings,
-                 std::string& error) {
+                 std::string& error, bool require_patches_table) {
     const auto utf8_path = path.u8string();
     const auto prefix = std::string(utf8_path.begin(), utf8_path.end()) + ": ";
     std::error_code ec;
@@ -55,6 +55,8 @@ bool read_config(const std::filesystem::path& path,
     }
     const auto* table = parsed.table()["patches"].as_table();
     if (!table) {
+        if (!require_patches_table)
+            return true;
         error = prefix + "expected a [patches] table";
         return false;
     }
@@ -86,9 +88,18 @@ bool Patches::configure(const std::filesystem::path& game_config, const PatchOpt
                         std::string& error) {
     const bool has_patch_config = options.game_id == "mslug6" && options.atomiswave;
     PatchSettings settings;
-    if (has_patch_config &&
-        !read_config(game_config.parent_path() / "patches.toml", patches_, settings, error))
-        return false;
+    if (has_patch_config) {
+        const auto dir = game_config.parent_path();
+        const auto unified = dir / "config.toml";
+        const auto legacy = dir / "patches.toml";
+        std::error_code ec;
+        if (std::filesystem::exists(unified, ec)) {
+            if (!read_config(unified, patches_, settings, error, false))
+                return false;
+        } else if (!read_config(legacy, patches_, settings, error, true)) {
+            return false;
+        }
+    }
 
     enabled_keys_.clear();
     std::string status;

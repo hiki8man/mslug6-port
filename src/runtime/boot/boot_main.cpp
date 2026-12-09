@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "dream/runtime/i18n.h"
 #include "dream/runtime/sh4/abi.h"
 #include "dream/translator/config/game_config.h"
 
@@ -31,8 +32,8 @@
 #ifdef DREAM_DEV_INTERPRETER
 #include "dream/runtime/devinterp/interpreter.h"
 #endif
-#ifdef DREAM_PORTABLE_MSLUG6
-#include "runtime/boot/mslug6_portable.h"
+#ifdef DREAM_MSLUG6_ROM_SETUP
+#include "runtime/boot/rom_setup.h"
 #endif
 
 #ifdef DREAM_WITH_RENDERER
@@ -72,15 +73,15 @@ int run_board(int argc, char** argv, BootSession& session) {
 
     dream::translator::GameConfig cfg;
     std::string err;
-    bool portable_loaded = false;
+    bool rom_setup_loaded = false;
     if (opt.config.empty()) {
-#ifdef DREAM_PORTABLE_MSLUG6
+#ifdef DREAM_MSLUG6_ROM_SETUP
 #ifdef DREAM_WITH_RENDERER
         opt.window_mode = true;
 #endif
-        if (!prepare_portable_mslug6(argv[0], cfg, opt.config))
+        if (!prepare_mslug6_rom(argv[0], cfg, opt.config))
             return 0;
-        portable_loaded = true;
+        rom_setup_loaded = true;
 #else
         std::fprintf(stderr, "--config is required\n");
         return 2;
@@ -98,7 +99,7 @@ int run_board(int argc, char** argv, BootSession& session) {
         return 2;
     }
 #endif
-    if (!portable_loaded && !dream::translator::load_game_config(opt.config, cfg, err)) {
+    if (!rom_setup_loaded && !dream::translator::load_game_config(opt.config, cfg, err)) {
         std::fprintf(stderr, "%s\n", err.c_str());
         return 2;
     }
@@ -146,6 +147,8 @@ int run_board(int argc, char** argv, BootSession& session) {
     };
 
     if (opt.window_mode) {
+        dream::i18n::global().load_directory(std::filesystem::path(opt.config).parent_path() /
+                                             "locales");
         live = std::make_unique<Live>(session.window);
         machine.sysblock.on_texture_dma = [] {
             if (std::getenv("DREAM_TEX_DMA_TRACE"))
@@ -172,15 +175,15 @@ int run_board(int argc, char** argv, BootSession& session) {
         live->screenshot_every = opt.screenshot_every;
         live->screenshots = session.screenshots;
         live->captures = session.captures;
+        live->imgui.set_config_path(
+            (std::filesystem::path(opt.config).parent_path() / "config.toml").string());
         if (opt.bindings_file_set) {
             live->bindings_path = opt.bindings_file;
+            live->load_arcade_input();
         } else {
-            const auto beside = std::filesystem::path(opt.config).parent_path() / "bindings.txt";
-            live->bindings_path = beside.string();
+            live->bindings_path.clear();
+            live->window.set_arcade_input(live->imgui.take_arcade_input());
         }
-        live->load_arcade_input();
-        live->imgui.set_patches_path(
-            (std::filesystem::path(opt.config).parent_path() / "patches.toml").string());
 
         if (live->stress.point != VideoStress::Point::None) {
             measure_vblank = [&](std::uint64_t frame) {
@@ -477,7 +480,8 @@ int run_board(int argc, char** argv, BootSession& session) {
                     live->imgui.finish_capture(cap, cap_cancelled);
                 if (ui_bindings_changed.exchange(false)) {
                     live->window.set_arcade_input(live->imgui.take_arcade_input());
-                    live->save_arcade_input();
+                    if (!live->bindings_path.empty())
+                        live->save_arcade_input();
                 }
 
                 const bool is_cap = live->window.capturing() || live->imgui.is_capturing();

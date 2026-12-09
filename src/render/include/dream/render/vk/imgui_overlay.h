@@ -44,7 +44,8 @@ public:
     void enqueue_sdl_event(const void* sdl_event);
 
     void sync_arcade_input(const ArcadeInputMap& map);
-    void set_patches_path(std::string path);
+    void set_config_path(std::string path);
+    void save_config_toml() const;
     void finish_capture(const Binding& captured, bool cancelled);
     bool is_capturing() const noexcept { return capturing_.kind != TargetKind::None; }
     bool handle_back();
@@ -72,8 +73,8 @@ private:
     float update_ui_scale();
     void draw_fps_corner(float scale, double fps, double speed);
     void load_cjk_font();
-    void load_patches_toml();
-    void save_patches_toml() const;
+    void load_config_toml();
+    void load_patches_from_file(const std::string& path);
 
     void begin_or_toggle_capture(const Target& target, Actions& actions);
     void draw_system_input_page(Actions& actions, float scale);
@@ -83,9 +84,7 @@ private:
 
     struct PatchItem {
         const char* key;
-        const char* label_en;
-        const char* label_zh_hans;
-        const char* label_zh_hant;
+        const char* i18n_key;
         const char* comment;
         bool enabled;
     };
@@ -97,7 +96,7 @@ private:
     mutable std::mutex mutex_;
     std::vector<std::uint8_t> event_bytes_;
     ArcadeInputMap arcade_map_ = ArcadeInputMap::defaults();
-    std::string patches_path_;
+    std::string config_path_;
     std::vector<PatchItem> patches_;
     bool patches_dirty_notice_ = false;
     int page_ = 0;  // 0=main, 1=sys input, 2=game input, 3=patches, 4=combo list, 5=combo detail

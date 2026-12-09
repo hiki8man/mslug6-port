@@ -99,7 +99,7 @@ add_executable(mslug6_boot
   ${DREAM_ROOT}/src/runtime/boot/boot_machine.cpp
   ${DREAM_ROOT}/src/runtime/boot/boot_socd.cpp
   ${DREAM_ROOT}/src/runtime/boot/boot_video.cpp
-  ${DREAM_ROOT}/src/runtime/boot/mslug6_portable.cpp
+  ${DREAM_ROOT}/src/runtime/boot/rom_setup.cpp
   ${_boot_parts}
   ${_reloc_units}
   ${DREAM_ROOT}/src/aw/aw_rom_board.cpp
@@ -111,7 +111,7 @@ add_executable(mslug6_boot
 target_include_directories(mslug6_boot PRIVATE ${DREAM_ROOT}/src)
 target_include_directories(mslug6_boot SYSTEM PRIVATE
   ${DREAM_ROOT}/third_party/libchdr/deps/miniz-3.1.2)
-target_compile_definitions(mslug6_boot PRIVATE DREAM_PORTABLE_MSLUG6)
+target_compile_definitions(mslug6_boot PRIVATE DREAM_MSLUG6_ROM_SETUP)
 target_link_libraries(mslug6_boot PRIVATE dream::runtime dream::translator dream_boot_patches miniz)
 if(TARGET dream_render_vk)
   target_link_libraries(mslug6_boot PRIVATE dream::render_vk)

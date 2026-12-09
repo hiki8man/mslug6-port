@@ -9,17 +9,19 @@ A native PC static recompilation port of **Metal Slug 6** (Atomiswave `ax3001`),
 ## Features
 
 - **Native 60 fps execution** with static SH-4 → C++20 recompilation and Vulkan PVR hardware rendering.
-- **MAME-style Dear ImGui overlay (`Tab`)**:
+- **MAME-style Dear ImGui overlay (`Tab`) with i18n**:
+  - Built-in **English** (default), **Simplified Chinese**, and **Traditional Chinese**, switchable live from the main menu, with optional external `locales/*.toml` overrides/extensions.
   - Live translucent menu (does not pause gameplay) with automatic window DPI/resolution scaling.
-  - Full 1P & 2P keyboard/gamepad remapping (`系统按键设置`, `游戏按键设置`) and 2-level **Combo Key** mapping (`组合键设置`, 4 slots per player).
+  - Full 1P & 2P keyboard/gamepad remapping (`System Input`, `Game Input`) and 2-level **Combo Key** mapping (`Combo Keys`, 4 slots per player).
   - Independent Pause toggle (`~`) with 50% dim overlay and audio pause.
-  - Top-right ImGui FPS / speed HUD (`F10`, `nfps xxx%`) and one-click soft restart (`重启游戏`).
-- **Runtime patches (`补丁设置` / `patches.toml`)**:
-  - **血腥效果** (`blood_violence`): restores red blood and burning special death animations.
-  - **最大亮度** (`maximum_brightness`): reliably applies DIP 3 100% brightness while preserving fades.
-  - **裁剪画面为448p** (`crop_448p`): optional 640×448 (10:7) overscan crop with automatic window aspect ratio adjustment.
-  - **卡带快速读取 / 空转加速跳过 / 1-1-2 地图加载优化**: eliminates hardware DMA stalls and map-load stutters.
-- **Portable single-folder release mode**: drop `mslug6.zip` (or the 5 raw chips) into `data/` next to `MetalSlug6.exe` — the launcher verifies CRC32, extracts & decrypts automatically, cleans up the source archive, and boots directly.
+  - Top-right ImGui FPS / speed HUD (`F10`, `nfps xxx%`) and one-click soft restart (`Restart Game`).
+- **Unified `config.toml` & runtime patches**:
+  - Language, patches (`[patches]`), and input bindings (`[input]`) are all stored in a single `config.toml` (with automatic one-time migration from legacy `patches.toml` / `bindings.txt`).
+  - **Blood & Violence** (`blood_violence`): restores red blood and burning special death animations.
+  - **Maximum Brightness** (`maximum_brightness`): reliably applies DIP 3 100% brightness while preserving fades.
+  - **Crop to 448p** (`crop_448p`): optional 640×448 (10:7) overscan crop with automatic window aspect ratio adjustment.
+  - **Fast Cart Read / Idle Skip / 1-1-2 Map Load Boost**: eliminates hardware DMA stalls and map-load stutters.
+- **Automatic ROM extraction & decryption**: drop `mslug6.zip` (or the 5 raw chips) into `data/` next to `MetalSlug6.exe` — on first launch it verifies CRC32, extracts & decrypts the payload automatically, cleans up the source archive, and boots directly.
 
 ## Repository Layout
 
@@ -56,7 +58,7 @@ mslug6-port/
    ```bash
    ./build/src/game/mslug6_boot --config src/game/mslug6.toml --window
    ```
-4. Package a portable Windows release (`dist/MetalSlug6/`):
+4. Package a Windows release (`dist/MetalSlug6/`):
    ```powershell
    pwsh -File tools/package_release.ps1 -BuildDir build-win
    ```

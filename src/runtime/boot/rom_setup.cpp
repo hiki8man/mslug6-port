@@ -1,4 +1,4 @@
-#include "runtime/boot/mslug6_portable.h"
+#include "runtime/boot/rom_setup.h"
 
 #include <algorithm>
 #include <array>
@@ -20,6 +20,8 @@
 #ifdef DREAM_WITH_RENDERER
 #include <SDL3/SDL.h>
 #endif
+
+#include "dream/runtime/i18n.h"
 
 #include "aw/aw_rom_board.h"
 #include <miniz.h>
@@ -68,11 +70,53 @@ std::string to_lower_ascii(std::string_view s) {
     return out;
 }
 
+std::string_view trim_sv(std::string_view s) noexcept {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+    return s;
+}
+
 std::string basename_lower(std::string_view entry_name) {
     const auto slash = entry_name.find_last_of("/\\");
     const std::string_view base =
         (slash == std::string_view::npos) ? entry_name : entry_name.substr(slash + 1);
     return to_lower_ascii(base);
+}
+
+void load_saved_language(const fs::path& exe_dir, const fs::path& data_dir) {
+    auto& cat = dream::i18n::global();
+    cat.load_directory(exe_dir / "locales");
+    cat.load_directory(data_dir / "locales");
+    cat.set_language("en");
+
+    auto try_read_lang = [&](const fs::path& path) -> bool {
+        std::ifstream in(path, std::ios::binary);
+        if (!in)
+            return false;
+        std::string line;
+        while (std::getline(in, line)) {
+            const auto hash = line.find('#');
+            if (hash != std::string::npos)
+                line.resize(hash);
+            const auto eq = line.find('=');
+            if (eq == std::string::npos)
+                continue;
+            const std::string_view k = trim_sv(std::string_view(line).substr(0, eq));
+            if (k != "language")
+                continue;
+            std::string_view v = trim_sv(std::string_view(line).substr(eq + 1));
+            if (v.size() >= 2 && v.front() == '"' && v.back() == '"')
+                v = v.substr(1, v.size() - 2);
+            if (!v.empty()) {
+                cat.set_language(v);
+                return true;
+            }
+        }
+        return false;
+    };
+
+    if (!try_read_lang(data_dir / "config.toml"))
+        try_read_lang(data_dir / "bindings.txt");
 }
 
 bool compute_file_crc32(const fs::path& p, std::uint32_t& crc_out, std::uint64_t& size_out) {
@@ -117,21 +161,18 @@ bool verify_cart_chips(const fs::path& cart_dir, std::string& error) {
         std::uint32_t crc = 0;
         std::uint64_t sz = 0;
         if (!compute_file_crc32(p, crc, sz)) {
-            error = std::string("缺少文件：") + chip.name;
+            error = dream::i18n::format("rom.err_missing_file", {chip.name});
             return false;
         }
         if (chip.expected_size != 0 && sz != chip.expected_size) {
-            char msg[160];
-            std::snprintf(msg, sizeof msg, "%s 文件大小异常（%llu 字节）", chip.name,
-                          static_cast<unsigned long long>(sz));
-            error = msg;
+            error = dream::i18n::format("rom.err_bad_size", {chip.name, std::to_string(sz)});
             return false;
         }
         if (crc != chip.expected_crc) {
-            char msg[160];
-            std::snprintf(msg, sizeof msg, "%s CRC32 不匹配（实测 %08X，期望 %08X）", chip.name,
-                          crc, chip.expected_crc);
-            error = msg;
+            char got_buf[16], exp_buf[16];
+            std::snprintf(got_buf, sizeof got_buf, "%08X", crc);
+            std::snprintf(exp_buf, sizeof exp_buf, "%08X", chip.expected_crc);
+            error = dream::i18n::format("rom.err_bad_crc", {chip.name, got_buf, exp_buf});
             return false;
         }
     }
@@ -142,13 +183,13 @@ bool decrypt_payload_from_epr(const fs::path& epr_path, const fs::path& payload_
                               std::string& error) {
     std::ifstream in(epr_path, std::ios::binary);
     if (!in) {
-        error = "无法读取 ax3001p01.fmem1";
+        error = dream::i18n::tr("rom.err_read_epr");
         return false;
     }
     std::vector<std::uint8_t> raw(0x800000u);
     in.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(raw.size()));
     if (in.gcount() != static_cast<std::streamsize>(raw.size())) {
-        error = "ax3001p01.fmem1 长度不完整";
+        error = dream::i18n::tr("rom.err_short_epr");
         return false;
     }
 
@@ -164,7 +205,7 @@ bool decrypt_payload_from_epr(const fs::path& epr_path, const fs::path& payload_
     }
 
     if (std::memcmp(dec.data(), "SYSTEM_X_APP", 12) != 0) {
-        error = "解密后的引导头校验失败（非 Metal Slug 6 ROM）";
+        error = dream::i18n::tr("rom.err_bad_header");
         return false;
     }
     auto u32 = [&](std::size_t off) -> std::uint32_t {
@@ -177,19 +218,19 @@ bool decrypt_payload_from_epr(const fs::path& epr_path, const fs::path& payload_
     const std::uint32_t program_size = u32(0x68);
     if (load_offset != kPayloadOffset ||
         static_cast<std::uint64_t>(load_offset) + program_size > dec.size()) {
-        error = "ROM 引导头程序尺寸异常";
+        error = dream::i18n::tr("rom.err_bad_prog_size");
         return false;
     }
 
     std::ofstream out(payload_path, std::ios::binary | std::ios::trunc);
     if (!out) {
-        error = "无法写入 mslug6_payload.bin（请检查目录写权限）";
+        error = dream::i18n::tr("rom.err_open_payload");
         return false;
     }
     out.write(reinterpret_cast<const char*>(dec.data() + load_offset),
               static_cast<std::streamsize>(program_size));
     if (!out) {
-        error = "写入 mslug6_payload.bin 失败";
+        error = dream::i18n::tr("rom.err_write_payload");
         return false;
     }
     return true;
@@ -237,8 +278,9 @@ bool extract_zip_chips(const fs::path& zip_path, const fs::path& cart_dir, std::
 #else
     FILE* fp = std::fopen(zip_path.c_str(), "rb");
 #endif
+    const std::string fname = zip_path.filename().string();
     if (!fp) {
-        error = "无法打开压缩包：" + zip_path.filename().string();
+        error = dream::i18n::format("rom.err_open_zip", {fname});
         return false;
     }
     std::error_code ec;
@@ -247,7 +289,7 @@ bool extract_zip_chips(const fs::path& zip_path, const fs::path& cart_dir, std::
     mz_zip_archive zip{};
     if (!mz_zip_reader_init_cfile(&zip, fp, static_cast<mz_uint64>(fsize), 0)) {
         std::fclose(fp);
-        error = "压缩包损坏或格式不支持：" + zip_path.filename().string();
+        error = dream::i18n::format("rom.err_bad_zip", {fname});
         return false;
     }
 
@@ -268,7 +310,7 @@ bool extract_zip_chips(const fs::path& zip_path, const fs::path& cart_dir, std::
         if (indices[c] < 0) {
             mz_zip_reader_end(&zip);
             std::fclose(fp);
-            error = std::string("压缩包中缺少 ") + kChips[c].name;
+            error = dream::i18n::format("rom.err_zip_missing", {kChips[c].name});
             return false;
         }
     }
@@ -280,7 +322,7 @@ bool extract_zip_chips(const fs::path& zip_path, const fs::path& cart_dir, std::
         if (!out) {
             mz_zip_reader_end(&zip);
             std::fclose(fp);
-            error = std::string("无法创建输出文件：") + kChips[c].name;
+            error = dream::i18n::format("rom.err_create_out", {kChips[c].name});
             return false;
         }
         auto write_cb = [](void* opaque, mz_uint64 /*file_ofs*/, const void* pBuf,
@@ -293,7 +335,7 @@ bool extract_zip_chips(const fs::path& zip_path, const fs::path& cart_dir, std::
                                                &out, 0)) {
             mz_zip_reader_end(&zip);
             std::fclose(fp);
-            error = std::string("解压失败：") + kChips[c].name;
+            error = dream::i18n::format("rom.err_extract_fail", {kChips[c].name});
             return false;
         }
     }
@@ -334,7 +376,7 @@ bool try_prepare_from_zip(const fs::path& data_dir, std::string& error) {
             error = zip_err;
             continue;
         }
-        // Conversion & verification succeeded: delete source ROM archive as requested.
+        // Extraction & decryption succeeded: remove source ROM archive.
         fs::remove(zip_path, ec);
         return true;
     }
@@ -342,27 +384,32 @@ bool try_prepare_from_zip(const fs::path& data_dir, std::string& error) {
 }
 
 bool prompt_user_for_rom(const fs::path& data_dir, const std::string& detail) {
-    std::string msg = "未在 data 文件夹中找到有效的 Metal Slug 6 (mslug6) ROM。\n\n";
-    if (!detail.empty())
-        msg += "原因：" + detail + "\n\n";
-    msg += "请将 mslug6.zip（或 5 个 ROM 芯片文件）放入以下目录后点击“确认”：\n";
+    std::string msg = dream::i18n::tr("rom.dialog_missing");
+    msg += "\n\n";
+    if (!detail.empty()) {
+        msg += dream::i18n::format("rom.dialog_reason", {detail});
+        msg += "\n\n";
+    }
+    msg += dream::i18n::tr("rom.dialog_instruction");
+    msg += "\n";
 #ifdef _WIN32
     auto u8 = data_dir.u8string();
     msg.append(reinterpret_cast<const char*>(u8.data()), u8.size());
 #else
     msg += data_dir.string();
 #endif
-    msg += "\n\n转换完成后将自动清理原压缩包并启动游戏。";
+    msg += "\n\n";
+    msg += dream::i18n::tr("rom.dialog_cleanup");
 
 #ifdef DREAM_WITH_RENDERER
     const SDL_MessageBoxButtonData buttons[] = {
-        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "退出"},
-        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "确认"},
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, dream::i18n::tr("rom.btn_exit")},
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, dream::i18n::tr("rom.btn_confirm")},
     };
     SDL_MessageBoxData data{};
     data.flags = SDL_MESSAGEBOX_INFORMATION;
     data.window = nullptr;
-    data.title = "Metal Slug 6 - 需要放入 ROM";
+    data.title = dream::i18n::tr("rom.dialog_title");
     data.message = msg.c_str();
     data.numbuttons = 2;
     data.buttons = buttons;
@@ -405,11 +452,14 @@ void populate_embedded_mslug6_config(const fs::path& data_dir, dream::translator
 
 }  // namespace
 
-bool prepare_portable_mslug6(const char* argv0, dream::translator::GameConfig& cfg,
-                             std::string& virtual_config_path) {
-    const fs::path data_dir = executable_dir(argv0) / "data";
+bool prepare_mslug6_rom(const char* argv0, dream::translator::GameConfig& cfg,
+                        std::string& virtual_config_path) {
+    const fs::path exe_dir = executable_dir(argv0);
+    const fs::path data_dir = exe_dir / "data";
     std::error_code ec;
     fs::create_directories(data_dir, ec);
+
+    load_saved_language(exe_dir, data_dir);
 
     for (;;) {
         if (is_already_prepared(data_dir))

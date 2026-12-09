@@ -14,6 +14,7 @@ add_executable(dream_runtime_tests
   test_sysblock.cpp
   test_rtc.cpp
   test_overlay.cpp
+  test_i18n.cpp
   test_socd.cpp
   ../boot/boot_socd.cpp
 )

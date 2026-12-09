@@ -1,4 +1,4 @@
-﻿# Package a portable Windows release of Metal Slug 6 into dist/MetalSlug6/.
+﻿# Package a Windows release of Metal Slug 6 into dist/MetalSlug6/.
 # Contains NO ROMs, BIOS, or original game assets.
 param(
     [string]$BuildDir = "build-win",
@@ -30,22 +30,24 @@ $Readme = @"
 Metal Slug 6 (Atomiswave)
 =========================
 
-使用说明：
-1. 将合法获取的 MAME 标准版 mslug6.zip（或解压后的 5 个 ROM 芯片文件：
-   ax3001p01.fmem1、ax3001m01.mrom1 ~ ax3004m01.mrom4）放入本目录下的 data 文件夹。
-2. 双击运行 MetalSlug6.exe。
-   - 首次启动会自动校验、解压并解密 ROM，转换完成后自动清理原 mslug6.zip 压缩包。
-   - 如果尚未放入 ROM，会弹窗提示；放好后直接点击“确认”即可继续。
+How to Run:
+1. Place your legally obtained MAME mslug6.zip (or the 5 raw ROM chip files:
+   ax3001p01.fmem1, ax3001m01.mrom1 - ax3004m01.mrom4) into the "data" folder
+   next to MetalSlug6.exe.
+2. Launch MetalSlug6.exe.
+   - On first launch, it automatically verifies CRC32, extracts and decrypts
+     the ROM payload, and removes the source mslug6.zip archive.
+   - If no ROM is found, a prompt will appear; place the ROM and click Confirm.
 
-默认按键（可在菜单中自定义）：
-- 菜单键：Tab
-- 暂停：~
-- 帧率显示：F10
-- 投币：5 (1P) / 6 (2P)
-- 开始：1 (1P) / 2 (2P)
-- 1P 移动 / 按键1~6：WASD / J K L U I O
+Default Controls (customizable via the in-game menu, saved to data/config.toml):
+- Menu: Tab (Language can be switched between English / 简体中文 / 繁體中文)
+- Pause: ~
+- Show FPS: F10
+- Coin: 5 (1P) / 6 (2P)
+- Start: 1 (1P) / 2 (2P)
+- 1P Movement / Buttons 1-6: WASD / J K L U I O
 
-注意：本发布包不包含任何原版 ROM、BIOS 或游戏资源文件。
+Note: This package contains NO copyrighted ROMs, BIOS, or game assets.
 "@
 Set-Content -Path (Join-Path $Dest "README.txt") -Value $Readme -Encoding UTF8
 

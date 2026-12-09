@@ -56,19 +56,13 @@ struct ComboSlot {
     std::uint8_t mask = 0;  // bits 0..5 -> 按键1..按键6
 };
 
-enum class UiLanguage : std::uint8_t {
-    En = 0,
-    ZhHans = 1,
-    ZhHant = 2,
-};
-
 const char* arcade_action_key(ArcadeAction a) noexcept;
-const char* arcade_action_label(ArcadeAction a, UiLanguage lang = UiLanguage::En) noexcept;
+const char* arcade_action_label(ArcadeAction a) noexcept;
 bool arcade_action_from_key(std::string_view key, ArcadeAction& out) noexcept;
 bool arcade_action_is_p2(ArcadeAction a) noexcept;
 
 struct ArcadeInputMap {
-    UiLanguage language = UiLanguage::En;
+    std::string language = "en";
     std::array<std::vector<Binding>, kArcadeActionCount> bindings{};
     std::array<std::array<ComboSlot, kComboSlotCount>, 2> combos{};  // [0]=P1, [1]=P2
 
@@ -91,6 +85,7 @@ struct ArcadeInputMap {
 
     static ArcadeInputMap defaults();
     std::string to_text() const;
+    std::string to_toml_input_section() const;
     static ArcadeInputMap from_text(std::string_view text);
 };
 
