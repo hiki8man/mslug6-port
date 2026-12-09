@@ -1,0 +1,57 @@
+# Third-party code
+
+This build started from dream-recomp (GPL-2.0, see `LICENSE`) and carries no code from the KOF XI
+port. The hardware descriptions it was written against are third-party and are listed here.
+
+## MAME (BSD-3-Clause)
+
+Portions of `src/aw/` express behaviour from these MAME sources:
+
+- `src/mame/sega/awboard.cpp` — Atomiswave ROM board registers and the cartridge cipher.
+  Copyright Olivier Galibert, Andreas Naive.
+- `src/mame/sega/naomig1.cpp` — G1 DMA engine. Copyright Olivier Galibert.
+- `src/mame/sega/naomirom.cpp`, `src/mame/sega/naomibd.cpp` — ROM board layout. Copyright
+  Olivier Galibert, ElSemi.
+- `src/devices/machine/intelfsh.cpp` — flash command state machine. Copyright Aaron Giles.
+- `src/devices/sound/aica.cpp`, `src/devices/sound/aicadsp.cpp` — AICA mixing and effect DSP.
+  Copyright ElSemi, Deunan Knute, R. Belmont.
+- `src/mame/sega/dc_atomiswave.cpp` — the board window at 0x600000 and the memory map (this file is
+  LGPL-2.1+; only the register semantics were used).
+
+Redistribution and use in source and binary forms, with or without modification, are permitted
+provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this list of conditions
+   and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice, this list of
+   conditions and the following disclaimer in the documentation and/or other materials provided
+   with the distribution.
+3. Neither the name of the copyright holder nor the names of its contributors may be used to
+   endorse or promote products derived from this software without specific prior written
+   permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT
+OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+`tools/awdec.py` is a direct port of the same MAME cipher and carries the same notice.
+
+## Vendored dependencies
+
+- `third_party/imgui` — Dear ImGui (MIT), its own `LICENSE.txt`.
+- `third_party/libchdr` — BSD-3-Clause (including bundled `miniz`, MIT), its own `LICENSE.txt`.
+- `third_party/tomlplusplus` — MIT, its own `LICENSE`.
+- `third_party/doctest` — MIT, its own `LICENSE.txt`.
+- `third_party/win-deps` — Khronos Vulkan-Headers (Apache-2.0), SDL3 (zlib), glslang (various
+  permissive licences, see the packages).
+
+## Game data
+
+No game data is distributed with this repository. The cart chips, the decrypted payload and the
+flash image all come from the owner's own ROM dump and are read from `src/game/` (or `data/` in
+portable release builds) at run time.
