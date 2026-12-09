@@ -1,0 +1,687 @@
+#include "runtime/boot/boot_video.h"
+
+#ifdef DREAM_WITH_RENDERER
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <thread>
+
+#include "dream/render/background.h"
+
+namespace dream::mem {
+bool consume_vram_dirty_pages(std::uint64_t out[32]) noexcept;
+void mark_vram_dirty_range(std::uint32_t begin, std::uint32_t end) noexcept;
+}  // namespace dream::mem
+
+namespace dream::boot {
+
+std::shared_ptr<const VideoPages> VideoSnapshots::capture(dream::mem::DcMemory& memory) {
+    std::uint64_t dirty[32];
+    if (!dream::mem::consume_vram_dirty_pages(dirty) && pages_)
+        return pages_;
+    auto next = pages_ ? std::make_shared<VideoPages>(*pages_) : std::make_shared<VideoPages>();
+    for (std::size_t i = 0; i < next->size(); ++i) {
+        if (pages_ && !(dirty[i / 64] & (1ull << (i % 64))))
+            continue;
+        auto page = std::make_shared<VideoPage>();
+        std::memcpy(page->data(), memory.vram() + i * kVideoPageSize, kVideoPageSize);
+        (*next)[i] = std::move(page);
+    }
+    pages_ = std::move(next);
+    return pages_;
+}
+
+bool VideoQueue::enqueue(VideoRender draw) {
+    std::lock_guard lock(mutex_);
+    if (closed_)
+        return false;
+    if (!draw.done) {
+        for (auto i = jobs_.end(); i != jobs_.begin();) {
+            --i;
+            const auto* older = std::get_if<VideoRender>(&*i);
+            if (!older || older->done)
+                break;
+            if (older->address == draw.address) {
+                jobs_.erase(i);
+                ++skipped_renders;
+                break;
+            }
+        }
+    }
+    constexpr auto max_pending = dream::render::vk::Presenter::kMaxExternalViews + 1;
+    if (jobs_.size() >= max_pending) {
+        const auto discard = std::find_if(jobs_.begin(), jobs_.end(), [](const VideoWork& job) {
+            const auto* render = std::get_if<VideoRender>(&job);
+            return render && !render->done;
+        });
+        if (discard != jobs_.end()) {
+            jobs_.erase(discard);
+            ++skipped_renders;
+        }
+    }
+    jobs_.emplace_back(std::move(draw));
+    ready_.notify_one();
+    return true;
+}
+
+void VideoQueue::scan_out(VideoState display) {
+    std::lock_guard lock(mutex_);
+    if (closed_)
+        return;
+    const auto superseded = std::erase_if(
+        jobs_, [](const VideoWork& job) { return std::holds_alternative<VideoState>(job); });
+    skipped_presents += superseded;
+    if (superseded) {
+        std::array<std::uint32_t, dream::render::vk::Presenter::kMaxExternalViews + 1> retained{};
+        auto end = retained.begin();
+        for (auto i = jobs_.end(); i != jobs_.begin();) {
+            --i;
+            const auto& draw = std::get<VideoRender>(*i);
+            if (draw.done)
+                break;
+            if (std::find(retained.begin(), end, draw.address) != end) {
+                i = jobs_.erase(i);
+                ++skipped_renders;
+            } else {
+                *end++ = draw.address;
+            }
+        }
+    }
+    jobs_.emplace_back(std::move(display));
+    ready_.notify_one();
+}
+
+VideoQueue::TakeStatus VideoQueue::take_or_timeout(VideoWork& work, int timeout_ms) {
+    std::unique_lock lock(mutex_);
+    ready_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                    [&] { return closed_ || !jobs_.empty(); });
+    if (!jobs_.empty()) {
+        work = std::move(jobs_.front());
+        jobs_.pop_front();
+        return TakeStatus::Work;
+    }
+    return closed_ ? TakeStatus::Closed : TakeStatus::Timeout;
+}
+
+void VideoQueue::notify() {
+    std::lock_guard lock(mutex_);
+    ready_.notify_one();
+}
+
+bool VideoQueue::take(VideoWork& work) {
+    std::unique_lock lock(mutex_);
+    ready_.wait(lock, [&] { return closed_ || !jobs_.empty(); });
+    if (jobs_.empty())
+        return false;
+    work = std::move(jobs_.front());
+    jobs_.pop_front();
+    return true;
+}
+
+void VideoQueue::close(bool discard) {
+    std::lock_guard lock(mutex_);
+    closed_ = true;
+    if (discard)
+        jobs_.clear();
+    ready_.notify_one();
+}
+
+void VideoQueue::publish_input(const dream::maple::ControllerState& pad1,
+                               const dream::maple::ControllerState& pad2, bool coin1, bool coin2) {
+    std::lock_guard lock(input_mutex_);
+    pressed_ |= static_cast<std::uint16_t>(input_.buttons & ~pad1.buttons);
+    pressed_p2_ |= static_cast<std::uint16_t>(input_p2_.buttons & ~pad2.buttons);
+    coin_pressed_ |= !coin_ && coin1;
+    coin_p2_pressed_ |= !coin_p2_ && coin2;
+    input_ = pad1;
+    input_p2_ = pad2;
+    coin_ = coin1;
+    coin_p2_ = coin2;
+}
+
+dream::maple::ControllerState VideoQueue::read_input(dream::maple::ControllerState& pad2,
+                                                     bool& coin1, bool& coin2) {
+    std::lock_guard lock(input_mutex_);
+    auto pad1 = input_;
+    pad1.buttons &= static_cast<std::uint16_t>(~pressed_);
+    pressed_ = 0;
+    pad2 = input_p2_;
+    pad2.buttons &= static_cast<std::uint16_t>(~pressed_p2_);
+    pressed_p2_ = 0;
+    coin1 = coin_ || coin_pressed_;
+    coin_pressed_ = false;
+    coin2 = coin_p2_ || coin_p2_pressed_;
+    coin_p2_pressed_ = false;
+    return pad1;
+}
+
+VideoStress::VideoStress() {
+    if (const char* mode = std::getenv("DREAM_VIDEO_STRESS")) {
+        if (!std::strcmp(mode, "present"))
+            point = Point::Present;
+        else if (!std::strcmp(mode, "offscreen"))
+            point = Point::Offscreen;
+        else if (!std::strcmp(mode, "logic"))
+            point = Point::Logic;
+        else if (!std::strcmp(mode, "baseline"))
+            point = Point::Baseline;
+    }
+    if (const char* value = std::getenv("DREAM_VIDEO_STRESS_FIRST"))
+        first = std::strtoull(value, nullptr, 10);
+    if (const char* value = std::getenv("DREAM_VIDEO_STRESS_LAST"))
+        last = std::strtoull(value, nullptr, 10);
+}
+
+void VideoStress::stall(Point stage, std::uint64_t frame) {
+    if (stage == Point::Logic && frame != first + 1)
+        return;
+    if (point == stage && frame >= first && frame < last) {
+        ++stalls;
+        std::this_thread::sleep_for(delay);
+    }
+}
+
+Live::Live(dream::render::vk::Window& host_window) : window(host_window) {}
+
+Live::~Live() {
+    if (window.context().device())
+        vkDeviceWaitIdle(window.context().device());
+}
+
+bool Live::start(unsigned scale, bool validation, const std::string& title, bool want_crop_448p) {
+    crop_448p = want_crop_448p;
+    const std::uint32_t w = kGuestWidth * scale, h = kGuestHeight * scale;
+    const std::uint32_t guest_h = crop_448p ? 448u : kGuestHeight;
+    const float aspect = static_cast<float>(kGuestWidth) / static_cast<float>(guest_h);
+    if (!window.context().device() &&
+        !window.create(title.c_str(), 960, crop_448p ? 672 : 720, validation, aspect)) {
+        error = window.error();
+        return false;
+    }
+    window.set_aspect_ratio(kGuestWidth, guest_h);
+    auto& first = targets_.front().image;
+    if (!first.create(window.context(), w, h)) {
+        error = first.error();
+        return false;
+    }
+    if (!renderer.create(window.context(), first.render_pass())) {
+        error = renderer.error();
+        return false;
+    }
+    if (!presenter.create(window.context(), window.render_pass())) {
+        error = presenter.error();
+        return false;
+    }
+    presenter.crop_448p = crop_448p;
+    imgui.init(window);
+    renderer.set_memory(vram_.data(), vram_.size(), nullptr,
+                        dream::render::PaletteFormat::Argb1555);
+    std::printf("window: %s, drawing at %ux%u\n", window.context().caps().device_name.c_str(), w,
+                h);
+    return true;
+}
+
+void Live::select_vram(const std::shared_ptr<const VideoPages>& pages) {
+    if (pages == vram_pages_)
+        return;
+    auto changed = [&](std::size_t i) { return !vram_pages_ || (*vram_pages_)[i] != (*pages)[i]; };
+    for (std::size_t i = 0; i < pages->size();) {
+        if (!changed(i)) {
+            ++i;
+            continue;
+        }
+        const auto first = i;
+        do {
+            std::memcpy(vram_.data() + i * kVideoPageSize, (*pages)[i]->data(), kVideoPageSize);
+            ++i;
+        } while (i < pages->size() && changed(i));
+        renderer.textures().invalidate_range(static_cast<std::uint32_t>(first * kVideoPageSize),
+                                             static_cast<std::uint32_t>(i * kVideoPageSize));
+    }
+    vram_pages_ = pages;
+}
+
+bool Live::render(VideoRender& job) {
+    stress.stall(VideoStress::Point::Offscreen, job.state.frame);
+    if (last_draw_ && !last_draw_->wait_pending())
+        return report_render_error(*last_draw_);
+
+    select_vram(job.state.pages);
+    const auto* regs = job.state.regs.data();
+    const auto& stream = job.stream;
+    decoder.reset();
+    decoder.feed_stream(stream.data(), stream.size());
+    if (dream::render::add_background(decoder.frame(), regs, vram_.data(), vram_.size()))
+        ++backgrounds;
+    const dream::render::Frame& frame = decoder.frame();
+    if (std::getenv("DREAM_TA_SIZE_TRACE"))
+        std::fprintf(stderr, "render f=%llu words=%zu polys=%zu verts=%zu first=%08x %08x %08x\n",
+                     (unsigned long long)job.state.frame, stream.size(), frame.polygon_count(),
+                     frame.vertices.size(), stream.size() > 0 ? stream[0] : 0u,
+                     stream.size() > 1 ? stream[1] : 0u, stream.size() > 2 ? stream[2] : 0u);
+    geometry.alpha_ref = static_cast<float>(regs[0x11C / 4] & 0xFFu) / 255.0f;
+    dream::render::describe_fog(regs, geometry.fog);
+    const auto format = static_cast<dream::render::PaletteFormat>(regs[0x108 / 4] & 3u);
+    if (renderer.textures().set_palette(regs + 0x1000 / 4, format))
+        ++palette_changes;
+    dream::render::FramebufferInfo display, target;
+    const bool described = dream::render::describe_framebuffer(regs, display);
+    const bool valid_target = dream::render::describe_write_framebuffer(
+        regs, described ? display.width : kGuestWidth, described ? display.height : kGuestHeight,
+        target);
+    const bool to_texture = (regs[0x060 / 4] & 0x01000000u) != 0;
+    RenderedTarget* slot =
+        valid_target && !to_texture ? &target_for_write(target.address, display.address) : nullptr;
+    auto& image = slot ? slot->image : scratch_;
+    const auto& first = targets_.front().image;
+    if (!image.render_pass() && !image.create(window.context(), first.width(), first.height())) {
+        report_render_error(image);
+        image.destroy();
+        return false;
+    }
+    if (!image.render(renderer, frame, geometry, valid_target && job.writeback))
+        return report_render_error(image);
+    last_draw_ = &image;
+    ++rendered;
+    if (slot) {
+        slot->address = target.address;
+        slot->last_render = rendered;
+        slot->stream = std::move(job.stream);
+    }
+    if (valid_target && job.writeback) {
+        if (to_texture)
+            write_texture(target, image, *job.writeback);
+        else
+            write_back(target, image, *job.writeback);
+    }
+    return true;
+}
+
+bool Live::report_render_error(const dream::render::vk::Offscreen& image) {
+    if (!reported_error) {
+        reported_error = true;
+        std::fprintf(stderr, "render: %s\n", image.error().c_str());
+    }
+    return false;
+}
+
+Live::RenderedTarget* Live::rendered_target(std::uint32_t address) {
+    for (auto& slot : targets_) {
+        if (slot.last_render && slot.address == address)
+            return &slot;
+    }
+    return nullptr;
+}
+
+Live::RenderedTarget& Live::target_for_write(std::uint32_t address, std::uint32_t scanout) {
+    if (auto* slot = rendered_target(address))
+        return *slot;
+    RenderedTarget* oldest = nullptr;
+    for (auto& slot : targets_) {
+        if (!slot.last_render)
+            return slot;
+        if (slot.address != scanout && (!oldest || slot.last_render < oldest->last_render))
+            oldest = &slot;
+    }
+    return *oldest;
+}
+
+const std::uint32_t* Live::frame_pixels() {
+    if (!shown_target_)
+        return pixels.data();
+    auto& image = shown_target_->image;
+    return image.readback() ? image.pixels() : nullptr;
+}
+
+void Live::write_back(const dream::render::FramebufferInfo& target,
+                      const dream::render::vk::Offscreen& image, dream::mem::DcMemory& memory) {
+    if (!dream::render::encode_framebuffer(target, image.pixels(), image.width(), image.height(),
+                                           memory.vram(), dream::mem::DcMemory::kVramSize))
+        return;
+    ++written_back;
+    const std::uint32_t bytes =
+        (target.width + target.modulus) * target.height * bytes_per_written_pixel(target);
+    dream::mem::mark_vram_dirty_range(target.address, target.address + bytes);
+    if (!std::getenv("DREAM_NO_WRITEBACK_INVALIDATE"))
+        renderer.textures().invalidate_range(target.address, target.address + bytes);
+}
+
+void Live::write_texture(const dream::render::FramebufferInfo& target,
+                         const dream::render::vk::Offscreen& image, dream::mem::DcMemory& memory) {
+    const std::uint32_t sx = std::max(1u, image.width() / kGuestWidth);
+    const std::uint32_t sy = std::max(1u, image.height() / kGuestHeight);
+    const std::uint32_t w = std::min(target.width * sx, image.width());
+    const std::uint32_t h = std::min(target.height * sy, image.height());
+    if (!dream::render::encode_framebuffer(target, image.pixels(), w, h, memory.vram(),
+                                           dream::mem::DcMemory::kVramSize, image.width()))
+        return;
+    ++texture_renders;
+    const std::uint32_t bytes =
+        (target.width + target.modulus) * target.height * bytes_per_written_pixel(target);
+    dream::mem::mark_vram_dirty_range(target.address, target.address + bytes);
+    renderer.textures().invalidate_range(target.address, target.address + bytes);
+}
+
+dream::render::vk::ImGuiOverlay::Actions Live::present(const VideoState& display,
+                                                       std::uint64_t guest_cycles,
+                                                       unsigned requests, bool show_menu) {
+    dream::render::vk::ImGuiOverlay::Actions actions{};
+    guest_frame = display.frame;
+    if (requests & VideoQueue::ToggleFps) {
+        show_fps = !show_fps;
+        fps_mark = {};
+    }
+    pending_requests_ |= requests & (VideoQueue::Screenshot | VideoQueue::Capture);
+    update_counter(guest_cycles);
+
+    dream::render::FramebufferInfo fb;
+    const bool described = dream::render::describe_framebuffer(display.regs.data(), fb);
+
+    have_frame = false;
+    shown_target_ = described && fb.enabled && !fb.blanked ? rendered_target(fb.address) : nullptr;
+    if (fb.blanked) {
+        shown = fb;
+        if (!described) {
+            shown.width = kGuestWidth;
+            shown.height = kGuestHeight;
+        }
+        have_frame = true;
+    } else if (shown_target_) {
+        shown = fb;
+        shown.width = shown_target_->image.width();
+        shown.height = shown_target_->image.height();
+        have_frame = true;
+    } else if (described && fb.enabled) {
+        select_vram(display.pages);
+        if (dream::render::decode_framebuffer(fb, vram_.data(), vram_.size(), pixels)) {
+            shown = fb;
+            have_frame = true;
+            ++decoded_frames;
+        }
+    }
+    if (!have_frame)
+        return actions;
+
+    stress.stall(VideoStress::Point::Present, display.frame);
+    std::uint32_t image = 0;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    using FrameStatus = dream::render::vk::Window::FrameStatus;
+    const auto status = window.begin_frame(image, cmd, 5'000'000);
+    if (status != FrameStatus::Ready) {
+        if (status == FrameStatus::Recreate)
+            window.recreate_swapchain();
+        return actions;
+    }
+    bool draw_frame = false;
+    if (shown_target_) {
+        draw_frame =
+            presenter.bind_external(shown_target_->image.colour_view(), shown.width, shown.height);
+    } else if (!fb.blanked) {
+        draw_frame = presenter.upload(cmd, pixels.data(), shown.width, shown.height);
+    }
+    VkClearValue clears[2]{};
+    clears[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
+    clears[1].depthStencil = {0.0f, 0};
+    VkRenderPassBeginInfo rpbi{};
+    rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rpbi.renderPass = window.render_pass();
+    rpbi.framebuffer = window.framebuffer(image);
+    rpbi.renderArea.extent = window.extent();
+    rpbi.clearValueCount = 2;
+    rpbi.pClearValues = clears;
+    vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+    if (draw_frame)
+        presenter.draw(cmd, window.extent(), {kGuestWidth, crop_448p ? 448u : kGuestHeight}, "");
+    actions = imgui.draw_overlay(cmd, {show_menu, false, show_fps, fps_shown, speed_shown});
+    vkCmdEndRenderPass(cmd);
+    if (!window.end_frame(image))
+        window.recreate_swapchain();
+    ++presented;
+    if (pending_requests_ & VideoQueue::Screenshot)
+        screenshot();
+    if (pending_requests_ & VideoQueue::Capture)
+        capture(display);
+    pending_requests_ = 0;
+    if (screenshot_at && presented == screenshot_at)
+        screenshot();
+    if (screenshot_every && presented >= screenshot_next && presented > 0 &&
+        presented >= (screenshot_at ? screenshot_at : 0)) {
+        screenshot_next = presented + screenshot_every;
+        screenshot();
+    }
+    if (capture_at && presented == capture_at)
+        capture(display);
+    return actions;
+}
+
+dream::render::vk::ImGuiOverlay::Actions Live::present_paused(bool show_menu, unsigned requests) {
+    if (requests & VideoQueue::ToggleFps) {
+        show_fps = !show_fps;
+        fps_mark = {};
+    }
+    dream::render::vk::ImGuiOverlay::Actions actions{};
+    std::uint32_t image = 0;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    using FrameStatus = dream::render::vk::Window::FrameStatus;
+    const auto status = window.begin_frame(image, cmd, 16'000'000);
+    if (status != FrameStatus::Ready) {
+        if (status == FrameStatus::Recreate)
+            window.recreate_swapchain();
+        return actions;
+    }
+    bool draw_frame = false;
+    if (have_frame) {
+        if (shown_target_) {
+            draw_frame = presenter.bind_external(shown_target_->image.colour_view(), shown.width,
+                                                 shown.height);
+        } else if (!shown.blanked && !pixels.empty()) {
+            draw_frame = presenter.upload(cmd, pixels.data(), shown.width, shown.height);
+        }
+    }
+    VkClearValue clears[2]{};
+    clears[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
+    clears[1].depthStencil = {0.0f, 0};
+    VkRenderPassBeginInfo rpbi{};
+    rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rpbi.renderPass = window.render_pass();
+    rpbi.framebuffer = window.framebuffer(image);
+    rpbi.renderArea.extent = window.extent();
+    rpbi.clearValueCount = 2;
+    rpbi.pClearValues = clears;
+    vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+    if (draw_frame)
+        presenter.draw(cmd, window.extent(), {kGuestWidth, crop_448p ? 448u : kGuestHeight}, "");
+    actions = imgui.draw_overlay(cmd, {show_menu, true, show_fps, fps_shown, speed_shown});
+    vkCmdEndRenderPass(cmd);
+    if (!window.end_frame(image))
+        window.recreate_swapchain();
+    return actions;
+}
+
+void Live::read_controls(dream::maple::ControllerState& pad1, dream::maple::ControllerState& pad2,
+                         bool& coin1, bool& coin2) const {
+    using dream::render::vk::ArcadeAction;
+    auto read_player = [&](ArcadeAction base, bool include_sys) {
+        const auto u = static_cast<unsigned>(base);
+        const auto held_a = [&](unsigned off) {
+            return window.arcade_held(static_cast<ArcadeAction>(u + off));
+        };
+        std::uint16_t held = 0;
+        if (held_a(0))
+            held |= dream::maple::kUp;
+        if (held_a(1))
+            held |= dream::maple::kDown;
+        if (held_a(2))
+            held |= dream::maple::kLeft;
+        if (held_a(3))
+            held |= dream::maple::kRight;
+        if (held_a(4))
+            held |= dream::maple::kA;
+        if (held_a(5))
+            held |= dream::maple::kB;
+        if (held_a(6))
+            held |= dream::maple::kC;
+        if (held_a(7))
+            held |= dream::maple::kX;
+        if (held_a(8))
+            held |= dream::maple::kY;
+        if (held_a(9))
+            held |= dream::maple::kZ;
+        if (held_a(10))
+            held |= dream::maple::kStart;
+        if (include_sys) {
+            if (window.arcade_held(ArcadeAction::SysService))
+                held |= static_cast<std::uint16_t>(1u << 14);
+            if (window.arcade_held(ArcadeAction::SysTest))
+                held |= static_cast<std::uint16_t>(1u << 15);
+        }
+        dream::maple::ControllerState st{};
+        st.buttons = static_cast<std::uint16_t>(0xFFFFu & ~held);
+        return st;
+    };
+    pad1 = read_player(ArcadeAction::P1Up, true);
+    pad2 = read_player(ArcadeAction::P2Up, false);
+    coin1 = window.arcade_held(ArcadeAction::P1Coin);
+    coin2 = window.arcade_held(ArcadeAction::P2Coin);
+}
+
+void Live::load_arcade_input() {
+    auto map = dream::render::vk::ArcadeInputMap::defaults();
+    if (!bindings_path.empty()) {
+        std::ifstream in(bindings_path, std::ios::binary);
+        if (in) {
+            std::string text((std::istreambuf_iterator<char>(in)), {});
+            map = dream::render::vk::ArcadeInputMap::from_text(text);
+        }
+    }
+    window.set_arcade_input(map);
+    imgui.sync_arcade_input(map);
+}
+
+void Live::save_arcade_input() {
+    if (bindings_path.empty())
+        return;
+    std::ofstream out(bindings_path, std::ios::binary | std::ios::trunc);
+    if (out)
+        out << window.arcade_input().to_text();
+}
+
+void Live::update_counter(std::uint64_t guest_cycles) {
+    const auto now = std::chrono::steady_clock::now();
+    const double guest_s = static_cast<double>(guest_cycles) / 200e6;
+    if (fps_mark == std::chrono::steady_clock::time_point{}) {
+        fps_mark = now;
+        fps_frames_at_mark = presented;
+        fps_guest_at_mark = guest_s;
+        return;
+    }
+    const double elapsed = std::chrono::duration<double>(now - fps_mark).count();
+    if (elapsed < 0.5)
+        return;
+    fps_shown = static_cast<double>(presented - fps_frames_at_mark) / elapsed;
+    speed_shown = (guest_s - fps_guest_at_mark) / elapsed;
+    fps_mark = now;
+    fps_frames_at_mark = presented;
+    fps_guest_at_mark = guest_s;
+}
+
+void Live::screenshot() {
+    char name[64];
+    std::snprintf(name, sizeof name, "screenshot-%03u.ppm", screenshots++);
+    screenshot_to(name);
+    std::printf("wrote %s: presented frame %llu, guest frame %llu\n", name,
+                static_cast<unsigned long long>(presented),
+                static_cast<unsigned long long>(guest_frame));
+}
+
+void Live::screenshot_to(const std::string& name) {
+    if (shot_presented) {
+        std::vector<std::uint8_t> px;
+        std::uint32_t w = 0, h = 0;
+        if (window.read_pixels(px, w, h)) {
+            if (FILE* pf = std::fopen(name.c_str(), "wb")) {
+                std::fprintf(pf, "P6\n%u %u\n255\n", w, h);
+                std::fwrite(px.data(), 1, px.size(), pf);
+                std::fclose(pf);
+            }
+            return;
+        }
+        std::fprintf(stderr, "could not read the presented image back\n");
+        return;
+    }
+    const std::uint32_t* src = shown.blanked ? nullptr : frame_pixels();
+    if (!src && !shown.blanked)
+        return;
+    FILE* f = std::fopen(name.c_str(), "wb");
+    if (!f)
+        return;
+    std::fprintf(f, "P6\n%u %u\n255\n", shown.width, shown.height);
+    const std::size_t n = static_cast<std::size_t>(shown.width) * shown.height;
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::uint32_t p = src ? src[i] : 0u;
+        const unsigned char rgb[3] = {static_cast<unsigned char>(p),
+                                      static_cast<unsigned char>(p >> 8),
+                                      static_cast<unsigned char>(p >> 16)};
+        std::fwrite(rgb, 1, 3, f);
+    }
+    std::fclose(f);
+}
+
+void Live::capture(const VideoState& display) {
+    char stem[64];
+    std::snprintf(stem, sizeof stem, "capture-%03u", captures++);
+    screenshot_to(std::string(stem) + ".ppm");
+    if (shown_target_ && !shown_target_->stream.empty()) {
+        const auto& stream = shown_target_->stream;
+        if (FILE* f = std::fopen((std::string(stem) + ".ta").c_str(), "wb")) {
+            std::fwrite(stream.data(), sizeof(std::uint32_t), stream.size(), f);
+            std::fclose(f);
+        }
+    }
+    if (FILE* f = std::fopen((std::string(stem) + ".vram").c_str(), "wb")) {
+        for (const auto& page : *display.pages) std::fwrite(page->data(), 1, page->size(), f);
+        std::fclose(f);
+    }
+    if (FILE* f = std::fopen((std::string(stem) + ".vram.regs").c_str(), "wb")) {
+        std::fwrite(display.regs.data(), sizeof(std::uint32_t), display.regs.size(), f);
+        std::fclose(f);
+    }
+    if (FILE* f = std::fopen((std::string(stem) + ".txt").c_str(), "w")) {
+        std::fprintf(f, "guest frame %llu, presented frame %llu\n",
+                     static_cast<unsigned long long>(guest_frame),
+                     static_cast<unsigned long long>(presented));
+        std::fprintf(f, "renders %llu, backgrounds %llu, written back %llu\n",
+                     static_cast<unsigned long long>(rendered),
+                     static_cast<unsigned long long>(backgrounds),
+                     static_cast<unsigned long long>(written_back));
+        std::fprintf(f, "textures: %u decoded, %u failed, %u overwritten\n",
+                     renderer.textures().decoded, renderer.textures().failed,
+                     renderer.textures().overwritten);
+        std::fprintf(f, "display: %s\n", shown.describe().c_str());
+        const char* source = shown_target_ ? "the renderer" : "video memory";
+        std::fprintf(f, "source: %s\n", shown.blanked ? "video blank" : source);
+        std::fprintf(f, "parameter words: %zu\n", shown_target_ ? shown_target_->stream.size() : 0);
+        std::fclose(f);
+    }
+    std::printf("captured %s.{ppm,ta,vram,vram.regs,txt} at guest frame %llu\n", stem,
+                static_cast<unsigned long long>(guest_frame));
+}
+
+unsigned Live::bytes_per_written_pixel(const dream::render::FramebufferInfo& info) {
+    switch (info.format) {
+        case dream::render::FramebufferFormat::Rgb888:
+            return 3;
+        case dream::render::FramebufferFormat::Argb8888:
+            return 4;
+        default:
+            return 2;
+    }
+}
+
+}  // namespace dream::boot
+
+#endif  // DREAM_WITH_RENDERER

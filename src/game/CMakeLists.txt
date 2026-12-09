@@ -93,6 +93,12 @@ option(DREAM_WIN32_GUI "Build mslug6_boot as a Windows GUI executable without a 
 
 add_executable(mslug6_boot
   ${DREAM_ROOT}/src/runtime/boot/boot_main.cpp
+  ${DREAM_ROOT}/src/runtime/boot/boot_cli.cpp
+  ${DREAM_ROOT}/src/runtime/boot/boot_debug.cpp
+  ${DREAM_ROOT}/src/runtime/boot/boot_diagnostics.cpp
+  ${DREAM_ROOT}/src/runtime/boot/boot_machine.cpp
+  ${DREAM_ROOT}/src/runtime/boot/boot_socd.cpp
+  ${DREAM_ROOT}/src/runtime/boot/boot_video.cpp
   ${DREAM_ROOT}/src/runtime/boot/mslug6_portable.cpp
   ${_boot_parts}
   ${_reloc_units}

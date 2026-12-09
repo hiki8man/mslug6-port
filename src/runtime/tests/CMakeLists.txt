@@ -14,7 +14,10 @@ add_executable(dream_runtime_tests
   test_sysblock.cpp
   test_rtc.cpp
   test_overlay.cpp
+  test_socd.cpp
+  ../boot/boot_socd.cpp
 )
+target_include_directories(dream_runtime_tests PRIVATE ${DREAM_ROOT}/src)
 target_include_directories(dream_runtime_tests SYSTEM PRIVATE ${DREAM_ROOT}/third_party/doctest)
 target_link_libraries(dream_runtime_tests PRIVATE dream::runtime)
 dream_target_defaults(dream_runtime_tests)
