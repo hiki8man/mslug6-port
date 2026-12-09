@@ -69,8 +69,9 @@ Licensed under **GPL-2.0** (see [LICENSE](LICENSE)). See [docs/THIRD-PARTY.md](d
 
 Special thanks to the following projects and their contributors for their hardware documentation, emulation research, and recompilation inspiration:
 
-- **MAME**
-- **Flycast**
-- **DEmul**
-- **dream-recomp**
-- **kofxi-port**
+- [MAME](https://github.com/mamedev/mame)
+- [Flycast](https://github.com/flyinghead/flycast)
+- [DEmul](https://github.com/p1pkin/demul) ([Official Site](https://demul.emulation64.com/))
+- [nullDC](https://github.com/skmp/nullDC-v1)
+- [dream-recomp](https://github.com/phobos665/dream-recomp)
+- [kofxi-port](https://github.com/LetramChi/kofxi-port)
