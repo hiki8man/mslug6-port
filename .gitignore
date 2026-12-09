@@ -1,0 +1,43 @@
+# User-supplied ROMs, decrypted payloads, saves, and generated C++ shards are never committed.
+src/game/cart/
+src/game/extracted/
+src/game/save/
+src/game/gen/
+src/game/bindings.txt
+src/game/suggested.toml
+*.bin
+*.BIN
+!tests/**/*.bin
+*.gdi
+*.cdi
+*.chd
+*.iso
+*.zip
+*.7z
+
+# Build & release output
+build/
+build-*/
+dist/
+out/
+cmake-build-*/
+.cache/
+compile_commands.json
+
+# Local Windows dependencies and caches
+third_party/win-deps/
+cache/
+.claude/
+
+# Editor / Python / debug artifacts
+.vscode/
+.idea/
+*.swp
+*.obj
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+screenshot-*.ppm
+capture-*
+*.log

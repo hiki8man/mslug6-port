@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: ${{ matrix.name }} (dev interpreter ${{ matrix.devinterp }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,  name: linux-x64,   devinterp: "OFF", renderer: "ON"  }
+          - { os: ubuntu-latest,  name: linux-x64,   devinterp: "ON",  renderer: "OFF" }
+          - { os: windows-latest, name: windows-x64, devinterp: "OFF", renderer: "OFF" }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v5
+        id: py
+        with:
+          python-version: "3.12"
+
+      - name: Install graphics toolchain
+        if: matrix.renderer == 'ON' && runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan-dev glslc libsdl3-dev || \
+            sudo apt-get install -y libvulkan-dev glslc
+
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DDREAM_DEV_INTERPRETER=${{ matrix.devinterp }}
+          -DDREAM_RENDERER=${{ matrix.renderer }}
+          -DPython3_EXECUTABLE="${{ steps.py.outputs.python-path }}"
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure --timeout 300
+
+  build-macos:
+    name: macos-arm64 (dev interpreter OFF)
+    timeout-minutes: 40
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        id: py
+        with:
+          python-version: "3.12"
+      - name: Configure
+        run: >
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          -DPython3_EXECUTABLE="${{ steps.py.outputs.python-path }}"
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure --timeout 300
+
+  format:
+    name: clang-format
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check formatting
+        run: |
+          pipx install "clang-format==20.1.7"
+          git ls-files 'src/translator/*.cpp' 'src/translator/*.h' \
+            'src/runtime/*.cpp' 'src/runtime/*.h' \
+            'src/render/*.cpp' 'src/render/*.h' \
+            'src/audio/*.cpp' 'src/audio/*.h' \
+            | xargs clang-format --dry-run --Werror
