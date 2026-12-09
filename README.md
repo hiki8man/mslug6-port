@@ -75,3 +75,4 @@ Special thanks to the following projects and their contributors for their hardwa
 - [nullDC](https://github.com/skmp/nullDC-v1)
 - [dream-recomp](https://github.com/phobos665/dream-recomp)
 - [kofxi-port](https://github.com/LetramChi/kofxi-port)
+- GSC2007
