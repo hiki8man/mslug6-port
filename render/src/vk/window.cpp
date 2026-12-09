@@ -24,7 +24,7 @@ constexpr SDL_Scancode kScancodes[static_cast<unsigned>(Control::Count)] = {
     SDL_SCANCODE_UP,     SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT,
     SDL_SCANCODE_Z,      SDL_SCANCODE_X,    SDL_SCANCODE_A,    SDL_SCANCODE_S,
     SDL_SCANCODE_RETURN, SDL_SCANCODE_Q,    SDL_SCANCODE_W,    SDL_SCANCODE_F12,
-    SDL_SCANCODE_F11,    SDL_SCANCODE_F10,  SDL_SCANCODE_F1,   SDL_SCANCODE_ESCAPE,
+    SDL_SCANCODE_F11,    SDL_SCANCODE_F10,  SDL_SCANCODE_TAB,  SDL_SCANCODE_ESCAPE,
     SDL_SCANCODE_5,
 };
 
@@ -119,7 +119,27 @@ bool Window::create(const char* title, int width, int height, bool want_validati
     // with no configuration file and no visit to any UI.
     refresh_devices();
     set_bindings(Bindings::defaults());
+    set_arcade_input(ArcadeInputMap::defaults());
     return create_swapchain();
+}
+
+void Window::set_aspect_ratio(std::uint32_t guest_w, std::uint32_t guest_h) {
+    if (!window_ || guest_w == 0 || guest_h == 0)
+        return;
+    const float aspect = static_cast<float>(guest_w) / static_cast<float>(guest_h);
+    SDL_SetWindowAspectRatio(window_, aspect, aspect);
+    const SDL_WindowFlags flags = SDL_GetWindowFlags(window_);
+    if (!(flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED))) {
+        int cur_w = 0, cur_h = 0;
+        SDL_GetWindowSize(window_, &cur_w, &cur_h);
+        if (cur_w > 0) {
+            const int new_h = static_cast<int>(
+                std::lround(static_cast<double>(cur_w) * static_cast<double>(guest_h) /
+                            static_cast<double>(guest_w)));
+            if (new_h > 0 && new_h != cur_h)
+                SDL_SetWindowSize(window_, cur_w, new_h);
+        }
+    }
 }
 
 // FIFO is the only mode the specification requires a surface to support, so everything else is
@@ -170,10 +190,8 @@ bool Window::create_swapchain() {
         const auto h = static_cast<std::uint32_t>(swapchain_size_);
         if (!w || !h)
             return true;
-        extent_.width = std::clamp(w, caps.minImageExtent.width,
-                                   caps.maxImageExtent.width);
-        extent_.height = std::clamp(h, caps.minImageExtent.height,
-                                    caps.maxImageExtent.height);
+        extent_.width = std::clamp(w, caps.minImageExtent.width, caps.maxImageExtent.width);
+        extent_.height = std::clamp(h, caps.minImageExtent.height, caps.maxImageExtent.height);
     }
     if (extent_.width == 0 || extent_.height == 0)
         return true;  // minimised: nothing to build yet
@@ -393,6 +411,8 @@ bool Window::poll() {
     bool captured_this_poll = false;
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
+        if (event_cb_)
+            event_cb_(&ev, event_cb_user_);
         switch (ev.type) {
             case SDL_EVENT_QUIT:
             case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -545,7 +565,113 @@ bool Window::poll() {
         pad_pressed_[i] = pad_held_[i] && !was;
         pad_value_[i] = value;
     }
+
+    // Evaluate multi-binding P1 / P2 / System arcade map.
+    auto resolved_active = [&](const Resolved& r, std::size_t pad_idx) -> bool {
+        if (r.source == BindSource::Key)
+            return keys && keys[r.code];
+        if ((r.source == BindSource::Button || r.source == BindSource::Axis) &&
+            pad_idx < pads_.size() && pads_[pad_idx]) {
+            SDL_Gamepad* g = pads_[pad_idx];
+            if (r.source == BindSource::Button)
+                return SDL_GetGamepadButton(g, static_cast<SDL_GamepadButton>(r.code));
+            const float raw =
+                static_cast<float>(SDL_GetGamepadAxis(g, static_cast<SDL_GamepadAxis>(r.code))) /
+                32767.0f;
+            const float half = r.sign < 0 ? -raw : raw;
+            return half > dead;
+        }
+        return false;
+    };
+
+    bool next_arcade[kArcadeActionCount]{};
+    if (!capturing_) {
+        for (unsigned i = 0; i < kArcadeActionCount; ++i) {
+            const auto action = static_cast<ArcadeAction>(i);
+            const std::size_t pad_idx = arcade_action_is_p2(action) ? 1u : 0u;
+            for (const Resolved& r : arcade_resolved_[i]) {
+                if (resolved_active(r, pad_idx)) {
+                    next_arcade[i] = true;
+                    break;
+                }
+            }
+        }
+        // Apply P1/P2 combo slots: holding a combo trigger activates all masked buttons (1..6).
+        for (int p = 0; p < 2; ++p) {
+            const unsigned btn_base =
+                static_cast<unsigned>(p == 0 ? ArcadeAction::P1Btn1 : ArcadeAction::P2Btn1);
+            for (unsigned c = 0; c < kComboSlotCount; ++c) {
+                const auto& slot = combo_resolved_[p][c];
+                if (!slot.mask)
+                    continue;
+                if (resolved_active(slot.kbd, static_cast<std::size_t>(p)) ||
+                    resolved_active(slot.pad, static_cast<std::size_t>(p))) {
+                    for (unsigned b = 0; b < 6; ++b) {
+                        if (slot.mask & (1u << b))
+                            next_arcade[btn_base + b] = true;
+                    }
+                }
+            }
+        }
+    }
+    for (unsigned i = 0; i < kArcadeActionCount; ++i) {
+        const bool was = arcade_held_[i];
+        arcade_held_[i] = next_arcade[i];
+        arcade_pressed_[i] = next_arcade[i] && !was;
+    }
     return running_;
+}
+
+void Window::set_arcade_input(const ArcadeInputMap& map) {
+    arcade_map_ = map;
+    auto resolve_one = [](const Binding& b) -> Resolved {
+        Resolved r{};
+        if (b.source == BindSource::Key) {
+            const SDL_Scancode sc = SDL_GetScancodeFromName(b.code.c_str());
+            if (sc != SDL_SCANCODE_UNKNOWN) {
+                r.source = BindSource::Key;
+                r.code = static_cast<int>(sc);
+            }
+        } else if (b.source == BindSource::Button) {
+            const SDL_GamepadButton btn = SDL_GetGamepadButtonFromString(b.code.c_str());
+            if (btn != SDL_GAMEPAD_BUTTON_INVALID) {
+                r.source = BindSource::Button;
+                r.code = static_cast<int>(btn);
+            }
+        } else if (b.source == BindSource::Axis) {
+            const SDL_GamepadAxis ax = SDL_GetGamepadAxisFromString(b.code.c_str());
+            if (ax != SDL_GAMEPAD_AXIS_INVALID) {
+                r.source = BindSource::Axis;
+                r.code = static_cast<int>(ax);
+                r.sign = b.sign < 0 ? -1 : 1;
+            }
+        }
+        return r;
+    };
+    for (unsigned i = 0; i < kArcadeActionCount; ++i) {
+        auto& out = arcade_resolved_[i];
+        out.clear();
+        for (const Binding& b : map.bindings[i]) {
+            const Resolved r = resolve_one(b);
+            if (r.source != BindSource::None)
+                out.push_back(r);
+        }
+    }
+    for (int p = 0; p < 2; ++p) {
+        for (unsigned c = 0; c < kComboSlotCount; ++c) {
+            combo_resolved_[p][c].kbd = resolve_one(map.combos[p][c].kbd);
+            combo_resolved_[p][c].pad = resolve_one(map.combos[p][c].pad);
+            combo_resolved_[p][c].mask = map.combos[p][c].mask;
+        }
+    }
+}
+
+bool Window::arcade_held(ArcadeAction a) const noexcept {
+    return arcade_held_[static_cast<unsigned>(a)];
+}
+
+bool Window::arcade_pressed(ArcadeAction a) const noexcept {
+    return arcade_pressed_[static_cast<unsigned>(a)];
 }
 
 bool Window::pad_held(PadControl c) const noexcept {
@@ -573,7 +699,7 @@ bool Window::begin_frame(std::uint32_t& image_index, VkCommandBuffer& cmd) {
 }
 
 Window::FrameStatus Window::begin_frame(std::uint32_t& image_index, VkCommandBuffer& cmd,
-                                       std::uint64_t timeout_ns) {
+                                        std::uint64_t timeout_ns) {
     const auto size = drawable_size_.load();
     if (!size)
         return FrameStatus::Busy;

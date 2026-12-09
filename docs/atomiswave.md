@@ -60,6 +60,7 @@ CMake target. The registry uses the patch's own key and default for configuratio
 
 | Option | Shipped setting | Effect |
 |---|---|---|
+| `blood_violence` | `true` | Enables red blood and full special death animations (such as burning soldiers). |
 | `maximum_brightness` | `true` | Enables the game's DIP 3 Maximum Brightness setting. |
 | `fast_cart_dma` | `true` | Shortens cartridge transfers while preserving asynchronous completion. |
 | `idle_skip` | `true` | Advances to the next hardware event when the idle thread repeatedly yields to itself. |

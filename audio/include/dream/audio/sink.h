@@ -36,6 +36,7 @@ public:
     void push(std::int16_t left, std::int16_t right);
     // Sends whatever is buffered, whether or not it fills a block. For the end of a run.
     void flush();
+    void set_paused(bool paused);
 
     // How many samples the device still has to play. The launcher uses it to tell "the guest is
     // ahead" from "the guest is behind" when it reports.

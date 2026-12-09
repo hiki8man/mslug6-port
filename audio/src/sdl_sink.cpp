@@ -67,10 +67,12 @@ void Sink::monitor_underflow(bool enable) {
         return;
     if (enable) {
         SDL_SetAudioStreamGetCallback(
-            stream_, [](void* data, SDL_AudioStream*, int additional, int) {
+            stream_,
+            [](void* data, SDL_AudioStream*, int additional, int) {
                 if (additional > 0)
                     static_cast<Sink*>(data)->underflow_requests_.fetch_add(1);
-            }, this);
+            },
+            this);
     } else {
         SDL_SetAudioStreamGetCallback(stream_, nullptr, nullptr);
     }
@@ -102,6 +104,15 @@ void Sink::flush() {
                            static_cast<int>(block_.size() * sizeof(std::int16_t)));
     ++blocks;
     block_.clear();
+}
+
+void Sink::set_paused(bool paused) {
+    if (!stream_)
+        return;
+    if (paused)
+        SDL_PauseAudioStreamDevice(stream_);
+    else
+        SDL_ResumeAudioStreamDevice(stream_);
 }
 
 }  // namespace dream::audio

@@ -70,6 +70,19 @@ foreach(_shader triangle.vert triangle.frag geometry.vert geometry.frag present.
 endforeach()
 add_custom_target(dream_render_shaders DEPENDS ${_spv_headers})
 
+set(_imgui_dir ${DREAM_ROOT}/third_party/imgui)
+add_library(dream_imgui STATIC
+  ${_imgui_dir}/imgui.cpp
+  ${_imgui_dir}/imgui_draw.cpp
+  ${_imgui_dir}/imgui_tables.cpp
+  ${_imgui_dir}/imgui_widgets.cpp
+  ${_imgui_dir}/backends/imgui_impl_sdl3.cpp
+  ${_imgui_dir}/backends/imgui_impl_vulkan.cpp
+)
+target_include_directories(dream_imgui SYSTEM PUBLIC ${_imgui_dir} ${_imgui_dir}/backends)
+target_link_libraries(dream_imgui PUBLIC Vulkan::Vulkan SDL3::SDL3)
+target_compile_features(dream_imgui PUBLIC cxx_std_20)
+
 add_library(dream_render_vk STATIC
   src/vk/context.cpp
   src/vk/window.cpp
@@ -78,10 +91,12 @@ add_library(dream_render_vk STATIC
   src/vk/texture_cache.cpp
   src/vk/offscreen.cpp
   src/vk/present.cpp
+  src/vk/arcade_input.cpp
+  src/vk/imgui_overlay.cpp
 )
 add_dependencies(dream_render_vk dream_render_shaders)
 target_include_directories(dream_render_vk PUBLIC include PRIVATE ${_spv_dir})
-target_link_libraries(dream_render_vk PUBLIC dream::render Vulkan::Vulkan SDL3::SDL3)
+target_link_libraries(dream_render_vk PUBLIC dream::render Vulkan::Vulkan SDL3::SDL3 PRIVATE dream_imgui)
 if(NOT WIN32)
   find_package(Threads REQUIRED)
   target_link_libraries(dream_render_vk PUBLIC Threads::Threads)

@@ -43,6 +43,8 @@ function(dream_add_libchdr)
   set(BUILD_SHARED_LIBS ON)
   set(CHDR_WANT_TESTS OFF)
   set(INSTALL_STATIC_LIBS OFF)
+  set(MINIZ_ARCHIVE_APIS ON)
+  set(MINIZ_STDIO ON)
   add_subdirectory(third_party/libchdr)
 endfunction()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libchdr/CMakeLists.txt")
@@ -64,9 +66,11 @@ add_subdirectory(translator)
 
 add_library(dream_boot_patches STATIC
   runtime/boot/patches/patches.cpp
+  runtime/boot/patches/blood_violence.cpp
   runtime/boot/patches/fast_cart_dma.cpp
   runtime/boot/patches/idle_skip.cpp
   runtime/boot/patches/maximum_brightness.cpp
+  runtime/boot/patches/remove_letterbox.cpp
   runtime/boot/patches/section_112.cpp
 )
 target_include_directories(dream_boot_patches PRIVATE ${DREAM_ROOT})

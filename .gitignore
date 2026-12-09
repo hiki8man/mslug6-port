@@ -36,6 +36,7 @@ bios/
 # Build output
 build/
 build-*/
+dist/
 out/
 cmake-build-*/
 .cache/
@@ -76,6 +77,7 @@ tests/sh4/cprogs/*.elf
 games/*/cart/
 games/*/save/
 games/*/gen/
+games/*/bindings.txt
 
 # Local Windows binary dependencies, shader/pipeline cache, agent config and debug outputs
 third_party/win-deps/

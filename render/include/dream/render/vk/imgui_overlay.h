@@ -1,0 +1,111 @@
+#pragma once
+
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "dream/render/vk/arcade_input.h"
+#include "dream/render/vk/window.h"
+
+#include <vulkan/vulkan.h>
+
+namespace dream::render::vk {
+
+// MAME-style overlay menu, visual fightstick input panel, MAME combo menu, pause dim & FPS HUD.
+class ImGuiOverlay {
+public:
+    struct OverlayState {
+        bool show_menu = false;
+        bool dim_background = false;
+        bool show_fps = false;
+        double fps = 0.0;
+        double speed = 0.0;
+    };
+
+    struct Actions {
+        bool resume = false;
+        bool restart = false;
+        bool quit = false;
+        bool request_capture = false;
+        bool cancel_capture = false;
+        bool bindings_changed = false;
+    };
+
+    ImGuiOverlay() = default;
+    ~ImGuiOverlay();
+    ImGuiOverlay(const ImGuiOverlay&) = delete;
+    ImGuiOverlay& operator=(const ImGuiOverlay&) = delete;
+
+    bool init(Window& window);
+    void destroy();
+    bool ready() const noexcept { return initialized_; }
+
+    void enqueue_sdl_event(const void* sdl_event);
+
+    void sync_arcade_input(const ArcadeInputMap& map);
+    void set_patches_path(std::string path);
+    void finish_capture(const Binding& captured, bool cancelled);
+    bool is_capturing() const noexcept { return capturing_.kind != TargetKind::None; }
+    bool handle_back();
+    void reset_to_root();
+    ArcadeInputMap take_arcade_input() const;
+
+    Actions draw_overlay(VkCommandBuffer cmd, const OverlayState& state);
+
+private:
+    enum class TargetKind { None, Action, Combo };
+    struct Target {
+        TargetKind kind = TargetKind::None;
+        int action = -1;
+        int combo_player = 0;
+        int combo_slot = 0;
+
+        bool operator==(const Target& o) const noexcept {
+            return kind == o.kind && action == o.action && combo_player == o.combo_player &&
+                   combo_slot == o.combo_slot;
+        }
+    };
+
+    void apply_mame_style();
+    void apply_scaled_style(float scale);
+    float update_ui_scale();
+    void draw_fps_corner(float scale, double fps, double speed);
+    void load_cjk_font();
+    void load_patches_toml();
+    void save_patches_toml() const;
+
+    void begin_or_toggle_capture(const Target& target, Actions& actions);
+    void draw_system_input_page(Actions& actions, float scale);
+    void draw_game_input_page(Actions& actions, float scale);
+    void draw_combo_list_page(Actions& actions, float scale);
+    void draw_combo_detail_page(Actions& actions, float scale);
+
+    struct PatchItem {
+        const char* key;
+        const char* label;
+        const char* comment;
+        bool enabled;
+    };
+
+    Window* window_ = nullptr;
+    VkDescriptorPool pool_ = VK_NULL_HANDLE;
+    bool initialized_ = false;
+
+    mutable std::mutex mutex_;
+    std::vector<std::uint8_t> event_bytes_;
+    ArcadeInputMap arcade_map_ = ArcadeInputMap::defaults();
+    std::string patches_path_;
+    std::vector<PatchItem> patches_;
+    bool patches_dirty_notice_ = false;
+    int page_ = 0;  // 0=main, 1=sys input, 2=game input, 3=patches, 4=combo list, 5=combo detail
+    int player_tab_ = 0;       // 0 = 1P, 1 = 2P
+    int device_tab_ = 0;       // 0 = keyboard, 1 = gamepad
+    int combo_edit_slot_ = 0;  // 0..3 when page_ == 5
+    Target selected_{};
+    Target capturing_{};
+    float current_scale_ = 0.0f;
+    bool dirty_ = false;
+};
+
+}  // namespace dream::render::vk

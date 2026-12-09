@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "dream/render/input.h"
+#include "dream/render/vk/arcade_input.h"
 #include "dream/render/vk/context.h"
 #include "dream/render/vk/resources.h"
 
@@ -69,6 +70,7 @@ public:
     // error() set; a machine with no display is an ordinary failure, not an exception.
     bool create(const char* title, int width, int height, bool want_validation,
                 float aspect_ratio = 0.0f);
+    void set_aspect_ratio(std::uint32_t guest_w, std::uint32_t guest_h);
     void destroy();
 
     // Acquires the next image. Returns false when the swapchain needs rebuilding (a resize), in
@@ -104,6 +106,12 @@ public:
     void set_bindings(const Bindings& b);
     const Bindings& bindings() const noexcept { return bindings_; }
 
+    // Multi-binding P1 / P2 / System arcade map (PPSSPP-style).
+    void set_arcade_input(const ArcadeInputMap& map);
+    const ArcadeInputMap& arcade_input() const noexcept { return arcade_map_; }
+    bool arcade_held(ArcadeAction a) const noexcept;
+    bool arcade_pressed(ArcadeAction a) const noexcept;
+
     bool pad_held(PadControl c) const noexcept;
     bool pad_pressed(PadControl c) const noexcept;
     // 0 to 1. A digital source reads 1 while held, except that a trigger with the ramp enabled
@@ -130,10 +138,20 @@ public:
     bool read_pixels(std::vector<std::uint8_t>& out, std::uint32_t& width, std::uint32_t& height);
 
     Context& context() noexcept { return ctx_; }
+    SDL_Window* sdl_window() const noexcept { return window_; }
+    std::uint32_t image_count() const noexcept {
+        return static_cast<std::uint32_t>(images_.size());
+    }
     VkRenderPass render_pass() const noexcept { return render_pass_; }
     VkFramebuffer framebuffer(std::uint32_t i) const noexcept { return framebuffers_[i]; }
     VkExtent2D extent() const noexcept { return extent_; }
     const std::string& error() const noexcept { return error_; }
+
+    // Optional hook receiving every raw SDL_Event (passed as const SDL_Event*) on the poll thread.
+    void set_event_callback(void (*fn)(const void* sdl_event, void* user), void* user) noexcept {
+        event_cb_ = fn;
+        event_cb_user_ = user;
+    }
 
 private:
     bool create_swapchain();
@@ -174,6 +192,16 @@ private:
     Bindings bindings_;
     Resolved key_[kPadControlCount]{};
     Resolved gpad_[kPadControlCount]{};
+    ArcadeInputMap arcade_map_ = ArcadeInputMap::defaults();
+    std::array<std::vector<Resolved>, kArcadeActionCount> arcade_resolved_{};
+    struct ResolvedCombo {
+        Resolved kbd{};
+        Resolved pad{};
+        std::uint8_t mask = 0;
+    };
+    std::array<std::array<ResolvedCombo, kComboSlotCount>, 2> combo_resolved_{};
+    bool arcade_held_[kArcadeActionCount]{};
+    bool arcade_pressed_[kArcadeActionCount]{};
     bool pad_held_[kPadControlCount]{};
     bool pad_pressed_[kPadControlCount]{};
     float pad_value_[kPadControlCount]{};
@@ -191,6 +219,8 @@ private:
     bool escape_quits_ = true;
     PresentMode wanted_present_ = PresentMode::Fifo;
     Binding capture_{};
+    void (*event_cb_)(const void*, void*) = nullptr;
+    void* event_cb_user_ = nullptr;
 };
 
 // Where a player's bindings are kept when nothing else is asked for: the host's own per-user

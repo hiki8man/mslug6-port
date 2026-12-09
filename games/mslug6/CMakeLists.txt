@@ -89,8 +89,11 @@ add_custom_command(
   VERBATIM)
 string(REPLACE "${_archive_input}" "${_archive_unit}" _boot_parts "${_boot_parts}")
 
+option(DREAM_WIN32_GUI "Build mslug6_boot as a Windows GUI executable without a console window" OFF)
+
 add_executable(mslug6_boot
   ${DREAM_ROOT}/runtime/boot/boot_main.cpp
+  ${DREAM_ROOT}/runtime/boot/mslug6_portable.cpp
   ${_boot_parts}
   ${_reloc_units}
   ${DREAM_ROOT}/aw/aw_rom_board.cpp
@@ -98,9 +101,12 @@ add_executable(mslug6_boot
   ${DREAM_ROOT}/aw/aw_flash.cpp
   ${DREAM_ROOT}/aw/aw_board.cpp
   ${DREAM_ROOT}/aw/aw_machine.cpp
-    ${DREAM_ROOT}/aw/aw_pad.cpp)
+  ${DREAM_ROOT}/aw/aw_pad.cpp)
 target_include_directories(mslug6_boot PRIVATE ${DREAM_ROOT})
-target_link_libraries(mslug6_boot PRIVATE dream::runtime dream::translator dream_boot_patches)
+target_include_directories(mslug6_boot SYSTEM PRIVATE
+  ${DREAM_ROOT}/third_party/libchdr/deps/miniz-3.1.2)
+target_compile_definitions(mslug6_boot PRIVATE DREAM_PORTABLE_MSLUG6)
+target_link_libraries(mslug6_boot PRIVATE dream::runtime dream::translator dream_boot_patches miniz)
 if(TARGET dream_render_vk)
   target_link_libraries(mslug6_boot PRIVATE dream::render_vk)
   target_compile_definitions(mslug6_boot PRIVATE DREAM_WITH_RENDERER)
@@ -110,6 +116,12 @@ if(TARGET dream_audio)
   target_compile_definitions(mslug6_boot PRIVATE DREAM_WITH_AUDIO)
 endif()
 dream_target_defaults(mslug6_boot)
+if(WIN32 AND DREAM_WIN32_GUI)
+  set_target_properties(mslug6_boot PROPERTIES WIN32_EXECUTABLE TRUE)
+  if(MSVC)
+    target_link_options(mslug6_boot PRIVATE /ENTRY:mainCRTStartup)
+  endif()
+endif()
 if(NOT MSVC)
   set_source_files_properties(${_boot_parts} PROPERTIES COMPILE_OPTIONS "-O1")
 endif()

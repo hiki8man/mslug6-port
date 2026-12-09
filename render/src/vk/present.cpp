@@ -397,9 +397,16 @@ bool Presenter::draw(VkCommandBuffer cmd, VkExtent2D target, VkExtent2D guest,
 
     // The fullscreen triangle extends beyond the viewport. Clip it to the same rectangle so
     // the surrounding pixels retain the render pass's clear colour.
-    const VkViewport viewport{static_cast<float>(rect.x), static_cast<float>(rect.y),
-                              static_cast<float>(rect.width), static_cast<float>(rect.height),
-                              0.0f, 1.0f};
+    float vp_y = static_cast<float>(rect.y);
+    float vp_h = static_cast<float>(rect.height);
+    std::uint32_t effective_src_h = src_h;
+    if (crop_448p) {
+        vp_h = static_cast<float>(rect.height) * (480.0f / 448.0f);
+        vp_y = static_cast<float>(rect.y) - static_cast<float>(rect.height) * (16.0f / 448.0f);
+        effective_src_h = (src_h * 448u) / 480u;
+    }
+    const VkViewport viewport{
+        static_cast<float>(rect.x), vp_y, static_cast<float>(rect.width), vp_h, 0.0f, 1.0f};
     const VkRect2D scissor{{static_cast<std::int32_t>(rect.x), static_cast<std::int32_t>(rect.y)},
                            {rect.width, rect.height}};
     vkCmdSetViewport(cmd, 0, 1, &viewport);
@@ -408,9 +415,12 @@ bool Presenter::draw(VkCommandBuffer cmd, VkExtent2D target, VkExtent2D guest,
     PushConstants push{
         {1.0f / static_cast<float>(src_w), 1.0f / static_cast<float>(src_h)},
         {static_cast<float>(src_w) / static_cast<float>(rect.width),
-         static_cast<float>(src_h) / static_cast<float>(rect.height)},
+         static_cast<float>(src_h) / vp_h},
         {static_cast<float>(guest.width) / 2.0f, static_cast<float>(guest.height) / 2.0f},
-        !smooth && rect.width % src_w == 0 && rect.height % src_h == 0 ? 1u : 0u,
+        !smooth && rect.width % src_w == 0 && effective_src_h > 0 &&
+                rect.height % effective_src_h == 0
+            ? 1u
+            : 0u,
         0,
         {},
     };

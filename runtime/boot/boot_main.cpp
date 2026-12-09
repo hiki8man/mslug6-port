@@ -26,23 +26,23 @@
 #include <unordered_map>
 #include <vector>
 
-#include "patches/patches.h"
-
 #include "dream/runtime/aica/aica.h"
 #include "dream/runtime/aica/rtc.h"
 #include "dream/runtime/gdrom/disc.h"
 #include "dream/runtime/hle/bios.h"
 #include "dream/runtime/holly/g2dma.h"
 #include "dream/runtime/holly/sysblock.h"
-#include "aw/aw_machine.h"
 #include "dream/runtime/maple/maple.h"
-#include "aw/aw_pad.h"
 #include "dream/runtime/mem/dc_memory.h"
 #include "dream/runtime/pvr/core.h"
 #include "dream/runtime/sh4/abi.h"
 #include "dream/runtime/sh4/dmac.h"
 #include "dream/runtime/sh4/ops.h"
 #include "dream/runtime/system.h"
+
+#include "aw/aw_machine.h"
+#include "aw/aw_pad.h"
+#include "patches/patches.h"
 #ifdef DREAM_DEV_INTERPRETER
 #include "dream/runtime/devinterp/interpreter.h"
 #include "dream/runtime/devinterp/replay.h"
@@ -64,10 +64,14 @@
 #include "dream/render/display_list.h"
 #include "dream/render/framebuffer.h"
 #include "dream/render/input_menu.h"
+#include "dream/render/vk/imgui_overlay.h"
 #include "dream/render/vk/offscreen.h"
 #include "dream/render/vk/present.h"
 #include "dream/render/vk/renderer.h"
 #include "dream/render/vk/window.h"
+#endif
+#ifdef DREAM_PORTABLE_MSLUG6
+#include "runtime/boot/mslug6_portable.h"
 #endif
 
 namespace dream::mem {
@@ -149,8 +153,8 @@ void print_guest_backtrace() {
 // direction: its framebuffer emulation is off unless a title needs it.
 constexpr unsigned kVideoPageSize = 4096;
 using VideoPage = std::array<std::uint8_t, kVideoPageSize>;
-using VideoPages = std::array<std::shared_ptr<const VideoPage>,
-                              dream::mem::DcMemory::kVramSize / kVideoPageSize>;
+using VideoPages =
+    std::array<std::shared_ptr<const VideoPage>, dream::mem::DcMemory::kVramSize / kVideoPageSize>;
 
 // Published frames own their view of VRAM. Clean pages can be shared even when the consumer
 // skips a frame. The dirty bitmap and live VRAM belong to the emulation thread.
@@ -234,14 +238,14 @@ public:
         std::lock_guard lock(mutex_);
         if (closed_)
             return;
-        const auto superseded = std::erase_if(jobs_, [](const VideoWork& job) {
-            return std::holds_alternative<VideoState>(job);
-        });
+        const auto superseded = std::erase_if(
+            jobs_, [](const VideoWork& job) { return std::holds_alternative<VideoState>(job); });
         skipped_presents += superseded;
         if (superseded) {
             // The old scanout no longer needs the writes on either side of it. Keep the newest
             // ordinary draw to each address, so a slow renderer does not replay a stale backlog.
-            std::array<std::uint32_t, dream::render::vk::Presenter::kMaxExternalViews + 1> retained{};
+            std::array<std::uint32_t, dream::render::vk::Presenter::kMaxExternalViews + 1>
+                retained{};
             auto end = retained.begin();
             for (auto i = jobs_.end(); i != jobs_.begin();) {
                 --i;
@@ -257,6 +261,24 @@ public:
             }
         }
         jobs_.emplace_back(std::move(display));
+        ready_.notify_one();
+    }
+
+    enum class TakeStatus { Work, Timeout, Closed };
+    TakeStatus take_or_timeout(VideoWork& work, int timeout_ms) {
+        std::unique_lock lock(mutex_);
+        ready_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                        [&] { return closed_ || !jobs_.empty(); });
+        if (!jobs_.empty()) {
+            work = std::move(jobs_.front());
+            jobs_.pop_front();
+            return TakeStatus::Work;
+        }
+        return closed_ ? TakeStatus::Closed : TakeStatus::Timeout;
+    }
+
+    void notify() {
+        std::lock_guard lock(mutex_);
         ready_.notify_one();
     }
 
@@ -278,22 +300,33 @@ public:
         ready_.notify_one();
     }
 
-    void publish_input(const dream::maple::ControllerState& pad, bool coin) {
+    void publish_input(const dream::maple::ControllerState& pad1,
+                       const dream::maple::ControllerState& pad2, bool coin1, bool coin2) {
         std::lock_guard lock(input_mutex_);
-        pressed_ |= static_cast<std::uint16_t>(input_.buttons & ~pad.buttons);
-        coin_pressed_ |= !coin_ && coin;
-        input_ = pad;
-        coin_ = coin;
+        pressed_ |= static_cast<std::uint16_t>(input_.buttons & ~pad1.buttons);
+        pressed_p2_ |= static_cast<std::uint16_t>(input_p2_.buttons & ~pad2.buttons);
+        coin_pressed_ |= !coin_ && coin1;
+        coin_p2_pressed_ |= !coin_p2_ && coin2;
+        input_ = pad1;
+        input_p2_ = pad2;
+        coin_ = coin1;
+        coin_p2_ = coin2;
     }
 
-    dream::maple::ControllerState read_input(bool& coin) {
+    dream::maple::ControllerState read_input(dream::maple::ControllerState& pad2, bool& coin1,
+                                             bool& coin2) {
         std::lock_guard lock(input_mutex_);
-        auto pad = input_;
-        pad.buttons &= static_cast<std::uint16_t>(~pressed_);
+        auto pad1 = input_;
+        pad1.buttons &= static_cast<std::uint16_t>(~pressed_);
         pressed_ = 0;
-        coin = coin_ || coin_pressed_;
+        pad2 = input_p2_;
+        pad2.buttons &= static_cast<std::uint16_t>(~pressed_p2_);
+        pressed_p2_ = 0;
+        coin1 = coin_ || coin_pressed_;
         coin_pressed_ = false;
-        return pad;
+        coin2 = coin_p2_ || coin_p2_pressed_;
+        coin_p2_pressed_ = false;
+        return pad1;
     }
 
     std::uint64_t skipped_renders = 0, skipped_presents = 0;
@@ -306,8 +339,11 @@ private:
     std::deque<VideoWork> jobs_;
     bool closed_ = false;
     dream::maple::ControllerState input_{};
+    dream::maple::ControllerState input_p2_{};
     std::uint16_t pressed_ = 0;
+    std::uint16_t pressed_p2_ = 0;
     bool coin_ = false, coin_pressed_ = false;
+    bool coin_p2_ = false, coin_p2_pressed_ = false;
 };
 
 struct VideoStress {
@@ -363,13 +399,17 @@ struct Live {
     // `scale` multiplies the resolution the geometry is drawn at. The frame is resampled back to
     // the guest's own framebuffer on the way into video memory, so a higher setting sharpens the
     // geometry without lying to the guest about the size of its screen.
-    bool start(unsigned scale, bool validation, const std::string& title) {
+    bool start(unsigned scale, bool validation, const std::string& title, bool want_crop_448p) {
+        crop_448p = want_crop_448p;
         const std::uint32_t w = kGuestWidth * scale, h = kGuestHeight * scale;
-        const float aspect = static_cast<float>(kGuestWidth) / static_cast<float>(kGuestHeight);
-        if (!window.context().device() && !window.create(title.c_str(), 960, 720, validation, aspect)) {
+        const std::uint32_t guest_h = crop_448p ? 448u : kGuestHeight;
+        const float aspect = static_cast<float>(kGuestWidth) / static_cast<float>(guest_h);
+        if (!window.context().device() &&
+            !window.create(title.c_str(), 960, crop_448p ? 672 : 720, validation, aspect)) {
             error = window.error();
             return false;
         }
+        window.set_aspect_ratio(kGuestWidth, guest_h);
         auto& first = targets_.front().image;
         if (!first.create(window.context(), w, h)) {
             error = first.error();
@@ -385,6 +425,8 @@ struct Live {
             error = presenter.error();
             return false;
         }
+        presenter.crop_448p = crop_448p;
+        imgui.init(window);
         renderer.set_memory(vram_.data(), vram_.size(), nullptr,
                             dream::render::PaletteFormat::Argb1555);
         std::printf("window: %s, drawing at %ux%u\n", window.context().caps().device_name.c_str(),
@@ -395,7 +437,9 @@ struct Live {
     void select_vram(const std::shared_ptr<const VideoPages>& pages) {
         if (pages == vram_pages_)
             return;
-        auto changed = [&](std::size_t i) { return !vram_pages_ || (*vram_pages_)[i] != (*pages)[i]; };
+        auto changed = [&](std::size_t i) {
+            return !vram_pages_ || (*vram_pages_)[i] != (*pages)[i];
+        };
         for (std::size_t i = 0; i < pages->size();) {
             if (!changed(i)) {
                 ++i;
@@ -454,11 +498,13 @@ struct Live {
             described ? display.height : kGuestHeight, target);
         const bool to_texture = (regs[0x060 / 4] & 0x01000000u) != 0;
         // Keep the buffers independently addressable when scanout still points to an older frame.
-        RenderedTarget* slot =
-            valid_target && !to_texture ? &target_for_write(target.address, display.address) : nullptr;
+        RenderedTarget* slot = valid_target && !to_texture
+                                   ? &target_for_write(target.address, display.address)
+                                   : nullptr;
         auto& image = slot ? slot->image : scratch_;
         const auto& first = targets_.front().image;
-        if (!image.render_pass() && !image.create(window.context(), first.width(), first.height())) {
+        if (!image.render_pass() &&
+            !image.create(window.context(), first.width(), first.height())) {
             report_render_error(image);
             image.destroy();
             return false;
@@ -559,7 +605,10 @@ struct Live {
     }
 
     // This runs only on the Vulkan owner. SDL events and emulated VBlank proceed independently.
-    void present(const VideoState& display, std::uint64_t guest_cycles, unsigned requests) {
+    dream::render::vk::ImGuiOverlay::Actions present(const VideoState& display,
+                                                     std::uint64_t guest_cycles, unsigned requests,
+                                                     bool show_menu = false) {
+        dream::render::vk::ImGuiOverlay::Actions actions{};
         guest_frame = display.frame;
         if (requests & VideoQueue::ToggleFps) {
             show_fps = !show_fps;
@@ -575,8 +624,8 @@ struct Live {
         // decode leaves pixels holding whatever the last successful one produced, and showing
         // that under a new frame number is worse than showing nothing.
         have_frame = false;
-        shown_target_ = described && fb.enabled && !fb.blanked ? rendered_target(fb.address)
-                                                             : nullptr;
+        shown_target_ =
+            described && fb.enabled && !fb.blanked ? rendered_target(fb.address) : nullptr;
         // The guest is displaying the buffer the renderer drew into, so show what was drawn rather
         // than a copy of it squeezed back through the guest's pixel format. This is also what makes
         // --scale visible: the window gets the full rendered resolution.
@@ -601,7 +650,7 @@ struct Live {
             }
         }
         if (!have_frame)
-            return;  // nothing displayable yet: the window keeps its cleared background
+            return actions;  // nothing displayable yet: the window keeps its cleared background
 
         stress.stall(VideoStress::Point::Present, display.frame);
         std::uint32_t image = 0;
@@ -611,13 +660,13 @@ struct Live {
         if (status != FrameStatus::Ready) {
             if (status == FrameStatus::Recreate)
                 window.recreate_swapchain();
-            return;
+            return actions;
         }
         // Offscreen frames stay on the GPU. Only scanout sourced from guest VRAM needs an upload.
         bool draw_frame = false;
         if (shown_target_) {
-            draw_frame = presenter.bind_external(shown_target_->image.colour_view(),
-                                                 shown.width, shown.height);
+            draw_frame = presenter.bind_external(shown_target_->image.colour_view(), shown.width,
+                                                 shown.height);
         } else if (!fb.blanked) {
             draw_frame = presenter.upload(cmd, pixels.data(), shown.width, shown.height);
         }
@@ -632,12 +681,10 @@ struct Live {
         rpbi.clearValueCount = 2;
         rpbi.pClearValues = clears;
         vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-        if (draw_frame) {
-            char counter[64]{};
-            if (show_fps)
-                std::snprintf(counter, sizeof counter, "%.1f FPS  %.2fX", fps_shown, speed_shown);
-            presenter.draw(cmd, window.extent(), {kGuestWidth, kGuestHeight}, counter);
-        }
+        if (draw_frame)
+            presenter.draw(cmd, window.extent(), {kGuestWidth, crop_448p ? 448u : kGuestHeight},
+                           "");
+        actions = imgui.draw_overlay(cmd, {show_menu, false, show_fps, fps_shown, speed_shown});
         vkCmdEndRenderPass(cmd);
         if (!window.end_frame(image))
             window.recreate_swapchain();
@@ -656,55 +703,131 @@ struct Live {
         }
         if (capture_at && presented == capture_at)
             capture(display);
+        return actions;
+    }
+
+    dream::render::vk::ImGuiOverlay::Actions present_paused(bool show_menu, unsigned requests) {
+        if (requests & VideoQueue::ToggleFps) {
+            show_fps = !show_fps;
+            fps_mark = {};
+        }
+        dream::render::vk::ImGuiOverlay::Actions actions{};
+        std::uint32_t image = 0;
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        using FrameStatus = dream::render::vk::Window::FrameStatus;
+        const auto status = window.begin_frame(image, cmd, 16'000'000);
+        if (status != FrameStatus::Ready) {
+            if (status == FrameStatus::Recreate)
+                window.recreate_swapchain();
+            return actions;
+        }
+        bool draw_frame = false;
+        if (have_frame) {
+            if (shown_target_) {
+                draw_frame = presenter.bind_external(shown_target_->image.colour_view(),
+                                                     shown.width, shown.height);
+            } else if (!shown.blanked && !pixels.empty()) {
+                draw_frame = presenter.upload(cmd, pixels.data(), shown.width, shown.height);
+            }
+        }
+        VkClearValue clears[2]{};
+        clears[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
+        clears[1].depthStencil = {0.0f, 0};
+        VkRenderPassBeginInfo rpbi{};
+        rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        rpbi.renderPass = window.render_pass();
+        rpbi.framebuffer = window.framebuffer(image);
+        rpbi.renderArea.extent = window.extent();
+        rpbi.clearValueCount = 2;
+        rpbi.pClearValues = clears;
+        vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+        if (draw_frame)
+            presenter.draw(cmd, window.extent(), {kGuestWidth, crop_448p ? 448u : kGuestHeight},
+                           "");
+        actions = imgui.draw_overlay(cmd, {show_menu, true, show_fps, fps_shown, speed_shown});
+        vkCmdEndRenderPass(cmd);
+        if (!window.end_frame(image))
+            window.recreate_swapchain();
+        return actions;
     }
 
     // What the player is pressing, as a Maple controller sees it. The buttons are active low.
     //
     // Keyboard and gamepad use the fixed bindings. On Atomiswave, Pad sends A/B/C/X/Y/Z
     // as the six numbered panel buttons. The analogue bytes still carry stick and trigger travel.
-    void read_controls(dream::maple::ControllerState& pad) const {
-        using dream::render::PadControl;
-        std::uint16_t held = 0;
-        if (window.pad_held(PadControl::Up) || window.pad_held(PadControl::StickUp))
-            held |= dream::maple::kUp;
-        if (window.pad_held(PadControl::Down) || window.pad_held(PadControl::StickDown))
-            held |= dream::maple::kDown;
-        if (window.pad_held(PadControl::Left) || window.pad_held(PadControl::StickLeft))
-            held |= dream::maple::kLeft;
-        if (window.pad_held(PadControl::Right) || window.pad_held(PadControl::StickRight))
-            held |= dream::maple::kRight;
-        if (window.pad_held(PadControl::A))
-            held |= dream::maple::kA;
-        if (window.pad_held(PadControl::B))
-            held |= dream::maple::kB;
-        if (window.pad_held(PadControl::LeftTrigger))
-            held |= dream::maple::kC;
-        if (window.pad_held(PadControl::X))
-            held |= dream::maple::kX;
-        if (window.pad_held(PadControl::Y))
-            held |= dream::maple::kY;
-        if (window.pad_held(PadControl::RightTrigger))
-            held |= dream::maple::kZ;
-        if (window.pad_held(PadControl::Start))
-            held |= dream::maple::kStart;
-        if (dream::render::vk::service_key_held())
-            held |= static_cast<std::uint16_t>(1u << 14);  // aw_pad -> SERVICE
-        if (dream::render::vk::test_key_held())
-            held |= static_cast<std::uint16_t>(1u << 15);  // aw_pad -> TEST
-        pad.buttons = static_cast<std::uint16_t>(0xFFFFu & ~held);
-        pad.joy_x = dream::maple::axis_byte(window.pad_value(PadControl::StickLeft),
-                                            window.pad_value(PadControl::StickRight));
-        pad.joy_y = dream::maple::axis_byte(window.pad_value(PadControl::StickUp),
-                                            window.pad_value(PadControl::StickDown));
-        pad.ltrigger = dream::maple::trigger_byte(window.pad_value(PadControl::LeftTrigger));
-        pad.rtrigger = dream::maple::trigger_byte(window.pad_value(PadControl::RightTrigger));
+    void read_controls(dream::maple::ControllerState& pad1, dream::maple::ControllerState& pad2,
+                       bool& coin1, bool& coin2) const {
+        using dream::render::vk::ArcadeAction;
+        auto read_player = [&](ArcadeAction base, bool include_sys) {
+            const auto u = static_cast<unsigned>(base);
+            const auto held_a = [&](unsigned off) {
+                return window.arcade_held(static_cast<ArcadeAction>(u + off));
+            };
+            std::uint16_t held = 0;
+            if (held_a(0))
+                held |= dream::maple::kUp;
+            if (held_a(1))
+                held |= dream::maple::kDown;
+            if (held_a(2))
+                held |= dream::maple::kLeft;
+            if (held_a(3))
+                held |= dream::maple::kRight;
+            if (held_a(4))
+                held |= dream::maple::kA;
+            if (held_a(5))
+                held |= dream::maple::kB;
+            if (held_a(6))
+                held |= dream::maple::kC;
+            if (held_a(7))
+                held |= dream::maple::kX;
+            if (held_a(8))
+                held |= dream::maple::kY;
+            if (held_a(9))
+                held |= dream::maple::kZ;
+            if (held_a(10))
+                held |= dream::maple::kStart;
+            if (include_sys) {
+                if (window.arcade_held(ArcadeAction::SysService))
+                    held |= static_cast<std::uint16_t>(1u << 14);  // aw_pad -> SERVICE
+                if (window.arcade_held(ArcadeAction::SysTest))
+                    held |= static_cast<std::uint16_t>(1u << 15);  // aw_pad -> TEST
+            }
+            dream::maple::ControllerState st{};
+            st.buttons = static_cast<std::uint16_t>(0xFFFFu & ~held);
+            return st;
+        };
+        pad1 = read_player(ArcadeAction::P1Up, true);
+        pad2 = read_player(ArcadeAction::P2Up, false);
+        coin1 = window.arcade_held(ArcadeAction::P1Coin);
+        coin2 = window.arcade_held(ArcadeAction::P2Coin);
+    }
+
+    void load_arcade_input() {
+        auto map = dream::render::vk::ArcadeInputMap::defaults();
+        if (!bindings_path.empty()) {
+            std::ifstream in(bindings_path, std::ios::binary);
+            if (in) {
+                std::string text((std::istreambuf_iterator<char>(in)), {});
+                map = dream::render::vk::ArcadeInputMap::from_text(text);
+            }
+        }
+        window.set_arcade_input(map);
+        imgui.sync_arcade_input(map);
+    }
+
+    void save_arcade_input() {
+        if (bindings_path.empty())
+            return;
+        std::ofstream out(bindings_path, std::ios::binary | std::ios::trunc);
+        if (out)
+            out << window.arcade_input().to_text();
     }
 
     static void clean_directions(dream::maple::ControllerState& pad) {
         auto held = static_cast<std::uint16_t>(~pad.buttons);
         // SOCD cleaning for the stick, the GSC2007 third revision the operator asked for: opposite
-        // directions on the same frame cancel the one already held, the pair never coexists, and the
-        // first frame of a switch reads neutral so a fast roll cannot reverse in one frame.
+        // directions on the same frame cancel the one already held, the pair never coexists, and
+        // the first frame of a switch reads neutral so a fast roll cannot reverse in one frame.
         {
             constexpr std::uint16_t lr = dream::maple::kLeft | dream::maple::kRight;
             constexpr std::uint16_t ud = dream::maple::kUp | dream::maple::kDown;
@@ -832,8 +955,9 @@ struct Live {
     // is read. A bindings file left behind by an older build cannot change a single key.
     void load_bindings() {
         window.set_bindings(dream::render::Bindings::defaults());
-        std::printf("bindings: WASD/Arrows, J/K/L/U/I/O = Buttons 1-6, 1 = P1 Start, "
-                    "5 = Coin, F2 = Service, F3 = Test\n");
+        std::printf(
+            "bindings: WASD/Arrows, J/K/L/U/I/O = Buttons 1-6, 1 = P1 Start, "
+            "5 = Coin, F2 = Service, F3 = Test\n");
     }
 
     // Nothing writes a bindings file: the layout is not meant to be changed.
@@ -925,8 +1049,7 @@ struct Live {
             }
         }
         if (FILE* f = std::fopen((std::string(stem) + ".vram").c_str(), "wb")) {
-            for (const auto& page : *display.pages)
-                std::fwrite(page->data(), 1, page->size(), f);
+            for (const auto& page : *display.pages) std::fwrite(page->data(), 1, page->size(), f);
             std::fclose(f);
         }
         if (FILE* f = std::fopen((std::string(stem) + ".vram.regs").c_str(), "wb")) {
@@ -947,7 +1070,8 @@ struct Live {
             std::fprintf(f, "display: %s\n", shown.describe().c_str());
             const char* source = shown_target_ ? "the renderer" : "video memory";
             std::fprintf(f, "source: %s\n", shown.blanked ? "video blank" : source);
-            std::fprintf(f, "parameter words: %zu\n", shown_target_ ? shown_target_->stream.size() : 0);
+            std::fprintf(f, "parameter words: %zu\n",
+                         shown_target_ ? shown_target_->stream.size() : 0);
             std::fclose(f);
         }
         std::printf("captured %s.{ppm,ta,vram,vram.regs,txt} at guest frame %llu\n", stem,
@@ -970,6 +1094,7 @@ struct Live {
     dream::render::vk::Window& window;
     dream::render::vk::Renderer renderer;
     dream::render::vk::Presenter presenter;
+    dream::render::vk::ImGuiOverlay imgui;
     dream::render::DisplayList decoder;
     dream::render::vk::FrameGeometry geometry;
     dream::render::FramebufferInfo shown;
@@ -984,6 +1109,7 @@ struct Live {
     // looks (frames actually presented per second of wall clock) and whether it is keeping up
     // (guest time elapsed per second of wall clock, where 1.00x is the console's own pace).
     bool show_fps = true;
+    bool crop_448p = false;
     // The binding screen (F1, or a pad's select button). The guest is stopped while it is up, so
     // nobody rebinds a control mid-corner.
     dream::render::InputMenu menu;
@@ -1039,10 +1165,9 @@ struct SerialCapture final : dream::mem::MmioHandler {
 std::string report_text(dream::System& sys, dream::hle::Bios& bios, const dream::pvr::Core& pvr,
                         const char* stop, double host_seconds, const std::vector<char>& image,
                         std::uint32_t image_base, const dream::maple::Bus& maple,
-                        const dream::aw::Pad* pad_ptr,
-                        const dream::maple::MemoryCard* card_ptr, const dream::aica::Aica& aica,
-                        const dream::holly::G2Dma& g2, const dream::holly::SysBlock& sb,
-                        const dream::sh4::Dmac& dmac) {
+                        const dream::aw::Pad* pad_ptr, const dream::maple::MemoryCard* card_ptr,
+                        const dream::aica::Aica& aica, const dream::holly::G2Dma& g2,
+                        const dream::holly::SysBlock& sb, const dream::sh4::Dmac& dmac) {
     std::string s;
     char buf[512];
     const double guest_s = static_cast<double>(sys.ctx.cycles) / 200e6;
@@ -1437,7 +1562,8 @@ void usage(const char* argv0, std::FILE* out) {
         "\n"
         "In the window: WASD or arrow keys move, J/K/L/U/I/O are arcade Buttons 1-6,\n"
         "The top-row 1 starts P1, 5 inserts a coin, F2 is Service and F3 is Test. F10 toggles\n"
-        "the frame-rate counter, F11 captures the frame, F12 writes a screenshot, and Escape quits.\n"
+        "the frame-rate counter, F11 captures the frame, F12 writes a screenshot, and Escape "
+        "quits.\n"
         "Metal Slug 6 reads runtime patch options from patches.toml next to the game config.\n"
         "\n"
         "How long to run:\n"
@@ -1644,7 +1770,6 @@ static int run_board(int argc, char** argv, BootSession& session) {
         } else if (!std::strcmp(argv[i], "--bindings") && i + 1 < argc) {
             bindings_file = argv[++i];
             bindings_file_set = true;
-            std::fprintf(stderr, "--bindings is ignored: this port has a fixed key layout\n");
         } else if (!std::strcmp(argv[i], "--bios") && i + 1 < argc) {
             bios_image = argv[++i];
         } else if (!std::strcmp(argv[i], "--flash") && i + 1 < argc) {
@@ -1719,9 +1844,21 @@ static int run_board(int argc, char** argv, BootSession& session) {
             return 2;
         }
     }
+    dream::translator::GameConfig cfg;
+    std::string err;
+    bool portable_loaded = false;
     if (config.empty()) {
+#ifdef DREAM_PORTABLE_MSLUG6
+#ifdef DREAM_WITH_RENDERER
+        window_mode = true;
+#endif
+        if (!dream::boot::prepare_portable_mslug6(argv[0], cfg, config))
+            return 0;
+        portable_loaded = true;
+#else
         std::fprintf(stderr, "--config is required\n");
         return 2;
+#endif
     }
     if (scale < 1 || scale > 4) {
         std::fprintf(stderr, "--scale must be 1 to 4\n");
@@ -1738,15 +1875,13 @@ static int run_board(int argc, char** argv, BootSession& session) {
     (void)unthrottled;
     (void)writeback;
 #endif
-    dream::translator::GameConfig cfg;
-    std::string err;
-    if (!dream::translator::load_game_config(config, cfg, err)) {
+    if (!portable_loaded && !dream::translator::load_game_config(config, cfg, err)) {
         std::fprintf(stderr, "%s\n", err.c_str());
         return 2;
     }
     dream::boot::Patches patches;
-    const dream::boot::PatchOptions patch_options{
-        cfg.id, cfg.atomiswave.has_value(), accurate_load, window_mode && !unthrottled};
+    const dream::boot::PatchOptions patch_options{cfg.id, cfg.atomiswave.has_value(), accurate_load,
+                                                  window_mode && !unthrottled};
     if (!patches.configure(config, patch_options, err)) {
         std::fprintf(stderr, "%s\n", err.c_str());
         return 2;
@@ -1948,6 +2083,7 @@ static int run_board(int argc, char** argv, BootSession& session) {
     // populated; the second mirrors the first, since this port drives player one.
     auto pad_b = std::make_unique<dream::aw::Pad>();
     dream::aw::Pad* pad_b_ptr = pad_b.get();
+    (void)pad_b_ptr;
     // A memory card in the controller's first expansion slot, where the hardware puts one.
     dream::maple::MemoryCard* card_ptr = nullptr;
     if (!vmu.empty()) {
@@ -2004,8 +2140,7 @@ static int run_board(int argc, char** argv, BootSession& session) {
                       {"up", dream::maple::kUp},     {"down", dream::maple::kDown},
                       {"left", dream::maple::kLeft}, {"right", dream::maple::kRight},
                       {"z", dream::maple::kZ},       {"y", dream::maple::kY},
-                      {"coin", dream::maple::kD},
-                      {"x", dream::maple::kX}};
+                      {"coin", dream::maple::kD},    {"x", dream::maple::kX}};
         std::string rest = presses;
         while (!rest.empty()) {
             const std::size_t comma = rest.find(',');
@@ -2063,7 +2198,8 @@ static int run_board(int argc, char** argv, BootSession& session) {
             return 2;
         }
         if (!session.rtc_seconds)
-            std::fprintf(record_file, "# frame buttons rtrigger ltrigger joy_x joy_y joy2_x joy2_y\n");
+            std::fprintf(record_file,
+                         "# frame buttons rtrigger ltrigger joy_x joy_y joy2_x joy2_y\n");
     }
     sys.spg.on_vblank_out = [&] {
         patches.on_guest_vblank(sys);
@@ -2101,6 +2237,17 @@ static int run_board(int argc, char** argv, BootSession& session) {
     VideoQueue video;
     VideoSnapshots snapshots;
     std::atomic<bool> close_requested{false};
+    std::atomic<bool> restart_requested{false};
+    std::atomic<bool> paused{false};
+    std::atomic<int> ui_test_frames{0};
+    std::atomic<int> ui_service_frames{0};
+    std::atomic<int> ui_coin_frames{0};
+    std::atomic<bool> ui_capture_req{false};
+    std::atomic<bool> ui_capture_cancel{false};
+    std::atomic<bool> ui_bindings_changed{false};
+#ifdef DREAM_WITH_AUDIO
+    dream::audio::Sink* sink_ptr = nullptr;
+#endif
     std::function<void(std::uint64_t)> measure_vblank;
     auto pacing_start = std::chrono::steady_clock::time_point{};
     auto snapshot = [&] {
@@ -2121,9 +2268,9 @@ static int run_board(int argc, char** argv, BootSession& session) {
         live->window.set_present_mode(present_mode);
         // The window names the title being run. The config is the only place that name is written
         // down for a human, and a config without one still gets a window with a name on it.
-        if (!live->start(
-                scale, validation,
-                cfg.title.empty() ? std::string("Dream Recomp") : cfg.title + " - Dream Recomp")) {
+        if (!live->start(scale, validation,
+                         cfg.title.empty() ? std::string("Metal Slug 6") : cfg.title,
+                         patches.is_enabled("crop_448p"))) {
             std::fprintf(stderr, "window: %s\n", live->error.c_str());
             return 2;
         }
@@ -2142,8 +2289,15 @@ static int run_board(int argc, char** argv, BootSession& session) {
         live->screenshots = session.screenshots;
         live->captures = session.captures;
         // After the window, because resolving a binding's name to a code needs SDL initialised.
-        live->bindings_path.clear();  // fixed layout: no file is read or written
-        live->load_bindings();
+        if (bindings_file_set) {
+            live->bindings_path = bindings_file;
+        } else {
+            const auto beside = std::filesystem::path(config).parent_path() / "bindings.txt";
+            live->bindings_path = beside.string();
+        }
+        live->load_arcade_input();
+        live->imgui.set_patches_path(
+            (std::filesystem::path(config).parent_path() / "patches.toml").string());
 
         auto previous_render = std::move(pvr.on_render);
         pvr.on_render = [&, previous_render](const std::vector<std::uint32_t>& stream) {
@@ -2155,8 +2309,7 @@ static int run_board(int argc, char** argv, BootSession& session) {
                 std::fprintf(stderr, "render f=%llu words=%zu\n",
                              (unsigned long long)sys.spg.frames(), stream.size());
             const bool to_texture = (pvr.reg(0x060) & 0x01000000u) != 0;
-            VideoRender job{snapshot(), stream, pvr.reg(0x060) & 0x00FFFFFFu,
-                            nullptr, {}};
+            VideoRender job{snapshot(), stream, pvr.reg(0x060) & 0x00FFFFFFu, nullptr, {}};
             std::future<bool> completed;
             if (to_texture || writeback) {
                 // The guest may read these pixels immediately. It transfers exclusive memory
@@ -2190,22 +2343,54 @@ static int run_board(int argc, char** argv, BootSession& session) {
         sys.spg.on_vblank_out = [&, previous_vblank, paused_for]() mutable {
             if (close_requested.load())
                 throw StopRun{"the window was closed"};
+            if (paused.load()) {
+                const auto p0 = std::chrono::steady_clock::now();
+#ifdef DREAM_WITH_AUDIO
+                if (sink_ptr)
+                    sink_ptr->set_paused(true);
+#endif
+                while (paused.load() && !close_requested.load())
+                    dream::render::vk::sleep_precise_ns(5'000'000);
+#ifdef DREAM_WITH_AUDIO
+                if (sink_ptr)
+                    sink_ptr->set_paused(false);
+#endif
+                paused_for += std::chrono::steady_clock::now() - p0;
+                if (close_requested.load())
+                    throw StopRun{"the window was closed"};
+            }
             if (previous_vblank)
                 previous_vblank();
             patches.on_window_vblank(sys, aica_ptr);
             video.guest_cycles.store(sys.ctx.cycles);
             video.scan_out(snapshot());
-            bool coin = false;
-            auto input = video.read_input(coin);
+            bool coin1 = false, coin2 = false;
+            dream::maple::ControllerState input2{};
+            auto input1 = video.read_input(input2, coin1, coin2);
+            if (int t = ui_test_frames.load(); t > 0) {
+                ui_test_frames.compare_exchange_weak(t, t - 1);
+                input1.buttons &= static_cast<std::uint16_t>(~(1u << 15));
+            }
+            if (int s = ui_service_frames.load(); s > 0) {
+                ui_service_frames.compare_exchange_weak(s, s - 1);
+                input1.buttons &= static_cast<std::uint16_t>(~(1u << 14));
+            }
+            if (int c = ui_coin_frames.load(); c > 0) {
+                ui_coin_frames.compare_exchange_weak(c, c - 1);
+                coin1 = true;
+            }
             // Scripted presses win while they are held, so --press still works with a window open.
             if (replayed.empty() && (scripted.empty() || pad_ptr->state.buttons == 0xFFFFu)) {
-                Live::clean_directions(input);
-                pad_ptr->state = input;
+                Live::clean_directions(input1);
+                Live::clean_directions(input2);
+                pad_ptr->state = input1;
+                pad_b_ptr->state = input2;
             }
-            // The coin switch is board input, so it follows both the pad's D button (which
-            // --press coin@N drives) and the keyboard's coin key (5).
+            // The coin switch is board input, so it follows both P1/P2 bindings and --press coin@N.
             if (session.atomiswave) {
-                session.atomiswave->set_coin(0, coin || (pad_ptr->state.buttons & dream::maple::kD) == 0);
+                session.atomiswave->set_coin(
+                    0, coin1 || (pad_ptr->state.buttons & dream::maple::kD) == 0);
+                session.atomiswave->set_coin(1, coin2);
             }
             if (unthrottled)
                 return;
@@ -2245,6 +2430,7 @@ static int run_board(int argc, char** argv, BootSession& session) {
     // headless run is usually being measured, where a device consuming at its own rate would pace
     // the guest rather than the other way round.
     dream::audio::Sink sink;
+    sink_ptr = &sink;
     const bool want_audio = !no_audio && (audio || window_mode);
     if (want_audio) {
         if (sink.open())
@@ -2355,8 +2541,8 @@ static int run_board(int argc, char** argv, BootSession& session) {
         }
         sys.memory.hash_writes = true;
         sys.memory.hash_mask_segment = mask_segment;
-        std::fprintf(hash_file, "%s", session.rtc_seconds ? "# board reset\n" :
-                                                            "# frame cycles hash writes\n");
+        std::fprintf(hash_file, "%s",
+                     session.rtc_seconds ? "# board reset\n" : "# frame cycles hash writes\n");
     }
     FILE* log_file = nullptr;
     if (!write_log.empty()) {
@@ -2564,19 +2750,72 @@ static int run_board(int argc, char** argv, BootSession& session) {
         using dream::render::vk::Control;
         std::atomic<bool> guest_done{false};
         std::atomic<bool> video_failed{false};
+        std::atomic<bool> menu_open{false};
+        struct EventBridge {
+            Live* live;
+            std::atomic<bool>* menu_open;
+        } event_bridge{live.get(), &menu_open};
+        live->window.set_event_callback(
+            [](const void* ev, void* user) {
+                auto* b = static_cast<EventBridge*>(user);
+                if (b->menu_open->load() && !b->live->window.capturing())
+                    b->live->imgui.enqueue_sdl_event(ev);
+            },
+            &event_bridge);
+        auto apply_menu_actions = [&](const dream::render::vk::ImGuiOverlay::Actions& act) -> bool {
+            if (act.request_capture)
+                ui_capture_req.store(true);
+            if (act.cancel_capture)
+                ui_capture_cancel.store(true);
+            if (act.bindings_changed)
+                ui_bindings_changed.store(true);
+            if (act.resume) {
+                menu_open.store(false);
+                live->rearm_escape = true;
+            }
+            if (act.restart) {
+                menu_open.store(false);
+                paused.store(false);
+                live->rearm_escape = true;
+                restart_requested = true;
+                close_requested = true;
+                video.close(true);
+                return false;
+            }
+            if (act.quit) {
+                close_requested = true;
+                video.close(true);
+                return false;
+            }
+            return true;
+        };
         std::thread graphics, emulation;
         try {
             graphics = std::thread([&] {
                 try {
                     VideoWork work;
-                    while (video.take(work)) {
-                        if (auto* draw = std::get_if<VideoRender>(&work)) {
-                            const bool result = live->render(*draw);
-                            if (draw->done)
-                                draw->done->set_value(result);
-                        } else {
-                            live->present(std::get<VideoState>(work), video.guest_cycles.load(),
-                                          video.requests.exchange(0));
+                    for (;;) {
+                        const auto st = video.take_or_timeout(work, paused.load() ? 16 : 50);
+                        if (st == VideoQueue::TakeStatus::Closed)
+                            break;
+                        if (st == VideoQueue::TakeStatus::Work) {
+                            if (auto* draw = std::get_if<VideoRender>(&work)) {
+                                const bool result = live->render(*draw);
+                                if (draw->done)
+                                    draw->done->set_value(result);
+                            } else if (!paused.load()) {
+                                const auto act = live->present(
+                                    std::get<VideoState>(work), video.guest_cycles.load(),
+                                    video.requests.exchange(0), menu_open.load());
+                                if (!apply_menu_actions(act))
+                                    break;
+                            }
+                        }
+                        if (paused.load() && !close_requested.load()) {
+                            const auto act =
+                                live->present_paused(menu_open.load(), video.requests.exchange(0));
+                            if (!apply_menu_actions(act))
+                                break;
                         }
                     }
                 } catch (...) {
@@ -2598,15 +2837,63 @@ static int run_board(int argc, char** argv, BootSession& session) {
                     video.close(true);
                     break;
                 }
-                dream::maple::ControllerState input;
-                live->read_controls(input);
-                video.publish_input(input, live->window.held(Control::Coin));
-                if (live->window.pressed(Control::ToggleFps))
-                    video.requests.fetch_xor(VideoQueue::ToggleFps);
-                if (live->window.pressed(Control::Screenshot))
-                    video.requests.fetch_or(VideoQueue::Screenshot);
-                if (live->window.pressed(Control::Capture))
-                    video.requests.fetch_or(VideoQueue::Capture);
+                if (ui_capture_req.exchange(false))
+                    live->window.begin_capture();
+                if (ui_capture_cancel.exchange(false))
+                    live->window.cancel_capture();
+                dream::render::Binding cap{};
+                bool cap_cancelled = false;
+                if (live->window.take_capture(cap, cap_cancelled))
+                    live->imgui.finish_capture(cap, cap_cancelled);
+                if (ui_bindings_changed.exchange(false)) {
+                    live->window.set_arcade_input(live->imgui.take_arcade_input());
+                    live->save_arcade_input();
+                }
+
+                const bool is_cap = live->window.capturing() || live->imgui.is_capturing();
+                if (!is_cap &&
+                    live->window.arcade_pressed(dream::render::vk::ArcadeAction::SysPause)) {
+                    paused.store(!paused.load());
+                    video.notify();
+                }
+                if (!is_cap &&
+                    live->window.arcade_pressed(dream::render::vk::ArcadeAction::SysMenu)) {
+                    const bool next_menu = !menu_open.load();
+                    if (next_menu)
+                        live->imgui.reset_to_root();
+                    menu_open.store(next_menu);
+                    live->window.set_escape_quits(!next_menu);
+                    if (!next_menu)
+                        live->rearm_escape = true;
+                    video.notify();
+                } else if (menu_open.load() && !is_cap && live->window.pressed(Control::Back)) {
+                    if (!live->imgui.handle_back()) {
+                        menu_open.store(false);
+                        live->rearm_escape = true;
+                    }
+                    video.notify();
+                }
+                if (live->rearm_escape && !live->window.held(Control::Back)) {
+                    live->rearm_escape = false;
+                    live->window.set_escape_quits(!menu_open.load());
+                }
+
+                if (!is_cap) {
+                    if (live->window.arcade_pressed(dream::render::vk::ArcadeAction::SysToggleFps))
+                        video.requests.fetch_xor(VideoQueue::ToggleFps);
+                    if (live->window.arcade_pressed(dream::render::vk::ArcadeAction::SysScreenshot))
+                        video.requests.fetch_or(VideoQueue::Screenshot);
+                    if (live->window.pressed(Control::Capture))
+                        video.requests.fetch_or(VideoQueue::Capture);
+                }
+
+                if (!paused.load()) {
+                    dream::maple::ControllerState input1, input2;
+                    bool coin1 = false, coin2 = false;
+                    if (!menu_open.load())
+                        live->read_controls(input1, input2, coin1, coin2);
+                    video.publish_input(input1, input2, coin1, coin2);
+                }
                 dream::render::vk::sleep_precise_ns(2'000'000);
             }
         } catch (const std::exception& e) {
@@ -2615,11 +2902,16 @@ static int run_board(int argc, char** argv, BootSession& session) {
             close_requested = true;
             video.close(true);
         }
+        paused.store(false);
+        live->window.set_event_callback(nullptr, nullptr);
         if (emulation.joinable())
             emulation.join();
         if (graphics.joinable())
             graphics.join();
-        if (soft_reset && close_requested.load()) {
+        if (restart_requested.load()) {
+            soft_reset = true;
+            stop = "menu restart";
+        } else if (soft_reset && close_requested.load()) {
             soft_reset = false;
             stop = "the window was closed";
         }
@@ -2641,12 +2933,13 @@ static int run_board(int argc, char** argv, BootSession& session) {
             std::sort(logic_intervals.begin(), logic_intervals.end());
             const auto wall = std::chrono::duration<double>(last_measured - first_measured).count();
             const double guest = static_cast<double>(last_cycles - first_cycles) / 200e6;
-            std::printf("video stress: %llu delays of %lld ms, %zu VBlanks, guest %.4fx, "
-                        "frame interval p99 %.2f ms, max %.2f ms\n",
-                        static_cast<unsigned long long>(live->stress.stalls),
-                        static_cast<long long>(live->stress.delay.count()), logic_intervals.size(),
-                        guest / wall, logic_intervals[(logic_intervals.size() - 1) * 99 / 100],
-                        logic_intervals.back());
+            std::printf(
+                "video stress: %llu delays of %lld ms, %zu VBlanks, guest %.4fx, "
+                "frame interval p99 %.2f ms, max %.2f ms\n",
+                static_cast<unsigned long long>(live->stress.stalls),
+                static_cast<long long>(live->stress.delay.count()), logic_intervals.size(),
+                guest / wall, logic_intervals[(logic_intervals.size() - 1) * 99 / 100],
+                logic_intervals.back());
 #ifdef DREAM_WITH_AUDIO
             sink.monitor_underflow(false);
             if (sink.is_open())
@@ -2912,10 +3205,3 @@ int main(int argc, char** argv) {
             return status;
     }
 }
-
-
-
-
-
-
-

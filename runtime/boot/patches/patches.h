@@ -35,6 +35,7 @@ public:
 
     bool configure(const std::filesystem::path& game_config, const PatchOptions& options,
                    std::string& error);
+    bool is_enabled(std::string_view key) const noexcept;
     void on_machine_ready(System& sys, aw::Machine* atomiswave);
     void on_guest_vblank(System& sys);
     void on_window_vblank(System& sys, const aica::Aica* aica);
@@ -43,6 +44,7 @@ public:
 
 private:
     std::vector<std::unique_ptr<Patch>> patches_;
+    std::vector<std::string> enabled_keys_;
 };
 
 }  // namespace dream::boot
