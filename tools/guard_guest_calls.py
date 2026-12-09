@@ -31,15 +31,20 @@ def main():
             parser.error(f"expected a call address pair SITE:TARGET, got {call}")
         site, target = call.split(":")
         set_pc = f"        c.pc = 0x{site}u;"
-        invoke = f"fn_{target}(c, m);"
-        statement = f"{set_pc} {invoke}\n"
-        if source.count(statement) != 1:
+        pattern = re.compile(
+            rf"{re.escape(set_pc)} ([A-Za-z_]\w*)\(c, m\);\n"
+        )
+        matches = list(pattern.finditer(source))
+        if len(matches) != 1:
             parser.error(f"{args.source}: expected one call from {site} to {target}")
+        match = matches[0]
+        invoke = f"{match.group(1)}(c, m);"
+        statement = match.group(0)
         if args.before_hook:
             hooked_call = f"{set_pc}\n        {args.before_hook}(c, m);\n        {invoke}\n"
         else:
             hooked_call = statement + "        if (deferred_rte_pending(c)) return;\n"
-        source = source.replace(statement, hooked_call)
+        source = source[:match.start()] + hooked_call + source[match.end():]
 
     args.output.write_text(source, encoding="utf-8", newline="\n")
 
