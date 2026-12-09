@@ -67,8 +67,9 @@ union RegPair {
 
 class Arm7 {
 public:
-    static constexpr std::uint32_t kAramMask = 0x7FFFFFu;  // 8 MB: Naomi/Atomiswave AICA wave memory
-    static constexpr int kClockHz = 22'579'200;            // 512 cycles per 44.1 kHz sample
+    static constexpr std::uint32_t kAramMask =
+        0x7FFFFFu;                               // 8 MB: Naomi/Atomiswave AICA wave memory
+    static constexpr int kClockHz = 22'579'200;  // 512 cycles per 44.1 kHz sample
     static constexpr int kCyclesPerSample = kClockHz / 44100;
 
     explicit Arm7(ArmBus& bus) noexcept;

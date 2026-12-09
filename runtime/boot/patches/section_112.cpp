@@ -1,5 +1,3 @@
-#include "patch.h"
-
 #include <cstdio>
 #include <cstdlib>
 
@@ -7,6 +5,8 @@
 #include "dream/runtime/sh4/deferred_rte.h"
 #include "dream/runtime/sh4/ops.h"
 #include "dream/runtime/system.h"
+
+#include "patch.h"
 
 namespace dream::boot {
 namespace {
@@ -59,8 +59,7 @@ bool waiting_for_section_112(Memory& memory) {
 
 bool is_file_object_in_ram(std::uint32_t addr) {
     return addr >= kGuestRamBase &&
-           addr <= kGuestRamBase + mem::DcMemory::kRamSize - kFileObjectExtent &&
-           (addr & 3u) == 0;
+           addr <= kGuestRamBase + mem::DcMemory::kRamSize - kFileObjectExtent && (addr & 3u) == 0;
 }
 
 bool match_map_archive(Memory& memory, std::uint32_t& out_file, std::uint32_t& out_request) {
@@ -140,8 +139,9 @@ public:
     void on_run_stopped(std::uint64_t frame) override {
         arm(false);
         if (trace_)
-            std::fprintf(stderr, "mslug6 1-1-2: %llu idle returns deferred, "
-                                 "%llu archive completions advanced through frame %llu\n",
+            std::fprintf(stderr,
+                         "mslug6 1-1-2: %llu idle returns deferred, "
+                         "%llu archive completions advanced through frame %llu\n",
                          static_cast<unsigned long long>(deferred_returns_),
                          static_cast<unsigned long long>(archive_completions_),
                          static_cast<unsigned long long>(frame));
@@ -161,15 +161,13 @@ public:
         // header read instead of waiting 1 extra VBlank per layer due to CRI's reverse
         // polling order (ADXF_ExecServer runs before GFS_ExecServer).
         if (memory.read8(request + kStatusOffset) == kReadPending &&
-            memory.read8(request + kGfsModeOffset) == 1 &&
-            memory.read32(kSbGdst) == 0 &&
+            memory.read8(request + kGfsModeOffset) == 1 && memory.read32(kSbGdst) == 0 &&
             memory.read32(kGdServerBusy) == 0) {
             call_guest_masked(c, memory, kGdExecServer, 0);
         }
 
         if (memory.read8(request + kStatusOffset) == kReadPending &&
-            memory.read8(request + kGfsModeOffset) == 1 &&
-            memory.read32(kSbGdst) == 0) {
+            memory.read8(request + kGfsModeOffset) == 1 && memory.read32(kSbGdst) == 0) {
             call_guest_masked(c, memory, kGfsExecOne, request);
         }
 
@@ -187,7 +185,7 @@ private:
         if (active == armed_)
             return;
         sh4::set_deferred_rte(active ? sh4::DeferredRte{kIdleLoopResume, guard, this}
-                                    : sh4::DeferredRte{});
+                                     : sh4::DeferredRte{});
         g_active_section_112 = active ? this : nullptr;
         armed_ = active;
     }
@@ -198,8 +196,7 @@ private:
             c.pc == kRestoreTaskRte && c.spc == kYieldResume && c.pr == kYieldResume &&
             c.gbr == kIdleThreadContext && sp + kYieldStackBytes == entry_sp &&
             memory.read32(sp + 4u) == kYieldCallerResume &&
-            memory.read32(sp + 20u) == kIdleLoopResume &&
-            waiting_for_section_112(memory);
+            memory.read32(sp + 20u) == kIdleLoopResume && waiting_for_section_112(memory);
         if (matches)
             ++static_cast<Section112Patch*>(patch)->deferred_returns_;
         return matches;

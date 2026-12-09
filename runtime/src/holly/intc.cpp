@@ -16,8 +16,7 @@ struct IrqStatsDump {
         std::fprintf(stderr, "irq raises:");
         for (unsigned i = 0; i < 96; ++i)
             if (g_raises[i])
-                std::fprintf(stderr, " %u:%llu", i,
-                             static_cast<unsigned long long>(g_raises[i]));
+                std::fprintf(stderr, " %u:%llu", i, static_cast<unsigned long long>(g_raises[i]));
         std::fprintf(stderr, "\n");
     }
 } g_irq_stats_dump;

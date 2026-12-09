@@ -57,7 +57,8 @@ void System::arm_next_poll(sh4::Ctx& c) noexcept {
     c.next_event = intc.select(sh4::read_sr(c)) ? c.cycles : sched.next_deadline();
     // DREAM_IRQ_PHASE=N: shift every poll deadline by N cycles. A title that only misbehaves when
     // an interrupt lands on one particular instruction is found by sweeping this.
-    if (static const char* phase = std::getenv("DREAM_IRQ_PHASE"))
+    static const char* phase = std::getenv("DREAM_IRQ_PHASE");
+    if (phase)
         c.next_event += static_cast<std::uint64_t>(std::strtoull(phase, nullptr, 0));
 }
 
@@ -207,5 +208,3 @@ void System::on_resume(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
 }
 
 }  // namespace dream
-
-

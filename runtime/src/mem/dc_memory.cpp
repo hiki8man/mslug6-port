@@ -33,8 +33,7 @@ void mark_vram_dirty_range(std::uint32_t begin, std::uint32_t end) noexcept {
     const auto limit = std::min(end, DcMemory::kVramSize);
     if (begin >= limit)
         return;
-    for (auto at = begin & ~0xFFFu; at < limit; at += 4096u)
-        mark_vram_dirty_page(at);
+    for (auto at = begin & ~0xFFFu; at < limit; at += 4096u) mark_vram_dirty_page(at);
 }
 
 // ---- FaultLog ----------------------------------------------------------------------------------
@@ -296,7 +295,8 @@ template <typename T>
 T DcMemory::load(std::uint32_t a) {
     // Fast path for main RAM (P1 0x8C..0x8F, P2 0xAC..0xAF, P0 0x0C..0x0F) when no watch is set.
     static const char* spec = std::getenv("DREAM_MEM_WATCH");
-    if ((!spec || !*spec) && ((a & 0xDC000000u) == 0x8C000000u || (a & 0xFC000000u) == 0x0C000000u)) {
+    if ((!spec || !*spec) &&
+        ((a & 0xDC000000u) == 0x8C000000u || (a & 0xFC000000u) == 0x0C000000u)) {
         T v;
         std::memcpy(&v, ram_.get() + (a & (kRamSize - 1)), sizeof(T));
         return v;
@@ -311,10 +311,12 @@ T DcMemory::load(std::uint32_t a) {
                 init = true;
                 char* end = nullptr;
                 lo = static_cast<std::uint32_t>(std::strtoul(spec, &end, 16));
-                hi = end && *end == ':' ? static_cast<std::uint32_t>(std::strtoul(end + 1, &end, 16))
-                                        : lo + 4;
-                every = end && *end == ':' ? static_cast<std::uint32_t>(std::strtoul(end + 1, &end, 10))
-                                           : 1;
+                hi = end && *end == ':'
+                         ? static_cast<std::uint32_t>(std::strtoul(end + 1, &end, 16))
+                         : lo + 4;
+                every = end && *end == ':'
+                            ? static_cast<std::uint32_t>(std::strtoul(end + 1, &end, 10))
+                            : 1;
             }
             const std::uint32_t phys = a & 0x1FFFFFFFu;
             if (phys >= lo && phys < hi && (++seen % (every ? every : 1)) == 0)
@@ -357,10 +359,12 @@ void DcMemory::store(std::uint32_t a, T v) {
                 init = true;
                 char* end = nullptr;
                 lo = static_cast<std::uint32_t>(std::strtoul(spec, &end, 16));
-                hi = end && *end == ':' ? static_cast<std::uint32_t>(std::strtoul(end + 1, &end, 16))
-                                        : lo + 4;
-                every = end && *end == ':' ? static_cast<std::uint32_t>(std::strtoul(end + 1, &end, 10))
-                                           : 1;
+                hi = end && *end == ':'
+                         ? static_cast<std::uint32_t>(std::strtoul(end + 1, &end, 16))
+                         : lo + 4;
+                every = end && *end == ':'
+                            ? static_cast<std::uint32_t>(std::strtoul(end + 1, &end, 10))
+                            : 1;
             }
             const std::uint32_t phys = a & 0x1FFFFFFFu;
             if (phys >= lo && phys < hi && (++seen % (every ? every : 1)) == 0)
@@ -582,5 +586,3 @@ void DcMemory::sq_flush(std::uint32_t a) {
 }
 
 }  // namespace dream::mem
-
-

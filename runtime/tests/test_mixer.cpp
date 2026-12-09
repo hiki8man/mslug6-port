@@ -126,10 +126,10 @@ TEST_CASE("mixer: the CPUs and DSP share the DSP data registers") {
     };
 
     r.aica.arm_reg_write(0x43F8, 0x123456CD, 4);  // TEMP[127] low 8 bits
-    r.w(0x43FC, 0x5A98);                         // TEMP[127] high 16 bits
-    r.w(0x43FD, 0x80, 1);                        // replace only the high byte
-    r.w(0x43F9, 0xFF, 1);                        // unused byte of the low field
-    r.w(0x43FA, 0xFFFF);                         // unused upper halfword
+    r.w(0x43FC, 0x5A98);                          // TEMP[127] high 16 bits
+    r.w(0x43FD, 0x80, 1);                         // replace only the high byte
+    r.w(0x43F9, 0xFF, 1);                         // unused byte of the low field
+    r.w(0x43FA, 0xFFFF);                          // unused upper halfword
     CHECK(read(0x43F8, 4) == 0xCD);
     CHECK(read(0x43FA) == 0);
     CHECK(r.aica.arm_reg_read(0x43FC, 2) == 0x8098);

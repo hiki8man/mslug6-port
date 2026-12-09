@@ -14,9 +14,10 @@ namespace {
 constexpr std::uint32_t kMaxTextures = 8192;
 
 // Keys whose backing VRAM or palette bank changed since they were last uploaded.
-// Kept out-of-line so we do not alter TextureCache's header layout (CMAKE_DEPENDS_USE_COMPILER=OFF).
-// Marked dirty in invalidate_range() / set_palette() and updated in-place via vkCmdCopyBufferToImage
-// on next use, avoiding per-frame vkDeviceWaitIdle + vkAllocateMemory + vkCreateImage churn.
+// Kept out-of-line so we do not alter TextureCache's header layout
+// (CMAKE_DEPENDS_USE_COMPILER=OFF). Marked dirty in invalidate_range() / set_palette() and updated
+// in-place via vkCmdCopyBufferToImage on next use, avoiding per-frame vkDeviceWaitIdle +
+// vkAllocateMemory + vkCreateImage churn.
 std::unordered_set<std::uint64_t> g_dirty_keys;
 std::unordered_map<std::uint64_t, std::uint64_t> g_content_hash;
 std::vector<std::uint32_t> g_decode_scratch;
@@ -447,7 +448,8 @@ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::u
             g_dirty_keys.erase(dit);
             Entry& e = it->second;
             if (e.image != VK_NULL_HANDLE) {
-                const std::uint64_t chash = texture_content_hash(e.info, vram_, vram_size_, palette_);
+                const std::uint64_t chash =
+                    texture_content_hash(e.info, vram_, vram_size_, palette_);
                 auto hit = g_content_hash.find(key);
                 if (hit != g_content_hash.end() && hit->second == chash) {
                     ++hits;
@@ -502,7 +504,8 @@ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::u
     if (!decode_texture(e.info, vram_, vram_size_, palette_, g_decode_scratch)) {
         if (std::getenv("DREAM_TEX_TRACE"))
             std::fprintf(stderr,
-                         "tex tcw=%08x tsp=%08x: decode failed addr=%06x fmt=%d %ux%u pal=%d stride=%u vq=%d\n",
+                         "tex tcw=%08x tsp=%08x: decode failed addr=%06x fmt=%d %ux%u pal=%d "
+                         "stride=%u vq=%d\n",
                          tcw, tsp, e.info.address, static_cast<int>(e.info.format), e.info.width,
                          e.info.height, e.info.palette_base, e.info.stride, e.info.vq ? 1 : 0);
         ++failed;
@@ -517,7 +520,8 @@ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::u
             if (FILE* f = std::fopen(name, "wb")) {
                 std::fprintf(f, "P6\n%u %u\n255\n", e.info.width, e.info.height);
                 for (std::uint32_t px : g_decode_scratch) {
-                    const unsigned char rgb[3] = {(unsigned char)(px & 0xFF), (unsigned char)((px >> 8) & 0xFF),
+                    const unsigned char rgb[3] = {(unsigned char)(px & 0xFF),
+                                                  (unsigned char)((px >> 8) & 0xFF),
                                                   (unsigned char)((px >> 16) & 0xFF)};
                     std::fwrite(rgb, 1, 3, f);
                 }
@@ -619,4 +623,3 @@ void TextureCache::destroy() {
 }
 
 }  // namespace dream::render::vk
-

@@ -248,8 +248,8 @@ void resume_at(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
                     std::fprintf(stderr,
                                  "guest enter %08x r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x "
                                  "r15=%08x pr=%08x gbr=%08x [gbr]=%08x [+4]=%08x [+14]=%08x\n",
-                                 pc, c.r[0], c.r[1], c.r[2], c.r[3], c.r[4], c.r[15], c.pr,
-                                 c.gbr, m.read32(c.gbr), m.read32(c.gbr + 4), m.read32(c.gbr + 0x14));
+                                 pc, c.r[0], c.r[1], c.r[2], c.r[3], c.r[4], c.r[15], c.pr, c.gbr,
+                                 m.read32(c.gbr), m.read32(c.gbr + 4), m.read32(c.gbr + 0x14));
                     break;
                 }
             }
@@ -286,7 +286,9 @@ thread_local DeferredRteScope* g_deferred_rte_scope = nullptr;
 
 struct DeferredRteScope {
     explicit DeferredRteScope(Ctx& c) noexcept
-        : ctx(c), entry_sp(c.r[15]), config(g_deferred_rte),
+        : ctx(c),
+          entry_sp(c.r[15]),
+          config(g_deferred_rte),
           prior(std::exchange(g_deferred_rte_scope, this)) {}
     ~DeferredRteScope() { g_deferred_rte_scope = prior; }
 
@@ -430,11 +432,10 @@ bool rte(Ctx& c, ::dream::Memory& m) {
     if (g_hooks) {
         static const bool trace = std::getenv("DREAM_TRACE_SWITCH") != nullptr;
         if (trace && (c.spc >> 24) >= 0x8Fu) {
-            std::fprintf(stderr, "rte to bad spc=%08x pc=%08x ssr=%08x gbr=%08x pr=%08x\n",
-                         c.spc, c.pc, c.ssr, c.gbr, c.pr);
+            std::fprintf(stderr, "rte to bad spc=%08x pc=%08x ssr=%08x gbr=%08x pr=%08x\n", c.spc,
+                         c.pc, c.ssr, c.gbr, c.pr);
             std::fprintf(stderr, "  regs:");
-            for (int i = 0; i < 16; ++i)
-                std::fprintf(stderr, " r%d=%08x", i, c.r[i]);
+            for (int i = 0; i < 16; ++i) std::fprintf(stderr, " r%d=%08x", i, c.r[i]);
             std::fprintf(stderr, "\n");
         }
         const bool unwind = g_hooks->in_exception_frame();
@@ -494,7 +495,3 @@ void trace_return(Ctx& c, ::dream::Memory&, std::uint32_t rts_pc) {
 }
 
 }  // namespace dream::sh4
-
-
-
-

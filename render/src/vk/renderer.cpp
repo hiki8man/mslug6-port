@@ -1,11 +1,10 @@
 // See renderer.h.
 #include "dream/render/vk/renderer.h"
 
-#include <cstdio>
-#include <cstdlib>
-
 #include <algorithm>
 #include <array>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -506,8 +505,7 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
                      [](const Item& a, const Item& b) { return a.depth < b.depth; });
 
     if (std::getenv("DREAM_DRAW_TRACE"))
-        std::fprintf(stderr,
-                     "draw: polys=%zu opaque=%zu punch=%zu translucent=%zu verts=%zu\n",
+        std::fprintf(stderr, "draw: polys=%zu opaque=%zu punch=%zu translucent=%zu verts=%zu\n",
                      frame.polygon_count(), frame.lists[0].size(), frame.lists[1].size(),
                      frame.lists[2].size(), frame.vertices.size());
     VkPipeline bound = VK_NULL_HANDLE;
@@ -563,16 +561,19 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
             float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
             for (std::uint32_t i = 0; i < p.count; ++i) {
                 const Vertex& q = frame.vertices[p.first + i];
-                x0 = std::min(x0, q.x); x1 = std::max(x1, q.x);
-                y0 = std::min(y0, q.y); y1 = std::max(y1, q.y);
+                x0 = std::min(x0, q.x);
+                x1 = std::max(x1, q.x);
+                y0 = std::min(y0, q.y);
+                y1 = std::max(y1, q.y);
             }
-            std::fprintf(stderr,
-                         "poly tcw=%08x tsp=%08x pcw=%08x x=[%g,%g] y=[%g,%g] n=%u z=%g wz=[%g,%g,%g,%g]\n",
-                         p.tcw, p.tsp, p.pcw, x0, x1, y0, y1, p.count, item.depth,
-                         p.count > 0 ? frame.vertices[p.first].z : 0.0f,
-                         p.count > 1 ? frame.vertices[p.first + 1].z : 0.0f,
-                         p.count > 2 ? frame.vertices[p.first + 2].z : 0.0f,
-                         p.count > 3 ? frame.vertices[p.first + 3].z : 0.0f);
+            std::fprintf(
+                stderr,
+                "poly tcw=%08x tsp=%08x pcw=%08x x=[%g,%g] y=[%g,%g] n=%u z=%g wz=[%g,%g,%g,%g]\n",
+                p.tcw, p.tsp, p.pcw, x0, x1, y0, y1, p.count, item.depth,
+                p.count > 0 ? frame.vertices[p.first].z : 0.0f,
+                p.count > 1 ? frame.vertices[p.first + 1].z : 0.0f,
+                p.count > 2 ? frame.vertices[p.first + 2].z : 0.0f,
+                p.count > 3 ? frame.vertices[p.first + 3].z : 0.0f);
         }
         if (pcw_offset(p.pcw))
             push.mode |= 16;

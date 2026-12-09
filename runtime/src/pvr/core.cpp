@@ -221,7 +221,8 @@ void Core::start_render() {
             on_render(ta.stream);
         ta.reset();
         bank.saved.erase(param_base);
-    } else if (auto it = bank.saved.find(param_base); it != bank.saved.end() && !it->second.empty()) {
+    } else if (auto it = bank.saved.find(param_base);
+               it != bank.saved.end() && !it->second.empty()) {
         stream_words = it->second.size();
         if (on_render)
             on_render(it->second);

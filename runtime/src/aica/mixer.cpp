@@ -103,8 +103,8 @@ struct DspData {
     u8 pad0[0x100];     // +0x300
     u32 MPRO[128 * 4];  // +0x400 15:0
     u8 pad1[0x980];     // +0xC00; TEMP, MEMS and MIXS are held in Mixer::DspState
-    u32 EFREG[16];  // +0x1580 15:0
-    u32 EXTS[2];    // +0x15C0 15:0
+    u32 EFREG[16];      // +0x1580 15:0
+    u32 EXTS[2];        // +0x15C0 15:0
 };
 static_assert(sizeof(DspData) == 0x15C8, "dsp data image");
 #pragma pack(pop)

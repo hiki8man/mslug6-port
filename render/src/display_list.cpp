@@ -484,5 +484,3 @@ bool polygon_tiles(const Frame& frame, const Polygon& polygon) {
 }
 
 }  // namespace dream::render
-
-

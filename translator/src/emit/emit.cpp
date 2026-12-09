@@ -214,8 +214,7 @@ public:
                     std::fprintf(stderr, "  store pc=%08x reg=%d size=%u\n", pc, i.n, size);
                 base = constant_at(img_, start, pc, i.n, false);
                 if (dbg)
-                    std::fprintf(stderr, "  store pc=%08x done base=%s\n", pc,
-                                 base ? "yes" : "no");
+                    std::fprintf(stderr, "  store pc=%08x done base=%s\n", pc, base ? "yes" : "no");
                 if (!base)
                     continue;
                 std::uint32_t addr = *base + static_cast<std::uint32_t>(disp);
@@ -386,8 +385,8 @@ private:
             if (std::getenv("DREAM_EMIT_DEBUG")) {
                 static std::size_t pops = 0;
                 if (++pops % 20000 == 0)
-                    std::fprintf(stderr, "discover pop pc=%08x work=%zu seen=%zu starts=%zu\n",
-                                 pc, work.size(), seen.size(), starts.size());
+                    std::fprintf(stderr, "discover pop pc=%08x work=%zu seen=%zu starts=%zu\n", pc,
+                                 work.size(), seen.size(), starts.size());
             }
             if (!in_range(pc))
                 continue;

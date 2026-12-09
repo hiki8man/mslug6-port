@@ -122,7 +122,8 @@ class DcMemory final : public ::dream::Memory {
 public:
     static constexpr std::uint32_t kRamSize = 16u << 20;
     static constexpr std::uint32_t kVramSize = 8u << 20;
-    static constexpr std::uint32_t kAramSize = 8u << 20;  // Naomi/Atomiswave AICA: 8 MB of wave memory
+    static constexpr std::uint32_t kAramSize = 8u
+                                               << 20;  // Naomi/Atomiswave AICA: 8 MB of wave memory
     static constexpr std::uint32_t kBiosSize = 2u << 20;
     static constexpr std::uint32_t kFlashSize = 128u << 10;
     static constexpr std::uint32_t kOcramSize = 8u << 10;

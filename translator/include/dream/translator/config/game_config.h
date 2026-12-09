@@ -26,7 +26,7 @@ struct Relocation {
 // BIOS, the ROM board holds the mask ROMs, and the G1 DMA moves code out of them. Everything the
 // real board needs is named here.
 struct AtomiswaveConfig {
-    std::filesystem::path cart_dir;   // raw chips: ax3001p01.fmem1, ax3001m01.mrom1 .. mrom4
+    std::filesystem::path cart_dir;  // raw chips: ax3001p01.fmem1, ax3001m01.mrom1 .. mrom4
     std::optional<std::filesystem::path> flash_path;  // 128 KB BIOS flash image / save file
     std::uint8_t key = 0x82;                          // ROM board cipher key
 };
@@ -37,7 +37,7 @@ struct GameConfig {
     std::string id, title, region, product;
     std::string sha1_1st_read, chd_sha1;
     std::optional<std::filesystem::path>
-        disc_image;  // [disc] image, resolved; the GDI/CHD to mount
+        disc_image;                              // [disc] image, resolved; the GDI/CHD to mount
     std::optional<AtomiswaveConfig> atomiswave;  // [atomiswave]: cart title, no disc
 
     std::filesystem::path binary_path;  // resolved

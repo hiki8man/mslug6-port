@@ -1,8 +1,7 @@
-#include "patch.h"
-
 #include <cstdio>
 
 #include "aw/aw_machine.h"
+#include "patch.h"
 
 namespace dream::boot {
 namespace {
@@ -22,7 +21,8 @@ public:
 
         machine->set_fast_load(enabled_);
         if (enabled_)
-            std::printf("atomiswave: fast cart DMA enabled (pass --accurate-load for hardware speed)\n");
+            std::printf(
+                "atomiswave: fast cart DMA enabled (pass --accurate-load for hardware speed)\n");
         else
             std::printf("atomiswave: accurate cart DMA (~7.4 MB/s)\n");
     }

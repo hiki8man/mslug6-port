@@ -196,5 +196,3 @@ bool add_background(Frame& frame, const std::uint32_t* pvr_regs, const std::uint
 }
 
 }  // namespace dream::render
-
-

@@ -80,6 +80,9 @@ add_executable(dream_sh4_runner runner.cpp ${_gen_sources})
 target_include_directories(dream_sh4_runner PRIVATE ${_gen_dir})
 target_link_libraries(dream_sh4_runner PRIVATE dream::runtime)
 dream_target_defaults(dream_sh4_runner)
+if(MSVC)
+  set_source_files_properties(${_gen_sources} PROPERTIES COMPILE_OPTIONS "/wd4702")
+endif()
 
 # Differential test against Flycast's interpreter (docs/differential-harness.md); opt-in because it
 # needs the locally built oracle core.

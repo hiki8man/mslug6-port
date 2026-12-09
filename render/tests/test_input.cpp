@@ -91,7 +91,7 @@ TEST_CASE("a damaged file leaves the game playable") {
         "[martians]\n"
         "a = key:Q\n",
         &w);
-    CHECK(b.keyboard[PadControl::A].text() == "key:Space");       // the good line applied
+    CHECK(b.keyboard[PadControl::A].text() == "key:Space");  // the good line applied
     CHECK(b.keyboard[PadControl::B] == Bindings::defaults().keyboard[PadControl::B]);
     CHECK(b.keyboard[PadControl::Start] == Bindings::defaults().keyboard[PadControl::Start]);
     CHECK(b.deadzone_percent == 20);
