@@ -363,7 +363,8 @@ TEST_CASE("native: bitmask_slot_find and cb_dispatch_noop") {
     CHECK(mem.read32(0x8c37274cu) == 0x0Bu);
     CHECK(mem.read32(0x8c372758u) == 0u);
 
-    // All busy in fn_8c0213fe with noop callback -> returns -1 and advances to next_event
+    // All busy in fn_8c0213fe with noop callback at slot 7 -> returns -1 and advances to next_event
+    mem.write32(0x8c370a04u + (7u << 3), 0x8c03eb40u);
     mem.write32(0x8c37274cu, 0xFFu);
     c.pr = 0x8c021588u;
     c.cycles = 1000u;

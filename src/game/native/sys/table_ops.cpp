@@ -73,10 +73,10 @@ bool bitmask_slot_find(dream::sh4::Ctx& c, dream::Memory& m) noexcept {
         c.r[0] = 0xFFFFFFFFu;
         c.cycles += 16u + count * 9u;
     }
-    // If spinning in fn_8c0213fe waiting for an interrupt to free a slot while the callback is a
-    // verified no-op, skip directly to c.next_event instead of burning host CPU on empty polls.
-    if (c.r[0] == 0xFFFFFFFFu && (c.pr == 0x8c021588u || c.pr == 0x8c02143eu) &&
-        m.read32(kCbTableAddr) == kNoopCbAddr && c.cycles < c.next_event) {
+    // If spinning in fn_8c0213fe (which calls callback slot 7 via 0x8c03fe00) waiting for an
+    // interrupt to free a slot while slot 7 is a verified no-op, skip directly to c.next_event.
+    if (c.r[0] == 0xFFFFFFFFu && c.pr == 0x8c021588u &&
+        m.read32(kCbTableAddr + (7u << 3)) == kNoopCbAddr && c.cycles < c.next_event) {
         c.cycles = c.next_event;
     }
     return true;
