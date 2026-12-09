@@ -80,3 +80,10 @@ entries = [0x8C00FBF4]
 cart = "cart"                 # ax3001p01.fmem1 + ax3001m01.mrom1 .. mrom4
 flash = "save/aw_flash.bin"   # 128 KB BIOS flash image: created erased on first run
 key = 0x82
+
+# Optional toggleable native C++ overrides (controlled by the native_overrides patch in config.toml).
+[hle]
+"0x8C1DD004" = "native_sdivsi3"
+"0x8C1DD0B8" = "native_udivsi3"
+"0x8C1DD1B0" = "native_smodsi3"
+"0x8C1DD278" = "native_umodsi3"

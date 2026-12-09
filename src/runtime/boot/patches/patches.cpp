@@ -14,6 +14,7 @@ std::unique_ptr<Patch> make_blood_violence_patch();
 std::unique_ptr<Patch> make_maximum_brightness_patch();
 std::unique_ptr<Patch> make_remove_letterbox_patch();
 std::unique_ptr<Patch> make_debug_menu_patch();
+std::unique_ptr<Patch> make_native_overrides_patch();
 std::unique_ptr<Patch> make_fast_cart_dma_patch();
 std::unique_ptr<Patch> make_idle_skip_patch();
 std::unique_ptr<Patch> make_section_112_patch();
@@ -22,8 +23,8 @@ namespace {
 
 constexpr std::array kPatchFactories = {
     make_blood_violence_patch, make_maximum_brightness_patch, make_remove_letterbox_patch,
-    make_debug_menu_patch,     make_fast_cart_dma_patch,      make_idle_skip_patch,
-    make_section_112_patch,
+    make_debug_menu_patch,     make_native_overrides_patch,   make_fast_cart_dma_patch,
+    make_idle_skip_patch,      make_section_112_patch,
 };
 
 using PatchSettings = std::map<std::string, bool, std::less<>>;
