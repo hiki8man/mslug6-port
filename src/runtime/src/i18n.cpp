@@ -82,6 +82,7 @@ constexpr BuiltinRow kBuiltin[] = {
     {"menu.sys_input", "System Input", "系统按键设置", "系統按鍵設定"},
     {"menu.game_input", "Game Input", "游戏按键设置", "遊戲按鍵設定"},
     {"menu.combo_input", "Combo Keys", "组合键设置", "組合鍵設定"},
+    {"menu.video", "Video Settings", "画面设置", "畫面設定"},
     {"menu.patches", "Patches", "补丁设置", "補丁設定"},
     {"menu.language", "Language", "语言", "語言"},
     {"menu.resume", "Return to Game", "返回游戏", "返回遊戲"},
@@ -120,18 +121,23 @@ constexpr BuiltinRow kBuiltin[] = {
      "Enter 修改或开关   ←/→ 切换   Del 清除触发键   Esc 返回",
      "Enter 修改或開關   ←/→ 切換   Del 清除觸發鍵   Esc 返回"},
 
+    // Video settings
+    {"video.crop_448p", "Crop to 448p", "裁剪画面为448p", "裁剪畫面為448p"},
+    {"video.hint", "←/→/Enter Toggle   Esc Back", "←/→/Enter 开关   Esc 返回上一级",
+     "←/→/Enter 開關   Esc 返回上一層"},
+
     // Patches
     {"patch.blood_violence", "Blood & Violence", "血腥效果", "血腥效果"},
-    {"patch.maximum_brightness", "Maximum Brightness", "最大亮度", "最大亮度"},
-    {"patch.crop_448p", "Crop to 448p", "裁剪画面为448p", "裁剪畫面為448p"},
+    {"patch.maximum_brightness", "Force Maximum Brightness", "强制开启最大亮度",
+     "強制開啟最大亮度"},
     {"patch.debug_menu", "Debug Menu", "调试菜单", "除錯選單"},
     {"patch.fast_cart_dma", "Fast Cart Read", "卡带快速读取", "卡匣快速讀取"},
     {"patch.idle_skip", "Idle Skip", "空转加速跳过", "空轉加速跳過"},
     {"patch.fast_section_112", "1-1-2 Map Load Boost", "1-1-2 地图加载优化", "1-1-2 地圖載入優化"},
     {"patch.saved_notice", "Saved — restart game to apply", "已保存，重启游戏后生效",
      "已儲存，重啟遊戲後生效"},
-    {"patch.hint", "Enter Toggle Patch   Esc Back", "Enter 开关补丁   Esc 返回上一级",
-     "Enter 開關補丁   Esc 返回上一層"},
+    {"patch.hint", "←/→/Enter Toggle Patch   Esc Back", "←/→/Enter 开关补丁   Esc 返回上一级",
+     "←/→/Enter 開關補丁   Esc 返回上一層"},
 
     // Input action labels
     {"action.up", "Up", "上", "上"},

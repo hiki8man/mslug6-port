@@ -233,6 +233,12 @@ bool Live::start(unsigned scale, bool validation, const std::string& title, bool
     return true;
 }
 
+void Live::set_crop_448p(bool enabled) {
+    crop_448p = enabled;
+    presenter.crop_448p = enabled;
+    window.set_aspect_ratio(kGuestWidth, enabled ? 448u : kGuestHeight);
+}
+
 void Live::select_vram(const std::shared_ptr<const VideoPages>& pages) {
     if (pages == vram_pages_)
         return;

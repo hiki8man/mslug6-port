@@ -136,6 +136,7 @@ int run_board(int argc, char** argv, BootSession& session) {
     std::atomic<bool> ui_capture_req{false};
     std::atomic<bool> ui_capture_cancel{false};
     std::atomic<bool> ui_bindings_changed{false};
+    std::atomic<int> ui_blood_req{-1};
     std::function<void(std::uint64_t)> measure_vblank;
     auto pacing_start = std::chrono::steady_clock::time_point{};
 
@@ -164,8 +165,7 @@ int run_board(int argc, char** argv, BootSession& session) {
         live->shot_presented = opt.shot_presented;
         live->window.set_present_mode(opt.present_mode);
         if (!live->start(opt.scale, opt.validation,
-                         cfg.title.empty() ? std::string("Metal Slug 6") : cfg.title,
-                         patches.is_enabled("crop_448p"))) {
+                         cfg.title.empty() ? std::string("Metal Slug 6") : cfg.title, false)) {
             std::fprintf(stderr, "window: %s\n", live->error.c_str());
             return 2;
         }
@@ -183,6 +183,7 @@ int run_board(int argc, char** argv, BootSession& session) {
         live->captures = session.captures;
         live->imgui.set_config_path(
             (std::filesystem::path(opt.config).parent_path() / "config.toml").string());
+        live->set_crop_448p(live->imgui.crop_448p());
         if (opt.bindings_file_set) {
             live->bindings_path = opt.bindings_file;
             live->load_arcade_input();
@@ -249,8 +250,10 @@ int run_board(int argc, char** argv, BootSession& session) {
         };
 
         auto paused_for = std::chrono::steady_clock::duration::zero();
+        int last_blood_state = -1;
         auto previous_vblank = std::move(machine.sys.spg.on_vblank_out);
-        machine.sys.spg.on_vblank_out = [&, previous_vblank, paused_for]() mutable {
+        machine.sys.spg.on_vblank_out = [&, previous_vblank, paused_for,
+                                         last_blood_state]() mutable {
             if (close_requested.load())
                 throw StopRun{"the window was closed"};
             if (paused.load()) {
@@ -270,6 +273,16 @@ int run_board(int argc, char** argv, BootSession& session) {
             if (previous_vblank)
                 previous_vblank();
             patches.on_window_vblank(machine.sys, &machine.aica);
+            if (cfg.id == "mslug6" && cfg.atomiswave.has_value()) {
+                constexpr std::uint32_t kViolenceFlag = 0x8c2ef838u;
+                if (const int req = ui_blood_req.exchange(-1); req >= 0)
+                    machine.sys.memory.write8(kViolenceFlag, static_cast<std::uint8_t>(req));
+                const int cur_blood = machine.sys.memory.read8(kViolenceFlag) != 0 ? 1 : 0;
+                if (cur_blood != last_blood_state) {
+                    last_blood_state = cur_blood;
+                    live->imgui.sync_blood_violence(cur_blood != 0);
+                }
+            }
             video.guest_cycles.store(machine.sys.ctx.cycles);
             video.scan_out(snapshot());
 
@@ -408,6 +421,10 @@ int run_board(int argc, char** argv, BootSession& session) {
                 ui_capture_cancel.store(true);
             if (act.bindings_changed)
                 ui_bindings_changed.store(true);
+            if (act.crop_448p_changed)
+                live->set_crop_448p(act.crop_448p_value);
+            if (act.blood_violence_req >= 0)
+                ui_blood_req.store(act.blood_violence_req);
             if (act.resume) {
                 menu_open.store(false);
                 live->rearm_escape = true;

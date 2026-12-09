@@ -30,6 +30,9 @@ public:
         bool request_capture = false;
         bool cancel_capture = false;
         bool bindings_changed = false;
+        bool crop_448p_changed = false;
+        bool crop_448p_value = false;
+        int blood_violence_req = -1;  // -1 = unchanged, 0 = off, 1 = on
     };
 
     ImGuiOverlay() = default;
@@ -44,6 +47,8 @@ public:
     void enqueue_sdl_event(const void* sdl_event);
 
     void sync_arcade_input(const ArcadeInputMap& map);
+    void sync_blood_violence(bool enabled);
+    bool crop_448p() const;
     void set_config_path(std::string path);
     void save_config_toml() const;
     void finish_capture(const Binding& captured, bool cancelled);
@@ -98,8 +103,10 @@ private:
     ArcadeInputMap arcade_map_ = ArcadeInputMap::defaults();
     std::string config_path_;
     std::vector<PatchItem> patches_;
+    bool crop_448p_ = false;
     bool patches_dirty_notice_ = false;
-    int page_ = 0;  // 0=main, 1=sys input, 2=game input, 3=patches, 4=combo list, 5=combo detail
+    int page_ = 0;  // 0=main, 1=sys input, 2=game input, 3=patches, 4=combo list, 5=combo detail,
+                    // 6=video settings
     int player_tab_ = 0;       // 0 = 1P, 1 = 2P
     int device_tab_ = 0;       // 0 = keyboard, 1 = gamepad
     int combo_edit_slot_ = 0;  // 0..3 when page_ == 5

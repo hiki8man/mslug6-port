@@ -120,6 +120,7 @@ struct Live {
     ~Live();
 
     bool start(unsigned scale, bool validation, const std::string& title, bool want_crop_448p);
+    void set_crop_448p(bool enabled);
     void select_vram(const std::shared_ptr<const VideoPages>& pages);
     bool render(VideoRender& job);
     dream::render::vk::ImGuiOverlay::Actions present(const VideoState& display,

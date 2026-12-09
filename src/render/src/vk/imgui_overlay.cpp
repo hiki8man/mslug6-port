@@ -104,11 +104,9 @@ bool ImGuiOverlay::init(Window& window) {
 
     patches_ = {
         {"blood_violence", "patch.blood_violence",
-         "Enable red blood and full special death animations (burning, etc.).", true},
+         "Synced live with the in-game Violence setting (0x8c2ef838).", false},
         {"maximum_brightness", "patch.maximum_brightness",
-         "Enable the game's DIP 3 Maximum Brightness setting.", true},
-        {"crop_448p", "patch.crop_448p",
-         "Crop top and bottom 16px overscan bars (640x448, 10:7 aspect ratio).", false},
+         "Force the game's hidden DIP 3 Maximum Brightness setting.", true},
         {"debug_menu", "patch.debug_menu", "Enable the built-in debug menu (0x8c38693c = 0xFF).",
          false},
         {"fast_cart_dma", "patch.fast_cart_dma",
@@ -293,12 +291,28 @@ void ImGuiOverlay::set_config_path(std::string path) {
     load_config_toml();
 }
 
+void ImGuiOverlay::sync_blood_violence(bool enabled) {
+    std::lock_guard lock(mutex_);
+    for (auto& item : patches_) {
+        if (std::strcmp(item.key, "blood_violence") == 0) {
+            item.enabled = enabled;
+            break;
+        }
+    }
+}
+
+bool ImGuiOverlay::crop_448p() const {
+    std::lock_guard lock(mutex_);
+    return crop_448p_;
+}
+
 void ImGuiOverlay::load_patches_from_file(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in)
         return;
     std::string line;
     std::string section;
+    bool seen_video_crop = false;
     while (std::getline(in, line)) {
         const auto hash = line.find('#');
         if (hash != std::string::npos)
@@ -310,13 +324,26 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
             section = trim_copy(std::string_view(trimmed).substr(1, trimmed.size() - 2));
             continue;
         }
-        if (section != "patches")
-            continue;
         const auto eq = trimmed.find('=');
         if (eq == std::string::npos)
             continue;
         const std::string k = trim_copy(std::string_view(trimmed).substr(0, eq));
         const std::string v = trim_copy(std::string_view(trimmed).substr(eq + 1));
+        if (section == "video") {
+            if (k == "crop_448p") {
+                crop_448p_ = (v == "true");
+                seen_video_crop = true;
+            }
+            continue;
+        }
+        if (section != "patches")
+            continue;
+        if (k == "crop_448p" && !seen_video_crop) {
+            crop_448p_ = (v == "true");
+            continue;
+        }
+        if (k == "blood_violence")
+            continue;  // live-synced from in-game RAM (0x8c2ef838)
         for (auto& item : patches_) {
             if (k == item.key)
                 item.enabled = (v == "true");
@@ -375,8 +402,13 @@ void ImGuiOverlay::save_config_toml() const {
     out << "[general]\n";
     out << "language = \"" << (arcade_map_.language.empty() ? "en" : arcade_map_.language)
         << "\"\n\n";
+    out << "[video]\n";
+    out << "crop_448p = " << (crop_448p_ ? "true" : "false")
+        << "  # Crop top and bottom 16px overscan bars (640x448, 10:7 aspect ratio).\n\n";
     out << "[patches]\n";
     for (const auto& item : patches_) {
+        if (std::strcmp(item.key, "blood_violence") == 0)
+            continue;  // synced with in-game SRAM/TEST menu
         out << item.key << " = " << (item.enabled ? "true" : "false") << "  # " << item.comment
             << "\n";
     }
@@ -882,6 +914,9 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
                     selected_ = {};
                     page_ = 4;
                 }
+                if (mame_row("##video", dream::i18n::tr("menu.video"), scale, ">")) {
+                    page_ = 6;
+                }
                 if (mame_row("##patches", dream::i18n::tr("menu.patches"), scale, ">")) {
                     if (!config_path_.empty())
                         load_patches_from_file(config_path_);
@@ -929,13 +964,20 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
                 for (std::size_t i = 0; i < patches_.size(); ++i) {
                     char id[32];
                     std::snprintf(id, sizeof id, "##patch_%zu", i);
-                    if (mame_row(id, dream::i18n::tr(patches_[i].i18n_key), scale,
-                                 patches_[i].enabled ? dream::i18n::tr("ui.on")
-                                                     : dream::i18n::tr("ui.off"),
-                                 patches_[i].enabled)) {
+                    bool foc = false;
+                    const bool clicked = mame_row(
+                        id, dream::i18n::tr(patches_[i].i18n_key), scale,
+                        patches_[i].enabled ? dream::i18n::tr("ui.on") : dream::i18n::tr("ui.off"),
+                        patches_[i].enabled, &foc);
+                    if (clicked || (foc && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
+                                            ImGui::IsKeyPressed(ImGuiKey_RightArrow)))) {
                         patches_[i].enabled = !patches_[i].enabled;
-                        save_config_toml();
-                        patches_dirty_notice_ = true;
+                        if (std::strcmp(patches_[i].key, "blood_violence") == 0) {
+                            actions.blood_violence_req = patches_[i].enabled ? 1 : 0;
+                        } else {
+                            save_config_toml();
+                            patches_dirty_notice_ = true;
+                        }
                     }
                 }
 
@@ -955,6 +997,34 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
                 draw_combo_list_page(actions, scale);
             } else if (page_ == 5) {
                 draw_combo_detail_page(actions, scale);
+            } else if (page_ == 6) {
+                draw_centered_text(dream::i18n::tr("menu.video"), kTitleCol);
+                ImGui::Separator();
+                ImGui::Spacing();
+
+                bool foc_crop = false;
+                const bool click_crop =
+                    mame_row("##video_crop_448p", dream::i18n::tr("video.crop_448p"), scale,
+                             crop_448p_ ? dream::i18n::tr("ui.on") : dream::i18n::tr("ui.off"),
+                             crop_448p_, &foc_crop);
+                if (click_crop || (foc_crop && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
+                                                ImGui::IsKeyPressed(ImGuiKey_RightArrow)))) {
+                    crop_448p_ = !crop_448p_;
+                    save_config_toml();
+                    actions.crop_448p_changed = true;
+                    actions.crop_448p_value = crop_448p_;
+                }
+
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Spacing();
+
+                if (mame_row("##back6", dream::i18n::tr("ui.back"), scale))
+                    page_ = 0;
+
+                ImGui::Spacing();
+                ImGui::Separator();
+                draw_centered_text(dream::i18n::tr("video.hint"), kHintCol);
             }
             if (actions.bindings_changed)
                 save_config_toml();
