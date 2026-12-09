@@ -9,6 +9,9 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $ExeSrc = Join-Path $RepoRoot "$BuildDir\src\game\mslug6_boot.exe"
 $SdlSrc = Join-Path $RepoRoot "$BuildDir\src\game\SDL3.dll"
+if (!(Test-Path $SdlSrc)) {
+    $SdlSrc = Join-Path $RepoRoot "third_party\win-deps\sdl3\SDL3-3.4.22\lib\x64\SDL3.dll"
+}
 $Dest = Join-Path $RepoRoot $OutDir
 
 if (!(Test-Path $ExeSrc)) {
