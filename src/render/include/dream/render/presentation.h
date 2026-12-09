@@ -1,0 +1,43 @@
+#pragma once
+
+#include <algorithm>
+#include <cstdint>
+#include <numeric>
+
+namespace dream::render {
+
+struct PresentationRect {
+    std::uint32_t x = 0, y = 0, width = 0, height = 0;
+};
+
+// Fill the largest centred rectangle at the guest's aspect ratio. The presenter chooses nearest
+// sampling when that rectangle is an exact enlargement of the source texture.
+constexpr PresentationRect fit_presentation(std::uint32_t target_width, std::uint32_t target_height,
+                                            std::uint32_t guest_width,
+                                            std::uint32_t guest_height) noexcept {
+    if (!target_width || !target_height || !guest_width || !guest_height)
+        return {};
+
+    const auto divisor = std::gcd(guest_width, guest_height);
+    const auto aspect_width = guest_width / divisor;
+    const auto aspect_height = guest_height / divisor;
+    const auto units = std::min(target_width / aspect_width, target_height / aspect_height);
+    if (units) {
+        const auto width = units * aspect_width;
+        const auto height = units * aspect_height;
+        return {(target_width - width) / 2, (target_height - height) / 2, width, height};
+    }
+
+    // An unusually small surface may not have room for one exact aspect-ratio unit.
+    auto width = target_width;
+    auto height = target_height;
+    const auto width_ratio = static_cast<std::uint64_t>(target_width) * guest_height;
+    const auto height_ratio = static_cast<std::uint64_t>(target_height) * guest_width;
+    if (width_ratio > height_ratio)
+        width = std::max(1u, static_cast<std::uint32_t>(height_ratio / guest_height));
+    else
+        height = std::max(1u, static_cast<std::uint32_t>(width_ratio / guest_width));
+    return {(target_width - width) / 2, (target_height - height) / 2, width, height};
+}
+
+}  // namespace dream::render
