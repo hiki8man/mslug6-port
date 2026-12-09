@@ -1,0 +1,82 @@
+[game]
+id = "mslug6"
+title = "Metal Slug 6 (Atomiswave)"
+region = "JP"
+
+# Atomiswave cart (ax3001, MAME set "mslug6"). The EPR flash is decrypted by
+# tools/prepare_ms6.py with the board cipher key 0x82; its 256-byte boot header
+# says gamePC = 0x8C010000, load offset 0x100 and program size 0x34A620, so the
+# payload is fmem1.dec[0x100:0x100+0x34A620] loaded at 0x8C010000.
+[binary]
+path = "extracted/mslug6_payload.bin"
+load_address = 0x8C010000
+link_address = 0x8C010000
+entry = 0x8C010000
+
+[functions]
+# Discovery starts at the entry point and follows calls and literal pools. This address is reached
+# once the game starts a credit (called from 0x8C05F3CC) but is only reachable through a computed
+# pointer, so it stayed untranslated until it was seeded by hand. Seeding it pulls in the code it
+# calls in turn, which is the documented loop: run, read the report, seed, rebuild.
+extra = [0x8C11FA04]
+symbols = "symbols.tsv"
+
+# Regions the program copies out of the image and runs from somewhere else. Every entry below was
+# suggested by a headless run (`--suggest-config`): the RAM address holds a byte-for-byte copy of the
+# image range, and the interrupt path calls it. Without these the VBR vectors stay untranslated and
+# every interrupt ends in the development interpreter.
+#
+# The four VBR handler stubs (0x8C00F400, F500, F800, FA00) relocate their own literal pools: the
+# startup patches them, so every literal is read at run time, and later code may rewrite the same
+# addresses, so the runtime checks the words before dispatching.
+[[relocations]]
+source = 0x8C0350DC
+size = 0x34
+dest = 0x8C00F400
+entries = [0x8C00F400]
+no_fold = true
+overlay = true
+
+[[relocations]]
+source = 0x8C035048
+size = 0x34
+dest = 0x8C00F500
+entries = [0x8C00F500]
+no_fold = true
+overlay = true
+
+[[relocations]]
+source = 0x8C035048
+size = 0x34
+dest = 0x8C00F800
+entries = [0x8C00F800]
+no_fold = true
+overlay = true
+
+[[relocations]]
+source = 0x8C035080
+size = 0x50
+dest = 0x8C00FA00
+entries = [0x8C00FA00]
+no_fold = true
+overlay = true
+
+# Below the VBR table: 74 bytes copied to 0x8C00F080, and a 1036-byte routine copied to 0x8C00FBF4.
+[[relocations]]
+source = 0x8C267E6C
+size = 0x4C
+dest = 0x8C00F080
+entries = [0x8C00F080]
+
+[[relocations]]
+source = 0x8C25C7CC
+size = 0x40C
+dest = 0x8C00FBF4
+entries = [0x8C00FBF4]
+
+# The board the cart plugs into. Everything here is the user's own dump: the raw chips go through
+# the ROM board cipher at run time, exactly as the Romeo ASIC does on the real cartridge.
+[atomiswave]
+cart = "cart"                 # ax3001p01.fmem1 + ax3001m01.mrom1 .. mrom4
+flash = "save/aw_flash.bin"   # 128 KB BIOS flash image: created erased on first run
+key = 0x82

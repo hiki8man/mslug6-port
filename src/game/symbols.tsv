@@ -1,0 +1,5 @@
+# Metal Slug 6 (Atomiswave) — function names.
+#
+# Tab separated: address<TAB>name<TAB>source. Empty for now: discovery names every
+# emitted function by address (fn_8c0xxxxx). Fill it from a Ghidra export once the
+# runtime boots, the same way the KOF XI port did.
