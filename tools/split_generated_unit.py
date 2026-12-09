@@ -31,11 +31,11 @@ import re
 import sys
 
 # Definition of the resume body: this is where a function's text starts.
-RESUME_DEF = re.compile(r"^static void (fn_[0-9a-f]+)__resume\(Ctx& c, Memory& m, "
+RESUME_DEF = re.compile(r"^static void ([A-Za-z_]\w*)__resume\(Ctx& c, Memory& m, "
                         r"std::uint32_t resume_pc\) \{")
 # The public wrapper follows it; it is part of the same unit.
-PUBLIC_DEF = re.compile(r"^void (fn_[0-9a-f]+)\(Ctx& c, Memory& m\) \{")
-TABLE_ROW = re.compile(r"\{\s*0x[0-9a-f]+u,\s*&(fn_[0-9a-f]+),")
+PUBLIC_DEF = re.compile(r"^void ([A-Za-z_]\w*)\(Ctx& c, Memory& m\) \{")
+TABLE_ROW = re.compile(r"\{\s*0x[0-9a-f]+u,\s*&([A-Za-z_]\w*),")
 
 
 def split(unit_path, out_prefix, parts):
