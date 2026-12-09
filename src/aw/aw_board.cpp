@@ -10,8 +10,7 @@ std::uint32_t Board::read(std::uint32_t addr, unsigned size) {
     switch (off & ~3u) {
         case 0x280:
             // a/b = 1P/2P coin, c/d = the EX-IO board's two, active low.
-            return (~(static_cast<std::uint32_t>(coin_[0] ? 1u : 0u) |
-                      (coin_[1] ? 2u : 0u))) &
+            return (~(static_cast<std::uint32_t>(coin_[0] ? 1u : 0u) | (coin_[1] ? 2u : 0u))) &
                    0x0Fu;
         case 0x284:
             return ctrl_type_ & 0xF0u;
@@ -49,9 +48,17 @@ void Board::write(std::uint32_t addr, std::uint32_t value, unsigned size) {
 }
 
 void Board::set_coin(std::uint32_t player, bool pressed) {
-    if (player < 2)
-        coin_[player] = pressed;
+    if (player >= 2)
+        return;
+    if (pressed && !coin_prev_[player])
+        coin_pulse_[player] = kCoinImpulseFrames;
+    coin_prev_[player] = pressed;
+    if (coin_pulse_[player] > 0) {
+        coin_[player] = true;
+        --coin_pulse_[player];
+    } else {
+        coin_[player] = false;
+    }
 }
 
 }  // namespace dream::aw
-

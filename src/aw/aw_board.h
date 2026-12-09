@@ -16,14 +16,20 @@ public:
     std::uint32_t read(std::uint32_t addr, unsigned size) override;
     void write(std::uint32_t addr, std::uint32_t value, unsigned size) override;
 
-    // Host side: the coin switch is active low on the board and the game polls it every frame.
+    // Host side: called once per guest VBlank with the raw coin button state. Converts each
+    // rising edge into a fixed MAME-style PORT_IMPULSE(3) active-low pulse so holding the key
+    // (or running unthrottled) never trips Atomiswave sx_Credit's 30-frame COIN ERROR check.
     void set_coin(std::uint32_t player, bool pressed);
 
 private:
+    static constexpr unsigned kCoinImpulseFrames = 3;
+
     std::uint32_t ctrl_type_ = 0xF0;  // 0x600284: EX-IO type latch (read back what was written)
     std::uint32_t counters_ = 0;      // 0x600288: coin counters / lockouts
     std::uint32_t ex_pout_ = 0;       // 0x60028C: 3P/4P counter output
     bool coin_[2] = {false, false};   // 1P/2P coin switch, active low when read
+    bool coin_prev_[2] = {false, false};
+    unsigned coin_pulse_[2] = {0, 0};
 };
 
 }  // namespace dream::aw
