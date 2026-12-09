@@ -10,42 +10,44 @@ namespace {
 struct ActionMeta {
     ArcadeAction action;
     const char* key;
-    const char* label;
+    const char* label_en;
+    const char* label_zh_hans;
+    const char* label_zh_hant;
 };
 
 constexpr ActionMeta kMeta[] = {
-    {ArcadeAction::P1Up, "p1_up", "上"},
-    {ArcadeAction::P1Down, "p1_down", "下"},
-    {ArcadeAction::P1Left, "p1_left", "左"},
-    {ArcadeAction::P1Right, "p1_right", "右"},
-    {ArcadeAction::P1Btn1, "p1_btn1", "按键1"},
-    {ArcadeAction::P1Btn2, "p1_btn2", "按键2"},
-    {ArcadeAction::P1Btn3, "p1_btn3", "按键3"},
-    {ArcadeAction::P1Btn4, "p1_btn4", "按键4"},
-    {ArcadeAction::P1Btn5, "p1_btn5", "按键5"},
-    {ArcadeAction::P1Btn6, "p1_btn6", "按键6"},
-    {ArcadeAction::P1Start, "p1_start", "开始"},
-    {ArcadeAction::P1Coin, "p1_coin", "投币"},
+    {ArcadeAction::P1Up, "p1_up", "Up", "上", "上"},
+    {ArcadeAction::P1Down, "p1_down", "Down", "下", "下"},
+    {ArcadeAction::P1Left, "p1_left", "Left", "左", "左"},
+    {ArcadeAction::P1Right, "p1_right", "Right", "右", "右"},
+    {ArcadeAction::P1Btn1, "p1_btn1", "Button 1", "按键1", "按鍵1"},
+    {ArcadeAction::P1Btn2, "p1_btn2", "Button 2", "按键2", "按鍵2"},
+    {ArcadeAction::P1Btn3, "p1_btn3", "Button 3", "按键3", "按鍵3"},
+    {ArcadeAction::P1Btn4, "p1_btn4", "Button 4", "按键4", "按鍵4"},
+    {ArcadeAction::P1Btn5, "p1_btn5", "Button 5", "按键5", "按鍵5"},
+    {ArcadeAction::P1Btn6, "p1_btn6", "Button 6", "按键6", "按鍵6"},
+    {ArcadeAction::P1Start, "p1_start", "Start", "开始", "開始"},
+    {ArcadeAction::P1Coin, "p1_coin", "Coin", "投币", "投幣"},
 
-    {ArcadeAction::P2Up, "p2_up", "上"},
-    {ArcadeAction::P2Down, "p2_down", "下"},
-    {ArcadeAction::P2Left, "p2_left", "左"},
-    {ArcadeAction::P2Right, "p2_right", "右"},
-    {ArcadeAction::P2Btn1, "p2_btn1", "按键1"},
-    {ArcadeAction::P2Btn2, "p2_btn2", "按键2"},
-    {ArcadeAction::P2Btn3, "p2_btn3", "按键3"},
-    {ArcadeAction::P2Btn4, "p2_btn4", "按键4"},
-    {ArcadeAction::P2Btn5, "p2_btn5", "按键5"},
-    {ArcadeAction::P2Btn6, "p2_btn6", "按键6"},
-    {ArcadeAction::P2Start, "p2_start", "开始"},
-    {ArcadeAction::P2Coin, "p2_coin", "投币"},
+    {ArcadeAction::P2Up, "p2_up", "Up", "上", "上"},
+    {ArcadeAction::P2Down, "p2_down", "Down", "下", "下"},
+    {ArcadeAction::P2Left, "p2_left", "Left", "左", "左"},
+    {ArcadeAction::P2Right, "p2_right", "Right", "右", "右"},
+    {ArcadeAction::P2Btn1, "p2_btn1", "Button 1", "按键1", "按鍵1"},
+    {ArcadeAction::P2Btn2, "p2_btn2", "Button 2", "按键2", "按鍵2"},
+    {ArcadeAction::P2Btn3, "p2_btn3", "Button 3", "按键3", "按鍵3"},
+    {ArcadeAction::P2Btn4, "p2_btn4", "Button 4", "按键4", "按鍵4"},
+    {ArcadeAction::P2Btn5, "p2_btn5", "Button 5", "按键5", "按鍵5"},
+    {ArcadeAction::P2Btn6, "p2_btn6", "Button 6", "按键6", "按鍵6"},
+    {ArcadeAction::P2Start, "p2_start", "Start", "开始", "開始"},
+    {ArcadeAction::P2Coin, "p2_coin", "Coin", "投币", "投幣"},
 
-    {ArcadeAction::SysMenu, "sys_menu", "菜单键"},
-    {ArcadeAction::SysPause, "sys_pause", "暂停"},
-    {ArcadeAction::SysTest, "sys_test", "调试模式"},
-    {ArcadeAction::SysService, "sys_service", "服务键"},
-    {ArcadeAction::SysToggleFps, "sys_fps", "帧率显示"},
-    {ArcadeAction::SysScreenshot, "sys_screenshot", "截图"},
+    {ArcadeAction::SysMenu, "sys_menu", "Menu Key", "菜单键", "選單鍵"},
+    {ArcadeAction::SysPause, "sys_pause", "Pause", "暂停", "暫停"},
+    {ArcadeAction::SysTest, "sys_test", "Test Mode", "调试模式", "測試模式"},
+    {ArcadeAction::SysService, "sys_service", "Service", "服务键", "服務鍵"},
+    {ArcadeAction::SysToggleFps, "sys_fps", "Show FPS", "帧率显示", "幀率顯示"},
+    {ArcadeAction::SysScreenshot, "sys_screenshot", "Screenshot", "截图", "截圖"},
 };
 static_assert(sizeof(kMeta) / sizeof(kMeta[0]) == kArcadeActionCount);
 
@@ -71,8 +73,17 @@ const char* arcade_action_key(ArcadeAction a) noexcept {
     return kMeta[static_cast<unsigned>(a)].key;
 }
 
-const char* arcade_action_label(ArcadeAction a) noexcept {
-    return kMeta[static_cast<unsigned>(a)].label;
+const char* arcade_action_label(ArcadeAction a, UiLanguage lang) noexcept {
+    const auto& m = kMeta[static_cast<unsigned>(a)];
+    switch (lang) {
+        case UiLanguage::ZhHans:
+            return m.label_zh_hans;
+        case UiLanguage::ZhHant:
+            return m.label_zh_hant;
+        case UiLanguage::En:
+        default:
+            return m.label_en;
+    }
 }
 
 bool arcade_action_from_key(std::string_view k, ArcadeAction& out) noexcept {
@@ -209,9 +220,16 @@ ArcadeInputMap ArcadeInputMap::defaults() {
 }
 
 std::string ArcadeInputMap::to_text() const {
+    const char* lang_str = "en";
+    if (language == UiLanguage::ZhHans)
+        lang_str = "zh_cn";
+    else if (language == UiLanguage::ZhHant)
+        lang_str = "zh_tw";
+
     std::ostringstream o;
     o << "# Metal Slug 6 input bindings.\n"
-      << "format = arcade_v1\n\n";
+      << "format = arcade_v1\n"
+      << "language = " << lang_str << "\n\n";
     for (unsigned i = 0; i < kArcadeActionCount; ++i) {
         const auto a = static_cast<ArcadeAction>(i);
         o << arcade_action_key(a) << " = ";
@@ -256,6 +274,16 @@ ArcadeInputMap ArcadeInputMap::from_text(std::string_view text) {
         }
         if (!recognized_format)
             continue;
+
+        if (k == "language") {
+            if (v == "zh_cn")
+                out.language = UiLanguage::ZhHans;
+            else if (v == "zh_tw")
+                out.language = UiLanguage::ZhHant;
+            else
+                out.language = UiLanguage::En;
+            continue;
+        }
 
         // Parse combo keys: p[12]_combo[0-3]_(kbd|pad|mask)
         if (k.size() >= 13 && k[0] == 'p' && (k[1] == '1' || k[1] == '2') &&

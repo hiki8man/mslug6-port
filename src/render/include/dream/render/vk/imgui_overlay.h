@@ -83,7 +83,9 @@ private:
 
     struct PatchItem {
         const char* key;
-        const char* label;
+        const char* label_en;
+        const char* label_zh_hans;
+        const char* label_zh_hant;
         const char* comment;
         bool enabled;
     };

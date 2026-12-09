@@ -58,11 +58,160 @@ std::string pretty_key_label(const Binding& b) {
     return s;
 }
 
-std::string binding_display(const Binding& b, bool is_capturing) {
+struct UiStrings {
+    const char* lang_label;
+    const char* lang_value;
+    const char* sys_input;
+    const char* game_input;
+    const char* combo_input;
+    const char* patches;
+    const char* resume;
+    const char* restart;
+    const char* exit;
+    const char* main_hint;
+    const char* player;
+    const char* device;
+    const char* keyboard;
+    const char* gamepad;
+    const char* reset_default;
+    const char* back;
+    const char* press_key;
+    const char* unbound;
+    const char* unset_mask;
+    const char* capture_hint;
+    const char* input_hint;
+    const char* combo_slot_fmt;
+    const char* combo_detail_fmt;
+    const char* trigger_key;
+    const char* button_fmt;
+    const char* on_val;
+    const char* off_val;
+    const char* clear_combo;
+    const char* combo_list_hint;
+    const char* combo_detail_hint;
+    const char* patches_saved;
+    const char* patches_hint;
+};
+
+const UiStrings& ui_strings(UiLanguage lang) noexcept {
+    static constexpr UiStrings kEn{
+        "Language",
+        "< English >",
+        "System Input",
+        "Game Input",
+        "Combo Keys",
+        "Patches",
+        "Return to Game",
+        "Restart Game",
+        "Exit Game",
+        "↑/↓ Select   Enter Confirm   Esc Close",
+        "Player",
+        "Device",
+        "< Keyboard >",
+        "< Gamepad >",
+        "Reset to Default",
+        "Back",
+        "Press a key...",
+        "Unbound",
+        "None",
+        "Press a key or gamepad button, Esc to cancel",
+        "↑/↓ Select   Enter Rebind   Del Clear   Esc Back",
+        "Combo %u",
+        "%s · Combo %d",
+        "Trigger Key",
+        "Button %u",
+        "< ON >",
+        "< OFF >",
+        "Clear Combo",
+        "↑/↓ Select   Enter Edit   Del Clear   Esc Back",
+        "Enter Edit/Toggle   ←/→ Toggle   Del Clear Key   Esc Back",
+        "Saved — restart game to apply",
+        "Enter Toggle Patch   Esc Back",
+    };
+    static constexpr UiStrings kZhHans{
+        "语言",
+        "< 简体中文 >",
+        "系统按键设置",
+        "游戏按键设置",
+        "组合键设置",
+        "补丁设置",
+        "返回游戏",
+        "重启游戏",
+        "退出游戏",
+        "↑/↓ 选择   Enter 确认   Esc 关闭菜单",
+        "玩家",
+        "设备",
+        "< 键盘 >",
+        "< 手柄 >",
+        "恢复默认",
+        "返回上一级",
+        "请按键...",
+        "未绑定",
+        "未选",
+        "请按下键盘或手柄按键进行绑定，Esc 取消",
+        "↑/↓ 选择   Enter 修改按键   Del 清除   Esc 返回",
+        "组合 %u",
+        "%s · 组合 %d",
+        "触发按键",
+        "按键%u",
+        "< 开 >",
+        "< 关 >",
+        "清除此组合",
+        "↑/↓ 选择   Enter 编辑   Del 清空   Esc 返回",
+        "Enter 修改或开关   ←/→ 切换   Del 清除触发键   Esc 返回",
+        "已保存，重启游戏后生效",
+        "Enter 开关补丁   Esc 返回上一级",
+    };
+    static constexpr UiStrings kZhHant{
+        "語言",
+        "< 繁體中文 >",
+        "系統按鍵設定",
+        "遊戲按鍵設定",
+        "組合鍵設定",
+        "補丁設定",
+        "返回遊戲",
+        "重啟遊戲",
+        "退出遊戲",
+        "↑/↓ 選擇   Enter 確認   Esc 關閉選單",
+        "玩家",
+        "裝置",
+        "< 鍵盤 >",
+        "< 手把 >",
+        "恢復預設",
+        "返回上一層",
+        "請按鍵...",
+        "未綁定",
+        "未選",
+        "請按下鍵盤或手把按鍵進行綁定，Esc 取消",
+        "↑/↓ 選擇   Enter 修改按鍵   Del 清除   Esc 返回",
+        "組合 %u",
+        "%s · 組合 %d",
+        "觸發按鍵",
+        "按鍵%u",
+        "< 開 >",
+        "< 關 >",
+        "清除此組合",
+        "↑/↓ 選擇   Enter 編輯   Del 清空   Esc 返回",
+        "Enter 修改或開關   ←/→ 切換   Del 清除觸發鍵   Esc 返回",
+        "已儲存，重啟遊戲後生效",
+        "Enter 開關補丁   Esc 返回上一層",
+    };
+    switch (lang) {
+        case UiLanguage::ZhHans:
+            return kZhHans;
+        case UiLanguage::ZhHant:
+            return kZhHant;
+        case UiLanguage::En:
+        default:
+            return kEn;
+    }
+}
+
+std::string binding_display(const Binding& b, bool is_capturing, const UiStrings& tr) {
     if (is_capturing)
-        return "请按键...";
+        return tr.press_key;
     if (!b.bound())
-        return "未绑定";
+        return tr.unbound;
     return pretty_key_label(b);
 }
 
@@ -101,17 +250,17 @@ bool ImGuiOverlay::init(Window& window) {
     auto& ctx = window.context();
 
     patches_ = {
-        {"blood_violence", "血腥效果",
+        {"blood_violence", "Blood & Violence", "血腥效果", "血腥效果",
          "Enable red blood and full special death animations (burning, etc.).", true},
-        {"maximum_brightness", "最大亮度", "Enable the game's DIP 3 Maximum Brightness setting.",
-         true},
-        {"crop_448p", "裁剪画面为448p",
+        {"maximum_brightness", "Maximum Brightness", "最大亮度", "最大亮度",
+         "Enable the game's DIP 3 Maximum Brightness setting.", true},
+        {"crop_448p", "Crop to 448p", "裁剪画面为448p", "裁剪畫面為448p",
          "Crop top and bottom 16px overscan bars (640x448, 10:7 aspect ratio).", false},
-        {"fast_cart_dma", "卡带快速读取",
+        {"fast_cart_dma", "Fast Cart Read", "卡带快速读取", "卡匣快速讀取",
          "Shorten cartridge DMA while keeping the asynchronous completion.", true},
-        {"idle_skip", "空转加速跳过",
+        {"idle_skip", "Idle Skip", "空转加速跳过", "空轉加速跳過",
          "Advance to the next event when the idle thread repeatedly yields to itself.", true},
-        {"fast_section_112", "1-1-2 地图加载优化",
+        {"fast_section_112", "1-1-2 Map Load Boost", "1-1-2 地图加载优化", "1-1-2 地圖載入優化",
          "Optimize 1-1-2 idle returns and process the completed map read sooner.", true},
     };
 
@@ -266,16 +415,17 @@ void ImGuiOverlay::load_cjk_font() {
     ImFontGlyphRangesBuilder builder;
     builder.AddRanges(io.Fonts->GetGlyphRangesChineseFull());
     builder.AddText(
-        "↑↓←→·~"
+        "↑↓←→·~—"
         "帧率显示系统游戏按键补丁设置返回退出调试服务投币触发玩家清除默认确定组合键盘手柄未绑定修改"
-        "菜单暂停设备此");
+        "菜单暂停设备此语言简繁体中文"
+        "幀率顯示系統遊戲按鍵補丁設定返回退出測試服務投幣觸發玩家清除預設確認組合鍵盤手把未綁定修改"
+        "選單暫停裝置此語言繁體中文關閉開關切換編輯清空重啟儲存畫面為卡匣讀取空轉跳過地圖載入優化"
+        "層");
     builder.BuildRanges(&ranges);
 
     const char* candidates[] = {
-        "C:/Windows/Fonts/msyh.ttc",
-        "C:/Windows/Fonts/msyh.ttf",
-        "C:/Windows/Fonts/simhei.ttf",
-        "C:/Windows/Fonts/segoeui.ttf",
+        "C:/Windows/Fonts/msyh.ttc",   "C:/Windows/Fonts/msjh.ttc",    "C:/Windows/Fonts/msyh.ttf",
+        "C:/Windows/Fonts/simhei.ttf", "C:/Windows/Fonts/segoeui.ttf",
     };
     for (const char* path : candidates) {
         std::error_code ec;
@@ -416,8 +566,10 @@ void ImGuiOverlay::begin_or_toggle_capture(const Target& target, Actions& action
 void ImGuiOverlay::draw_system_input_page(Actions& actions, float scale) {
     const ImVec4 kTitleCol(1.00f, 0.88f, 0.35f, 1.00f);
     const ImVec4 kHintCol(0.68f, 0.76f, 0.90f, 0.92f);
+    const UiLanguage lang = arcade_map_.language;
+    const auto& tr = ui_strings(lang);
 
-    draw_centered_text("系统按键设置", kTitleCol);
+    draw_centered_text(tr.sys_input, kTitleCol);
     ImGui::Separator();
     ImGui::Spacing();
 
@@ -434,7 +586,7 @@ void ImGuiOverlay::draw_system_input_page(Actions& actions, float scale) {
         const Binding pad = arcade_map_.get_device_binding(act, true);
         std::string val;
         if (is_cap) {
-            val = "请按键...";
+            val = tr.press_key;
         } else if (kbd.bound() && pad.bound()) {
             val = pretty_key_label(kbd) + " / " + pretty_key_label(pad);
         } else if (kbd.bound()) {
@@ -442,13 +594,14 @@ void ImGuiOverlay::draw_system_input_page(Actions& actions, float scale) {
         } else if (pad.bound()) {
             val = pretty_key_label(pad);
         } else {
-            val = "未绑定";
+            val = tr.unbound;
         }
 
         char id[32];
         std::snprintf(id, sizeof id, "##sys_row_%u", static_cast<unsigned>(act));
         bool focused_or_hovered = false;
-        if (mame_row(id, arcade_action_label(act), scale, val.c_str(), is_cap, &focused_or_hovered))
+        if (mame_row(id, arcade_action_label(act, lang), scale, val.c_str(), is_cap,
+                     &focused_or_hovered))
             begin_or_toggle_capture(tgt, actions);
 
         if (focused_or_hovered && !is_capturing() &&
@@ -462,13 +615,13 @@ void ImGuiOverlay::draw_system_input_page(Actions& actions, float scale) {
     ImGui::Separator();
     ImGui::Spacing();
 
-    if (mame_row("##sys_reset", "恢复默认", scale)) {
+    if (mame_row("##sys_reset", tr.reset_default, scale)) {
         arcade_map_.reset_system_defaults();
         capturing_ = {};
         actions.cancel_capture = true;
         actions.bindings_changed = true;
     }
-    if (mame_row("##sys_back", "返回上一级", scale)) {
+    if (mame_row("##sys_back", tr.back, scale)) {
         if (is_capturing()) {
             capturing_ = {};
             actions.cancel_capture = true;
@@ -479,21 +632,22 @@ void ImGuiOverlay::draw_system_input_page(Actions& actions, float scale) {
 
     ImGui::Spacing();
     ImGui::Separator();
-    draw_centered_text(is_capturing() ? "请按下键盘或手柄按键进行绑定，Esc 取消"
-                                      : "↑/↓ 选择   Enter 修改按键   Del 清除   Esc 返回",
+    draw_centered_text(is_capturing() ? tr.capture_hint : tr.input_hint,
                        is_capturing() ? kTitleCol : kHintCol);
 }
 
 void ImGuiOverlay::draw_game_input_page(Actions& actions, float scale) {
     const ImVec4 kTitleCol(1.00f, 0.88f, 0.35f, 1.00f);
     const ImVec4 kHintCol(0.68f, 0.76f, 0.90f, 0.92f);
+    const UiLanguage lang = arcade_map_.language;
+    const auto& tr = ui_strings(lang);
 
-    draw_centered_text("游戏按键设置", kTitleCol);
+    draw_centered_text(tr.game_input, kTitleCol);
     ImGui::Separator();
     ImGui::Spacing();
 
     bool foc_p = false;
-    const bool click_p = mame_row("##game_player", "玩家", scale,
+    const bool click_p = mame_row("##game_player", tr.player, scale,
                                   player_tab_ == 0 ? "< 1P >" : "< 2P >", true, &foc_p);
     if (click_p ||
         (!is_capturing() && foc_p &&
@@ -506,8 +660,8 @@ void ImGuiOverlay::draw_game_input_page(Actions& actions, float scale) {
     }
 
     bool foc_d = false;
-    const bool click_d = mame_row("##game_device", "设备", scale,
-                                  device_tab_ == 0 ? "< 键盘 >" : "< 手柄 >", true, &foc_d);
+    const bool click_d = mame_row("##game_device", tr.device, scale,
+                                  device_tab_ == 0 ? tr.keyboard : tr.gamepad, true, &foc_d);
     if (click_d ||
         (!is_capturing() && foc_d &&
          (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) || ImGui::IsKeyPressed(ImGuiKey_RightArrow)))) {
@@ -535,12 +689,12 @@ void ImGuiOverlay::draw_game_input_page(Actions& actions, float scale) {
             const Target tgt{TargetKind::Action, static_cast<int>(act), 0, 0};
             const bool is_cap = (capturing_ == tgt);
             const Binding b = arcade_map_.get_device_binding(act, is_pad);
-            const std::string val = binding_display(b, is_cap);
+            const std::string val = binding_display(b, is_cap, tr);
 
             char id[32];
             std::snprintf(id, sizeof id, "##game_row_%u", offset);
             bool focused_or_hovered = false;
-            if (mame_row(id, arcade_action_label(act), scale, val.c_str(), is_cap,
+            if (mame_row(id, arcade_action_label(act, lang), scale, val.c_str(), is_cap,
                          &focused_or_hovered)) {
                 begin_or_toggle_capture(tgt, actions);
             }
@@ -558,13 +712,13 @@ void ImGuiOverlay::draw_game_input_page(Actions& actions, float scale) {
     ImGui::Separator();
     ImGui::Spacing();
 
-    if (mame_row("##game_reset", "恢复默认", scale)) {
+    if (mame_row("##game_reset", tr.reset_default, scale)) {
         arcade_map_.reset_player_defaults(player_tab_, is_pad);
         capturing_ = {};
         actions.cancel_capture = true;
         actions.bindings_changed = true;
     }
-    if (mame_row("##game_back", "返回上一级", scale)) {
+    if (mame_row("##game_back", tr.back, scale)) {
         if (is_capturing()) {
             capturing_ = {};
             actions.cancel_capture = true;
@@ -575,21 +729,21 @@ void ImGuiOverlay::draw_game_input_page(Actions& actions, float scale) {
 
     ImGui::Spacing();
     ImGui::Separator();
-    draw_centered_text(is_capturing() ? "请按下键盘或手柄按键进行绑定，Esc 取消"
-                                      : "↑/↓ 选择   Enter 修改按键   Del 清除   Esc 返回",
+    draw_centered_text(is_capturing() ? tr.capture_hint : tr.input_hint,
                        is_capturing() ? kTitleCol : kHintCol);
 }
 
 void ImGuiOverlay::draw_combo_list_page(Actions& actions, float scale) {
     const ImVec4 kTitleCol(1.00f, 0.88f, 0.35f, 1.00f);
     const ImVec4 kHintCol(0.68f, 0.76f, 0.90f, 0.92f);
+    const auto& tr = ui_strings(arcade_map_.language);
 
-    draw_centered_text("组合键设置", kTitleCol);
+    draw_centered_text(tr.combo_input, kTitleCol);
     ImGui::Separator();
     ImGui::Spacing();
 
     bool foc_p = false;
-    const bool click_p = mame_row("##combo_player", "玩家", scale,
+    const bool click_p = mame_row("##combo_player", tr.player, scale,
                                   player_tab_ == 0 ? "< 1P >" : "< 2P >", true, &foc_p);
     if (click_p || (foc_p && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
                               ImGui::IsKeyPressed(ImGuiKey_RightArrow)))) {
@@ -597,8 +751,8 @@ void ImGuiOverlay::draw_combo_list_page(Actions& actions, float scale) {
     }
 
     bool foc_d = false;
-    const bool click_d = mame_row("##combo_device", "设备", scale,
-                                  device_tab_ == 0 ? "< 键盘 >" : "< 手柄 >", true, &foc_d);
+    const bool click_d = mame_row("##combo_device", tr.device, scale,
+                                  device_tab_ == 0 ? tr.keyboard : tr.gamepad, true, &foc_d);
     if (click_d || (foc_d && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
                               ImGui::IsKeyPressed(ImGuiKey_RightArrow)))) {
         device_tab_ = 1 - device_tab_;
@@ -618,15 +772,15 @@ void ImGuiOverlay::draw_combo_list_page(Actions& actions, float scale) {
         if (cur_b.bound() && !mask_str.empty())
             summary = pretty_key_label(cur_b) + "  [" + mask_str + "]  >";
         else if (cur_b.bound())
-            summary = pretty_key_label(cur_b) + "  [未选]  >";
+            summary = pretty_key_label(cur_b) + "  [" + tr.unset_mask + "]  >";
         else if (!mask_str.empty())
-            summary = "未绑定  [" + mask_str + "]  >";
+            summary = std::string(tr.unbound) + "  [" + mask_str + "]  >";
         else
-            summary = "未绑定  >";
+            summary = std::string(tr.unbound) + "  >";
 
-        char id[24], label[24];
+        char id[24], label[32];
         std::snprintf(id, sizeof id, "##combo_slot_%u", c);
-        std::snprintf(label, sizeof label, "组合 %u", c + 1);
+        std::snprintf(label, sizeof label, tr.combo_slot_fmt, c + 1);
         bool focused_or_hovered = false;
         if (mame_row(id, label, scale, summary.c_str(), cur_b.bound() && !mask_str.empty(),
                      &focused_or_hovered)) {
@@ -650,25 +804,26 @@ void ImGuiOverlay::draw_combo_list_page(Actions& actions, float scale) {
     ImGui::Separator();
     ImGui::Spacing();
 
-    if (mame_row("##combo_reset", "恢复默认", scale)) {
+    if (mame_row("##combo_reset", tr.reset_default, scale)) {
         arcade_map_.reset_combo_defaults(player_tab_, is_pad);
         actions.bindings_changed = true;
     }
-    if (mame_row("##combo_back", "返回上一级", scale)) {
+    if (mame_row("##combo_back", tr.back, scale)) {
         page_ = 0;
     }
 
     ImGui::Spacing();
     ImGui::Separator();
-    draw_centered_text("↑/↓ 选择   Enter 编辑   Del 清空   Esc 返回", kHintCol);
+    draw_centered_text(tr.combo_list_hint, kHintCol);
 }
 
 void ImGuiOverlay::draw_combo_detail_page(Actions& actions, float scale) {
     const ImVec4 kTitleCol(1.00f, 0.88f, 0.35f, 1.00f);
     const ImVec4 kHintCol(0.68f, 0.76f, 0.90f, 0.92f);
+    const auto& tr = ui_strings(arcade_map_.language);
 
-    char title[32];
-    std::snprintf(title, sizeof title, "%s · 组合 %d", player_tab_ == 0 ? "1P" : "2P",
+    char title[48];
+    std::snprintf(title, sizeof title, tr.combo_detail_fmt, player_tab_ == 0 ? "1P" : "2P",
                   combo_edit_slot_ + 1);
     draw_centered_text(title, kTitleCol);
     ImGui::Separator();
@@ -681,9 +836,9 @@ void ImGuiOverlay::draw_combo_detail_page(Actions& actions, float scale) {
     const Target tgt{TargetKind::Combo, -1, player_tab_, combo_edit_slot_};
     const bool is_cap = (capturing_ == tgt);
 
-    const std::string key_str = binding_display(cur_b, is_cap);
+    const std::string key_str = binding_display(cur_b, is_cap, tr);
     bool trig_foc = false;
-    if (mame_row("##combo_trig", "触发按键", scale, key_str.c_str(), is_cap || cur_b.bound(),
+    if (mame_row("##combo_trig", tr.trigger_key, scale, key_str.c_str(), is_cap || cur_b.bound(),
                  &trig_foc)) {
         begin_or_toggle_capture(tgt, actions);
     }
@@ -702,11 +857,11 @@ void ImGuiOverlay::draw_combo_detail_page(Actions& actions, float scale) {
 
     for (unsigned b = 0; b < 6; ++b) {
         const bool on = (slot.mask & (1u << b)) != 0;
-        char id[24], label[24];
+        char id[24], label[32];
         std::snprintf(id, sizeof id, "##combo_btn_%u", b);
-        std::snprintf(label, sizeof label, "按键%u", b + 1);
+        std::snprintf(label, sizeof label, tr.button_fmt, b + 1);
         bool foc = false;
-        const bool clicked = mame_row(id, label, scale, on ? "< 开 >" : "< 关 >", on, &foc);
+        const bool clicked = mame_row(id, label, scale, on ? tr.on_val : tr.off_val, on, &foc);
         if (clicked || (!is_capturing() && foc &&
                         (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
                          ImGui::IsKeyPressed(ImGuiKey_RightArrow)))) {
@@ -719,7 +874,7 @@ void ImGuiOverlay::draw_combo_detail_page(Actions& actions, float scale) {
     ImGui::Separator();
     ImGui::Spacing();
 
-    if (mame_row("##combo_clear_this", "清除此组合", scale)) {
+    if (mame_row("##combo_clear_this", tr.clear_combo, scale)) {
         if (is_capturing()) {
             capturing_ = {};
             actions.cancel_capture = true;
@@ -731,7 +886,7 @@ void ImGuiOverlay::draw_combo_detail_page(Actions& actions, float scale) {
         slot.mask = 0;
         actions.bindings_changed = true;
     }
-    if (mame_row("##combo_detail_back", "返回上一级", scale)) {
+    if (mame_row("##combo_detail_back", tr.back, scale)) {
         if (is_capturing()) {
             capturing_ = {};
             actions.cancel_capture = true;
@@ -742,8 +897,7 @@ void ImGuiOverlay::draw_combo_detail_page(Actions& actions, float scale) {
 
     ImGui::Spacing();
     ImGui::Separator();
-    draw_centered_text(is_capturing() ? "请按下键盘或手柄按键进行绑定，Esc 取消"
-                                      : "Enter 修改或开关   ←/→ 切换   Del 清除触发键   Esc 返回",
+    draw_centered_text(is_capturing() ? tr.capture_hint : tr.combo_detail_hint,
                        is_capturing() ? kTitleCol : kHintCol);
 }
 
@@ -803,56 +957,77 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
 
         if (ImGui::Begin("##MameMenu", nullptr, kFlags)) {
             std::lock_guard lock(mutex_);
+            const UiLanguage lang = arcade_map_.language;
+            const auto& tr = ui_strings(lang);
             if (page_ == 0) {
                 draw_centered_text("Metal Slug 6", kTitleCol);
                 ImGui::Separator();
                 ImGui::Spacing();
 
-                if (mame_row("##sys_input", "系统按键设置", scale, ">")) {
+                if (mame_row("##sys_input", tr.sys_input, scale, ">")) {
                     selected_ = {};
                     page_ = 1;
                 }
-                if (mame_row("##game_input", "游戏按键设置", scale, ">")) {
+                if (mame_row("##game_input", tr.game_input, scale, ">")) {
                     selected_ = {};
                     page_ = 2;
                 }
-                if (mame_row("##combo_input", "组合键设置", scale, ">")) {
+                if (mame_row("##combo_input", tr.combo_input, scale, ">")) {
                     selected_ = {};
                     page_ = 4;
                 }
-                if (mame_row("##patches", "补丁设置", scale, ">")) {
+                if (mame_row("##patches", tr.patches, scale, ">")) {
                     load_patches_toml();
                     page_ = 3;
                 }
 
+                bool foc_lang = false;
+                const bool click_lang =
+                    mame_row("##language", tr.lang_label, scale, tr.lang_value, true, &foc_lang);
+                const bool prev_lang = foc_lang && ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
+                const bool next_lang =
+                    click_lang || (foc_lang && ImGui::IsKeyPressed(ImGuiKey_RightArrow));
+                if (next_lang || prev_lang) {
+                    const int cur = static_cast<int>(arcade_map_.language);
+                    const int next = (cur + (prev_lang ? 2 : 1)) % 3;
+                    arcade_map_.language = static_cast<UiLanguage>(next);
+                    actions.bindings_changed = true;
+                }
+
                 ImGui::Spacing();
                 ImGui::Separator();
                 ImGui::Spacing();
 
-                if (mame_row("##resume", "返回游戏", scale))
+                if (mame_row("##resume", tr.resume, scale))
                     actions.resume = true;
-                if (mame_row("##restart", "重启游戏", scale))
+                if (mame_row("##restart", tr.restart, scale))
                     actions.restart = true;
-                if (mame_row("##exit", "退出游戏", scale))
+                if (mame_row("##exit", tr.exit, scale))
                     actions.quit = true;
 
                 ImGui::Spacing();
                 ImGui::Separator();
-                draw_centered_text("↑/↓ 选择   Enter 确认   Esc 关闭菜单", kHintCol);
+                draw_centered_text(tr.main_hint, kHintCol);
             } else if (page_ == 1) {
                 draw_system_input_page(actions, scale);
             } else if (page_ == 2) {
                 draw_game_input_page(actions, scale);
             } else if (page_ == 3) {
-                draw_centered_text("补丁设置", kTitleCol);
+                draw_centered_text(tr.patches, kTitleCol);
                 ImGui::Separator();
                 ImGui::Spacing();
 
                 for (std::size_t i = 0; i < patches_.size(); ++i) {
                     char id[32];
                     std::snprintf(id, sizeof id, "##patch_%zu", i);
-                    if (mame_row(id, patches_[i].label, scale,
-                                 patches_[i].enabled ? "< 开 >" : "< 关 >", patches_[i].enabled)) {
+                    const char* patch_label =
+                        lang == UiLanguage::ZhHans
+                            ? patches_[i].label_zh_hans
+                            : (lang == UiLanguage::ZhHant ? patches_[i].label_zh_hant
+                                                          : patches_[i].label_en);
+                    if (mame_row(id, patch_label, scale,
+                                 patches_[i].enabled ? tr.on_val : tr.off_val,
+                                 patches_[i].enabled)) {
                         patches_[i].enabled = !patches_[i].enabled;
                         save_patches_toml();
                         patches_dirty_notice_ = true;
@@ -863,13 +1038,12 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
                 ImGui::Separator();
                 ImGui::Spacing();
 
-                if (mame_row("##back3", "返回上一级", scale))
+                if (mame_row("##back3", tr.back, scale))
                     page_ = 0;
 
                 ImGui::Spacing();
                 ImGui::Separator();
-                draw_centered_text(patches_dirty_notice_ ? "已保存，重启游戏后生效"
-                                                         : "Enter 开关补丁   Esc 返回上一级",
+                draw_centered_text(patches_dirty_notice_ ? tr.patches_saved : tr.patches_hint,
                                    patches_dirty_notice_ ? kTitleCol : kHintCol);
             } else if (page_ == 4) {
                 draw_combo_list_page(actions, scale);
