@@ -72,26 +72,34 @@ void VideoQueue::scan_out(VideoState display) {
     std::lock_guard lock(mutex_);
     if (closed_)
         return;
-    const auto superseded = std::erase_if(
-        jobs_, [](const VideoWork& job) { return std::holds_alternative<VideoState>(job); });
-    skipped_presents += superseded;
-    if (superseded) {
+    // Update any pending VideoState in-place instead of erasing and re-appending it at the back:
+    // under --unthrottled in heavy scenes (where render time exceeds one guest frame), moving
+    // VideoState to the tail behind double-buffered VideoRender jobs perpetually starves present().
+    auto existing = std::find_if(jobs_.begin(), jobs_.end(), [](const VideoWork& job) {
+        return std::holds_alternative<VideoState>(job);
+    });
+    if (existing != jobs_.end()) {
+        *existing = std::move(display);
+        ++skipped_presents;
         std::array<std::uint32_t, dream::render::vk::Presenter::kMaxExternalViews + 1> retained{};
         auto end = retained.begin();
         for (auto i = jobs_.end(); i != jobs_.begin();) {
             --i;
-            const auto& draw = std::get<VideoRender>(*i);
-            if (draw.done)
+            const auto* draw = std::get_if<VideoRender>(&*i);
+            if (!draw)
+                continue;
+            if (draw->done)
                 break;
-            if (std::find(retained.begin(), end, draw.address) != end) {
+            if (std::find(retained.begin(), end, draw->address) != end) {
                 i = jobs_.erase(i);
                 ++skipped_renders;
-            } else {
-                *end++ = draw.address;
+            } else if (end < retained.end()) {
+                *end++ = draw->address;
             }
         }
+    } else {
+        jobs_.emplace_back(std::move(display));
     }
-    jobs_.emplace_back(std::move(display));
     ready_.notify_one();
 }
 
