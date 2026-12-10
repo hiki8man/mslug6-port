@@ -4,6 +4,8 @@
 import argparse
 from pathlib import Path
 
+from hook_mslug6_warning_idle import mark_countdown
+
 
 def replace(source, old, new, count):
     if source.count(old) != count:
@@ -47,7 +49,7 @@ void cancel_section_112_preload(::dream::sh4::Ctx&, ::dream::Memory&);
         "        ADXF_LoadPartitionNw(c, m);\n",
         1,
     )
-    args.output.write_text(source, encoding="utf-8", newline="\n")
+    args.output.write_text(mark_countdown(source), encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

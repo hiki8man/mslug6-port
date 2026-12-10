@@ -32,7 +32,7 @@ void print_usage(const char* argv0, std::FILE* out) {
         "                         that is not a card is refused, never overwritten.\n"
         "  --no-create-vmu        fail instead of creating a missing card\n"
         "  --unthrottled          run as fast as the host can rather than at the guest's clock\n"
-        "  --accurate-load        disable loading speed patches and use hardware-rate cart DMA\n"
+        "  --accurate-load        use hardware-rate cart DMA and disable load-timing shortcuts\n"
         "  --no-audio / --audio   force sound off, or on for a headless run\n"
         "\n"
         "In the window: WASD or arrow keys move, J/K/L/U/I/O are arcade Buttons 1-6,\n"

@@ -74,17 +74,29 @@ add_custom_command(
   COMMENT "Translating Metal Slug 6 and splitting the unit"
   VERBATIM)
 
-# Hook the map archive preload into gameplay and the two script dispatch paths.
+# Only the guarded Nindows2 idle call chain can return to the dispatcher without unwinding.
+set(_hook_warning ${DREAM_ROOT}/tools/hook_mslug6_warning_idle.py)
+set(_idle_input ${_gen}/mslug6_part_00.cpp)
+set(_idle_unit ${_gen}/mslug6_part_00_warning.cpp)
+add_custom_command(
+  OUTPUT ${_idle_unit}
+  COMMAND ${Python3_EXECUTABLE} ${_hook_warning} ${_idle_input} ${_idle_unit}
+  DEPENDS ${_hook_warning} ${_idle_input}
+  COMMENT "Adding Metal Slug 6 warning idle return guards"
+  VERBATIM)
+
+# Add map archive preloading and warning countdown markers to the gameplay shard.
 set(_hook_preload ${DREAM_ROOT}/tools/hook_mslug6_map_preload.py)
 set(_map_input ${_gen}/mslug6_part_07.cpp)
 set(_map_unit ${_gen}/mslug6_part_07_preload.cpp)
 add_custom_command(
   OUTPUT ${_map_unit}
   COMMAND ${Python3_EXECUTABLE} ${_hook_preload} ${_map_input} ${_map_unit}
-  DEPENDS ${_hook_preload} ${_map_input}
+  DEPENDS ${_hook_preload} ${_hook_warning} ${_map_input}
   COMMENT "Adding the Metal Slug 6 map archive preload hooks"
   VERBATIM)
-string(REPLACE "${_map_input}" "${_map_unit}" _boot_parts "${_part_units}")
+string(REPLACE "${_idle_input}" "${_idle_unit}" _boot_parts "${_part_units}")
+string(REPLACE "${_map_input}" "${_map_unit}" _boot_parts "${_boot_parts}")
 
 option(DREAM_WIN32_GUI "Build mslug6_boot as a Windows GUI executable without a console window" OFF)
 
@@ -93,8 +105,7 @@ add_executable(mslug6_boot
   rom_setup.cpp
   patches/blood_violence.cpp
   patches/debug_menu.cpp
-  patches/fast_cart_dma.cpp
-  patches/idle_skip.cpp
+  patches/loading_optimization.cpp
   patches/maximum_brightness.cpp
   patches/section_112.cpp
   ${_boot_parts}

@@ -5,6 +5,5 @@ maximum_brightness = true  # Enable the game's DIP 3 Maximum Brightness setting.
 crop_448p = false          # Crop top and bottom 16px overscan bars (640x448, 10:7 aspect ratio).
 debug_menu = false         # Enable the built-in debug menu (0x8c38693c = 0xFF).
 native_overrides = false   # Use native C++ replacements for hot SH-4 helper functions.
-fast_cart_dma = true       # Shorten cartridge DMA while keeping the asynchronous completion.
-idle_skip = true           # Advance to the next event when the idle thread repeatedly yields to itself.
+loading_optimization = true  # Optimize cartridge DMA, idle thread yields, and the boot warning countdown.
 fast_section_112 = true     # Open the 1-1-2 map animation archive during 1-1-1.

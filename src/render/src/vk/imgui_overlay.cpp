@@ -310,6 +310,7 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
         return;
     std::string line;
     std::string section;
+    PatchSettings settings;
     bool seen_video_crop = false;
     while (std::getline(in, line)) {
         const auto hash = line.find('#');
@@ -340,10 +341,11 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
             crop_448p_ = (v == "true");
             continue;
         }
-        for (auto& item : patches_) {
-            if (!item.menu.live && k == item.menu.key)
-                item.enabled = (v == "true");
-        }
+        settings.insert_or_assign(k, v == "true");
+    }
+    for (auto& item : patches_) {
+        if (!item.menu.live)
+            item.enabled = item.menu.configured_value(settings).value_or(item.enabled);
     }
 }
 

@@ -1,7 +1,5 @@
-#include <algorithm>
 #include <cstdio>
 #include <fstream>
-#include <map>
 #include <sstream>
 #include <toml.hpp>
 
@@ -11,11 +9,8 @@ namespace dream::boot {
 
 namespace {
 
-using PatchSettings = std::map<std::string, bool, std::less<>>;
-
-bool read_config(const std::filesystem::path& path,
-                 const std::vector<std::unique_ptr<Patch>>& patches, PatchSettings& settings,
-                 std::string& error, bool require_patches_table) {
+bool read_config(const std::filesystem::path& path, PatchSettings& settings, std::string& error,
+                 bool require_patches_table) {
     const auto utf8_path = path.u8string();
     const auto prefix = std::string(utf8_path.begin(), utf8_path.end()) + ": ";
     std::error_code ec;
@@ -53,10 +48,6 @@ bool read_config(const std::filesystem::path& path,
             error = prefix + std::string(key.str()) + " must be true or false";
             return false;
         }
-        const bool registered = std::ranges::any_of(
-            patches, [&](const auto& patch) { return patch->key() == key.str(); });
-        if (!registered)
-            continue;
         settings.emplace(key.str(), *enabled);
     }
     return true;
@@ -86,17 +77,16 @@ bool Patches::configure(const std::filesystem::path& game_config, const PatchOpt
     const auto legacy = dir / "patches.toml";
     std::error_code ec;
     if (std::filesystem::exists(unified, ec)) {
-        if (!read_config(unified, patches_, settings, error, false))
+        if (!read_config(unified, settings, error, false))
             return false;
-    } else if (!read_config(legacy, patches_, settings, error, true)) {
+    } else if (!read_config(legacy, settings, error, true)) {
         return false;
     }
 
     std::string status;
     for (auto& patch : patches_) {
-        const auto setting = settings.find(patch->key());
-        const bool requested =
-            setting == settings.end() ? patch->menu().enabled_by_default : setting->second;
+        const auto& menu = patch->menu();
+        const bool requested = menu.configured_value(settings).value_or(menu.enabled_by_default);
         const bool enabled = patch->configure(requested, options);
         status += ' ';
         status += patch->key();

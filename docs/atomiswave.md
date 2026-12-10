@@ -63,23 +63,52 @@ keyboard layout from `Bindings::defaults()`.
 
 ## Metal Slug 6 patches
 
-The launcher reads the optional [`patches.toml`](../games/mslug6/patches.toml) beside
-the game TOML at startup. Restart the game after an edit. Each patch has its own source file in
-[`runtime/boot/patches/`](../runtime/boot/patches/).
-To add a patch, implement the relevant hooks from `patch.h` in a new source file, add its
-factory to `kPatchFactories` in `patches.cpp`, and list the source in the `dream_boot_patches`
-CMake target. The registry uses the patch's own key and default for configuration.
+The launcher reads `[patches]` in `config.toml` beside the game TOML at startup. If
+`config.toml` is absent, it reads `patches.toml` in the same directory. The
+[`patches.toml` template](../src/game/patches.toml) lists the shipped settings.
+Restart the game after changing a loading patch in the menu or configuration.
+
+Each game patch has its own source file in [`src/game/patches/`](../src/game/patches/).
+To add a patch, implement the hooks you need from [`patch.h`](../src/runtime/boot/patches/patch.h),
+register the factory in [`mslug6_main.cpp`](../src/game/mslug6_main.cpp), and list the source in
+the `mslug6_boot` target in [`src/game/CMakeLists.txt`](../src/game/CMakeLists.txt).
+The registry reads the configuration key and default declared by the patch.
 
 | Option | Shipped setting | Effect |
 |---|---|---|
 | `blood_violence` | `true` | Enables red blood and full special death animations (such as burning soldiers). |
 | `maximum_brightness` | `true` | Enables the game's DIP 3 Maximum Brightness setting. |
-| `fast_cart_dma` | `true` | Shortens cartridge transfers while preserving asynchronous completion. |
-| `idle_skip` | `true` | Advances to the next hardware event when the idle thread repeatedly yields to itself. |
-| `fast_section_112` | `true` | Opens the 1-1-2 map animation archive during 1-1-1 and reuses its partition at the transition. |
+| `loading_optimization` | `true` | Controls cartridge DMA, idle yields, and the boot warning return optimization together. The Simplified Chinese menu label is 加载优化. |
+| `fast_section_112` | `true` | Independently opens the 1-1-2 map animation archive during 1-1-1 and reuses its partition at the transition. |
 
-`--accurate-load` disables the three loading patches for that run. The brightness setting is
-independent of loading speed.
+The combined patch controls three paths. [`loading_optimization.cpp`](../src/game/patches/loading_optimization.cpp)
+
+- Cartridge DMA completes sooner and retains the asynchronous interrupt and busy window.
+- The SH-4 idle skip advances to the next hardware event when the guest idle thread repeatedly
+  yields to itself.
+- During the 600-VBlank boot warning countdown, a guarded return avoids host C++ exception
+  unwinding when the same idle thread resumes on its own stack. This path keeps the guest clock
+  and countdown length intact.
+
+Turning off `loading_optimization` disables all three paths. With the patch enabled,
+`--accurate-load` restores hardware-rate cartridge DMA and disables the idle skip. The warning
+return optimization still applies because it preserves guest timing. The flag also disables
+the independent 1-1-2 preload for that run. The loading patches do not change the audio playback rate.
+
+For older configuration files, an explicit `loading_optimization` value takes precedence.
+If it is absent, any `false` among `fast_cart_dma`, `idle_skip`, and `warning_idle_return` disables
+the combined patch. Otherwise the combined patch stays enabled. Saving the menu configuration
+writes the new key. The existing `fast_section_112` setting carries over unchanged.
+
+To check the warning path, launch with the environment variable `DREAM_MSLUG6_WARNING_TRACE`
+set. Subtract the start VBlank from the end VBlank. The result should be 600 with the patch
+enabled or disabled. The trace reports deferred idle returns when the patch is active.
+The startup log also reports whether fast or hardware-rate cartridge DMA is in use.
+
+To check the independent preload, turn off `loading_optimization`, leave `fast_section_112`
+enabled, and launch with `DREAM_MSLUG6_112_TRACE` set. In 1-1-1, `archive ready` confirms that
+the preload finished. At the transition, `preloaded partition reused` confirms that 1-1-2
+used it.
 
 ## Where this build stands
 
