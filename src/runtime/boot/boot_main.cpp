@@ -14,7 +14,6 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -28,17 +27,12 @@
 #include "runtime/boot/boot_diagnostics.h"
 #include "runtime/boot/boot_machine.h"
 #include "runtime/boot/boot_video.h"
+#include "runtime/boot/boot_window.h"
 #include "runtime/boot/patches/patches.h"
 
 #ifdef DREAM_DEV_INTERPRETER
 #include "dream/runtime/devinterp/interpreter.h"
 #endif
-#ifdef DREAM_WITH_RENDERER
-namespace dream::render::vk {
-void sleep_precise_ns(std::uint64_t ns) noexcept;
-}  // namespace dream::render::vk
-#endif
-
 namespace {
 
 struct BootSession {
@@ -122,18 +116,9 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
     std::unique_ptr<Live> live;
     VideoQueue video;
     VideoSnapshots snapshots;
-    std::atomic<bool> close_requested{false};
-    std::atomic<bool> restart_requested{false};
-    std::atomic<bool> paused{false};
-    std::atomic<int> ui_test_frames{0};
-    std::atomic<int> ui_service_frames{0};
-    std::atomic<int> ui_coin_frames{0};
-    std::atomic<bool> ui_capture_req{false};
-    std::atomic<bool> ui_capture_cancel{false};
-    std::atomic<bool> ui_bindings_changed{false};
+    WindowRunState window_state;
     std::atomic<int> ui_blood_req{-1};
     std::function<void(std::uint64_t)> measure_vblank;
-    auto pacing_start = std::chrono::steady_clock::time_point{};
 
     using HostClock = std::chrono::steady_clock;
     HostClock::time_point first_measured{}, last_measured{};
@@ -214,7 +199,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
         machine.pvr.on_render = [&, previous_render](const std::vector<std::uint32_t>& stream) {
             if (previous_render)
                 previous_render(stream);
-            if (close_requested.load())
+            if (window_state.close_requested.load())
                 throw StopRun{"the window was closed"};
             if (std::getenv("DREAM_TA_SIZE_TRACE"))
                 std::fprintf(stderr, "render f=%llu words=%zu\n",
@@ -234,7 +219,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
                     if (!completed.get())
                         throw std::runtime_error("framebuffer writeback render failed");
                 } catch (const std::future_error&) {
-                    if (close_requested.load())
+                    if (window_state.close_requested.load())
                         throw StopRun{"the window was closed"};
                     throw;
                 }
@@ -248,20 +233,20 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
         auto previous_vblank = std::move(machine.sys.spg.on_vblank_out);
         machine.sys.spg.on_vblank_out = [&, previous_vblank, paused_for,
                                          last_blood_state]() mutable {
-            if (close_requested.load())
+            if (window_state.close_requested.load())
                 throw StopRun{"the window was closed"};
-            if (paused.load()) {
+            if (window_state.paused.load()) {
                 const auto p0 = std::chrono::steady_clock::now();
 #ifdef DREAM_WITH_AUDIO
                 machine.sink.set_paused(true);
 #endif
-                while (paused.load() && !close_requested.load())
+                while (window_state.paused.load() && !window_state.close_requested.load())
                     dream::render::vk::sleep_precise_ns(5'000'000);
 #ifdef DREAM_WITH_AUDIO
                 machine.sink.set_paused(false);
 #endif
                 paused_for += std::chrono::steady_clock::now() - p0;
-                if (close_requested.load())
+                if (window_state.close_requested.load())
                     throw StopRun{"the window was closed"};
             }
             if (previous_vblank)
@@ -283,18 +268,6 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
             bool coin1 = false, coin2 = false;
             dream::maple::ControllerState input2{};
             auto input1 = video.read_input(input2, coin1, coin2);
-            if (int t = ui_test_frames.load(); t > 0) {
-                ui_test_frames.compare_exchange_weak(t, t - 1);
-                input1.buttons &= static_cast<std::uint16_t>(~(1u << 15));
-            }
-            if (int s = ui_service_frames.load(); s > 0) {
-                ui_service_frames.compare_exchange_weak(s, s - 1);
-                input1.buttons &= static_cast<std::uint16_t>(~(1u << 14));
-            }
-            if (int c = ui_coin_frames.load(); c > 0) {
-                ui_coin_frames.compare_exchange_weak(c, c - 1);
-                coin1 = true;
-            }
             if (machine.replayed.empty() &&
                 (machine.scripted.empty() || machine.pad_ptr->state.buttons == 0xFFFFu)) {
                 machine.socd_p1.clean(input1);
@@ -313,7 +286,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
             const auto guest =
                 std::chrono::duration<double>(static_cast<double>(machine.sys.ctx.cycles) / 200e6);
             const auto target =
-                pacing_start + paused_for +
+                window_state.pacing_start + paused_for +
                 std::chrono::duration_cast<std::chrono::steady_clock::duration>(guest);
             const auto now = std::chrono::steady_clock::now();
             if (target > now && target - now < std::chrono::seconds(1)) {
@@ -391,180 +364,17 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
 
 #ifdef DREAM_WITH_RENDERER
     if (live) {
-        using dream::render::vk::ArcadeAction;
-        using dream::render::vk::Control;
-        std::atomic<bool> guest_done{false};
-        std::atomic<bool> video_failed{false};
-        std::atomic<bool> menu_open{false};
-        struct EventBridge {
-            Live* live;
-            std::atomic<bool>* menu_open;
-        } event_bridge{live.get(), &menu_open};
-        live->window.set_event_callback(
-            [](const void* ev, void* user) {
-                auto* b = static_cast<EventBridge*>(user);
-                if (b->menu_open->load() && !b->live->window.capturing())
-                    b->live->imgui.enqueue_sdl_event(ev);
-            },
-            &event_bridge);
-
-        auto apply_menu_actions = [&](const dream::render::vk::ImGuiOverlay::Actions& act) -> bool {
-            if (act.request_capture)
-                ui_capture_req.store(true);
-            if (act.cancel_capture)
-                ui_capture_cancel.store(true);
-            if (act.bindings_changed)
-                ui_bindings_changed.store(true);
-            if (act.crop_448p_changed)
-                live->set_crop_448p(act.crop_448p_value);
-            if (act.blood_violence_req >= 0)
-                ui_blood_req.store(act.blood_violence_req);
-            if (act.resume) {
-                menu_open.store(false);
-                live->rearm_escape = true;
-            }
-            if (act.restart) {
-                menu_open.store(false);
-                paused.store(false);
-                live->rearm_escape = true;
-                restart_requested = true;
-                close_requested = true;
-                video.close(true);
-                return false;
-            }
-            if (act.quit) {
-                close_requested = true;
-                video.close(true);
-                return false;
-            }
-            return true;
-        };
-
-        std::thread graphics, emulation;
-        try {
-            graphics = std::thread([&] {
-                try {
-                    VideoWork work;
-                    for (;;) {
-                        const auto st = video.take_or_timeout(work, paused.load() ? 16 : 50);
-                        if (st == VideoQueue::TakeStatus::Closed)
-                            break;
-                        if (st == VideoQueue::TakeStatus::Work) {
-                            if (auto* draw = std::get_if<VideoRender>(&work)) {
-                                const bool result = live->render(*draw);
-                                if (draw->done)
-                                    draw->done->set_value(result);
-                            } else if (!paused.load()) {
-                                const auto act = live->present(
-                                    std::get<VideoState>(work), video.guest_cycles.load(),
-                                    video.requests.exchange(0), menu_open.load());
-                                if (!apply_menu_actions(act))
-                                    break;
-                            }
-                        }
-                        if (paused.load() && !close_requested.load()) {
-                            const auto act =
-                                live->present_paused(menu_open.load(), video.requests.exchange(0));
-                            if (!apply_menu_actions(act))
-                                break;
-                        }
-                    }
-                } catch (...) {
-                    video_failed = true;
-                    close_requested = true;
-                    video.close(true);
-                }
-            });
-            pacing_start = std::chrono::steady_clock::now();
-            emulation = std::thread([&] {
-                run_guest();
-                video.close(soft_reset);
-                guest_done = true;
-            });
-            while (!guest_done.load() && !close_requested.load()) {
-                if (!live->window.poll()) {
-                    close_requested = true;
-                    video.close(true);
-                    break;
-                }
-                if (ui_capture_req.exchange(false))
-                    live->window.begin_capture();
-                if (ui_capture_cancel.exchange(false))
-                    live->window.cancel_capture();
-                dream::render::Binding cap{};
-                bool cap_cancelled = false;
-                if (live->window.take_capture(cap, cap_cancelled))
-                    live->imgui.finish_capture(cap, cap_cancelled);
-                if (ui_bindings_changed.exchange(false)) {
-                    live->window.set_arcade_input(live->imgui.take_arcade_input());
-                    if (!live->bindings_path.empty())
-                        live->save_arcade_input();
-                }
-
-                const bool is_cap = live->window.capturing() || live->imgui.is_capturing();
-                if (!is_cap && live->window.arcade_pressed(ArcadeAction::SysPause)) {
-                    paused.store(!paused.load());
-                    video.notify();
-                }
-                if (!is_cap && live->window.arcade_pressed(ArcadeAction::SysMenu)) {
-                    const bool next_menu = !menu_open.load();
-                    if (next_menu)
-                        live->imgui.reset_to_root();
-                    menu_open.store(next_menu);
-                    live->window.set_escape_quits(!next_menu);
-                    if (!next_menu)
-                        live->rearm_escape = true;
-                    video.notify();
-                } else if (menu_open.load() && !is_cap && live->window.pressed(Control::Back)) {
-                    if (!live->imgui.handle_back()) {
-                        menu_open.store(false);
-                        live->rearm_escape = true;
-                    }
-                    video.notify();
-                }
-                if (live->rearm_escape && !live->window.held(Control::Back)) {
-                    live->rearm_escape = false;
-                    live->window.set_escape_quits(!menu_open.load());
-                }
-
-                if (!is_cap) {
-                    if (live->window.arcade_pressed(ArcadeAction::SysToggleFps))
-                        video.requests.fetch_xor(VideoQueue::ToggleFps);
-                    if (live->window.arcade_pressed(ArcadeAction::SysScreenshot))
-                        video.requests.fetch_or(VideoQueue::Screenshot);
-                    if (live->window.pressed(Control::Capture))
-                        video.requests.fetch_or(VideoQueue::Capture);
-                }
-
-                if (!paused.load()) {
-                    dream::maple::ControllerState input1, input2;
-                    bool coin1 = false, coin2 = false;
-                    if (!menu_open.load())
-                        live->read_controls(input1, input2, coin1, coin2);
-                    video.publish_input(input1, input2, coin1, coin2);
-                }
-                dream::render::vk::sleep_precise_ns(2'000'000);
-            }
-        } catch (const std::exception& e) {
-            std::fprintf(stderr, "window thread: %s\n", e.what());
-            video_failed = true;
-            close_requested = true;
-            video.close(true);
-        }
-        paused.store(false);
-        live->window.set_event_callback(nullptr, nullptr);
-        if (emulation.joinable())
-            emulation.join();
-        if (graphics.joinable())
-            graphics.join();
-        if (restart_requested.load()) {
+        const auto result = run_window(*live, video, ui_blood_req, window_state, [&] {
+            run_guest();
+            return soft_reset;
+        });
+        if (result == WindowExit::Restart) {
             soft_reset = true;
             stop = "menu restart";
-        } else if (soft_reset && close_requested.load()) {
+        } else if (soft_reset && result == WindowExit::Closed) {
             soft_reset = false;
             stop = "the window was closed";
-        }
-        if (video_failed.load()) {
+        } else if (result == WindowExit::Failed) {
             stop = "window/render thread fault";
             rc = 1;
         }

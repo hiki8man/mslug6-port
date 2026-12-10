@@ -52,7 +52,7 @@ public:
     void set_config_path(std::string path);
     void save_config_toml() const;
     void finish_capture(const Binding& captured, bool cancelled);
-    bool is_capturing() const noexcept { return capturing_.kind != TargetKind::None; }
+    bool capture_pending() const;
     bool handle_back();
     void reset_to_root();
     ArcadeInputMap take_arcade_input() const;
@@ -81,6 +81,7 @@ private:
     void load_config_toml();
     void load_patches_from_file(const std::string& path);
 
+    bool is_capturing() const noexcept { return capturing_.kind != TargetKind::None; }
     void begin_or_toggle_capture(const Target& target, Actions& actions);
     void draw_system_input_page(Actions& actions, float scale);
     void draw_game_input_page(Actions& actions, float scale);

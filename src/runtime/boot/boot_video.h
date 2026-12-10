@@ -158,7 +158,6 @@ struct Live {
     bool show_fps = true;
     bool crop_448p = false;
     std::string bindings_path;
-    bool rearm_escape = false;
     std::uint64_t screenshot_at = 0, capture_at = 0;
     std::uint64_t screenshot_every = 0, screenshot_next = 0;
     std::chrono::steady_clock::time_point fps_mark{};

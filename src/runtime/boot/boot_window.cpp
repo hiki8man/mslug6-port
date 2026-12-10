@@ -1,0 +1,195 @@
+#include "runtime/boot/boot_window.h"
+
+#include <cstdio>
+#include <exception>
+#include <thread>
+
+#include "runtime/boot/boot_video.h"
+
+namespace dream::boot {
+
+WindowExit run_window(Live& live, VideoQueue& video, std::atomic<int>& blood_violence_request,
+                      WindowRunState& state, const std::function<bool()>& run_guest) {
+    using render::vk::ArcadeAction;
+    using render::vk::Control;
+    enum Action : unsigned {
+        Capture = 1,
+        CancelCapture = 2,
+        Bindings = 4,
+        Resume = 8,
+        Restart = 16,
+        Quit = 32
+    };
+    std::atomic<unsigned> actions{0};
+    std::atomic<bool> guest_done{false};
+    std::atomic<bool> video_failed{false};
+    std::atomic<bool> menu_open{false};
+    bool rearm_escape = false;
+    bool restart = false;
+
+    struct EventBridge {
+        Live& live;
+        const std::atomic<bool>& menu_open;
+    } event_bridge{live, menu_open};
+    live.window.set_escape_quits(true);
+    live.window.set_event_callback(
+        [](const void* ev, void* user) {
+            const auto& bridge = *static_cast<EventBridge*>(user);
+            if (bridge.menu_open.load() && !bridge.live.window.capturing())
+                bridge.live.imgui.enqueue_sdl_event(ev);
+        },
+        &event_bridge);
+
+    const auto request_close = [&] {
+        state.close_requested = true;
+        video.close(true);
+    };
+    const auto post_actions = [&](const render::vk::ImGuiOverlay::Actions& act) {
+        if (act.crop_448p_changed)
+            live.set_crop_448p(act.crop_448p_value);
+        if (act.blood_violence_req >= 0)
+            blood_violence_request.store(act.blood_violence_req);
+        unsigned pending = 0;
+        if (act.request_capture)
+            pending |= Capture;
+        if (act.cancel_capture)
+            pending |= CancelCapture;
+        if (act.bindings_changed)
+            pending |= Bindings;
+        if (act.resume)
+            pending |= Resume;
+        if (act.restart)
+            pending |= Restart;
+        if (act.quit)
+            pending |= Quit;
+        if (pending)
+            actions.fetch_or(pending);
+    };
+
+    const auto set_menu_open = [&](bool open) {
+        menu_open.store(open);
+        live.window.set_escape_quits(false);
+        rearm_escape = !open;
+        video.notify();
+    };
+
+    std::thread graphics, emulation;
+    try {
+        graphics = std::thread([&] {
+            try {
+                VideoWork work;
+                for (;;) {
+                    const auto status = video.take_or_timeout(work, state.paused.load() ? 16 : 50);
+                    if (status == VideoQueue::TakeStatus::Closed)
+                        break;
+                    if (status == VideoQueue::TakeStatus::Work) {
+                        if (auto* draw = std::get_if<VideoRender>(&work)) {
+                            const bool result = live.render(*draw);
+                            if (draw->done)
+                                draw->done->set_value(result);
+                        } else if (!state.paused.load()) {
+                            post_actions(
+                                live.present(std::get<VideoState>(work), video.guest_cycles.load(),
+                                             video.requests.exchange(0), menu_open.load()));
+                        }
+                    }
+                    if (state.paused.load() && !state.close_requested.load())
+                        post_actions(
+                            live.present_paused(menu_open.load(), video.requests.exchange(0)));
+                }
+            } catch (...) {
+                video_failed = true;
+                request_close();
+            }
+        });
+        state.pacing_start = std::chrono::steady_clock::now();
+        emulation = std::thread([&] {
+            video.close(run_guest());
+            guest_done = true;
+        });
+
+        while (!guest_done.load() && !state.close_requested.load()) {
+            const unsigned pending = actions.exchange(0);
+            if (pending & (Restart | Quit)) {
+                restart = (pending & Restart) != 0;
+                request_close();
+                break;
+            }
+            if (pending & Resume)
+                set_menu_open(false);
+            if (!live.window.poll()) {
+                request_close();
+                break;
+            }
+            if (pending & Capture)
+                live.window.begin_capture();
+            if (pending & CancelCapture)
+                live.window.cancel_capture();
+            render::Binding cap{};
+            bool cap_cancelled = false;
+            if (live.window.take_capture(cap, cap_cancelled))
+                live.imgui.finish_capture(cap, cap_cancelled);
+            if (pending & Bindings) {
+                live.window.set_arcade_input(live.imgui.take_arcade_input());
+                if (!live.bindings_path.empty())
+                    live.save_arcade_input();
+            }
+
+            const bool capturing = live.window.capturing() || live.imgui.capture_pending();
+            if (!capturing && live.window.arcade_pressed(ArcadeAction::SysPause)) {
+                state.paused.store(!state.paused.load());
+                video.notify();
+            }
+            if (!capturing && live.window.arcade_pressed(ArcadeAction::SysMenu)) {
+                const bool open = !menu_open.load();
+                if (open)
+                    live.imgui.reset_to_root();
+                set_menu_open(open);
+            } else if (menu_open.load() && !capturing && live.window.pressed(Control::Back)) {
+                if (!live.imgui.handle_back())
+                    set_menu_open(false);
+                else
+                    video.notify();
+            }
+            if (rearm_escape && !live.window.held(Control::Back)) {
+                rearm_escape = false;
+                live.window.set_escape_quits(true);
+            }
+
+            if (!capturing) {
+                if (live.window.arcade_pressed(ArcadeAction::SysToggleFps))
+                    video.requests.fetch_xor(VideoQueue::ToggleFps);
+                if (live.window.arcade_pressed(ArcadeAction::SysScreenshot))
+                    video.requests.fetch_or(VideoQueue::Screenshot);
+                if (live.window.pressed(Control::Capture))
+                    video.requests.fetch_or(VideoQueue::Capture);
+            }
+            if (!state.paused.load()) {
+                maple::ControllerState input1, input2;
+                bool coin1 = false, coin2 = false;
+                if (!menu_open.load())
+                    live.read_controls(input1, input2, coin1, coin2);
+                video.publish_input(input1, input2, coin1, coin2);
+            }
+            render::vk::sleep_precise_ns(2'000'000);
+        }
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "window thread: %s\n", e.what());
+        video_failed = true;
+        request_close();
+    }
+
+    state.paused.store(false);
+    live.window.set_event_callback(nullptr, nullptr);
+    if (emulation.joinable())
+        emulation.join();
+    if (graphics.joinable())
+        graphics.join();
+    if (video_failed.load())
+        return WindowExit::Failed;
+    if (restart)
+        return WindowExit::Restart;
+    return state.close_requested.load() ? WindowExit::Closed : WindowExit::GuestStopped;
+}
+
+}  // namespace dream::boot

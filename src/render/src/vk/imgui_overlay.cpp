@@ -300,6 +300,11 @@ void ImGuiOverlay::sync_blood_violence(bool enabled) {
     }
 }
 
+bool ImGuiOverlay::capture_pending() const {
+    std::lock_guard lock(mutex_);
+    return is_capturing();
+}
+
 bool ImGuiOverlay::crop_448p() const {
     std::lock_guard lock(mutex_);
     return crop_448p_;
