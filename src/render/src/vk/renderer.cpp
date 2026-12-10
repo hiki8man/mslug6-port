@@ -93,7 +93,7 @@ struct PushConstants {
     float alpha_ref;
     float texture_step;
     float padding;  // the shaders' vec4 starts on a 16-byte boundary
-    float clip[4];     // the user clip rectangle in guest pixels: x0, y0, x1, y1
+    float clip[4];  // the user clip rectangle in guest pixels: x0, y0, x1, y1
     std::int32_t clip_mode;
     alignas(16) float texture_uv_bounds[4];
 };

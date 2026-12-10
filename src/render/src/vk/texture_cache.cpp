@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "dream/render/tsp.h"
+
 #include "sprite_xbrz_comp.h"
 
 namespace dream::render::vk {
@@ -62,7 +63,8 @@ public:
         }
         const VkDeviceSize cap = std::max(kChunkSize, aligned_bytes);
         HostBuffer fresh;
-        if (!fresh.ensure(ctx, cap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT))
+        if (!fresh.ensure(ctx, cap,
+                          VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT))
             return false;
         chunks_.push_back(std::move(fresh));
         HostBuffer& c = chunks_.back();
@@ -496,8 +498,7 @@ bool TextureCache::read_sprite_tile(const TextureInfo& info, unsigned x, unsigne
 }
 
 void TextureCache::clear_scaled_sprites() {
-    for (auto& [key, entry] : scaled_sprites_)
-        free_entry(entry);
+    for (auto& [key, entry] : scaled_sprites_) free_entry(entry);
     scaled_sprites_.clear();
     scaled_sprite_bytes_ = 0;
     sprite_cache_full_ = false;
@@ -511,7 +512,8 @@ bool TextureCache::bind_image(Entry& entry) {
     allocate.pSetLayouts = &layout_;
     if (vkAllocateDescriptorSets(ctx_->device(), &allocate, &entry.set) != VK_SUCCESS)
         return false;
-    VkDescriptorImageInfo image{entry.sampler, entry.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo image{entry.sampler, entry.view,
+                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     write.dstSet = entry.set;
     write.descriptorCount = 1;
@@ -611,7 +613,8 @@ VkPipeline TextureCache::create_sprite_pipeline(std::uint32_t scale) const {
     pipeline.stage.pSpecializationInfo = &specialization;
     pipeline.layout = sprite_pipeline_layout_;
     VkPipeline handle = VK_NULL_HANDLE;
-    const auto result = vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &pipeline, nullptr, &handle);
+    const auto result =
+        vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &pipeline, nullptr, &handle);
     vkDestroyShaderModule(dev, module, nullptr);
     return result == VK_SUCCESS ? handle : VK_NULL_HANDLE;
 }
@@ -622,14 +625,19 @@ VkDescriptorSet TextureCache::find_scaled_sprite(std::uint64_t key) const noexce
 }
 
 TextureCache::SpriteCacheStats TextureCache::sprite_cache_stats() const noexcept {
-    return {sprite_scale_, sprite_start_bytes_, scaled_sprite_bytes_,
-            sprite_byte_limit(sprite_scale_), scaled_sprites_.size(), kMaxSpriteImages,
-            sprite_dispatches - sprite_start_dispatches_, sprite_reset_after_limit_};
+    return {sprite_scale_,
+            sprite_start_bytes_,
+            scaled_sprite_bytes_,
+            sprite_byte_limit(sprite_scale_),
+            scaled_sprites_.size(),
+            kMaxSpriteImages,
+            sprite_dispatches - sprite_start_dispatches_,
+            sprite_reset_after_limit_};
 }
 
-TextureCache::SpriteScaleResult TextureCache::scale_sprite(
-    VkCommandBuffer cmd, std::uint64_t key, unsigned width, unsigned height,
-    std::span<const std::uint32_t> pixels) {
+TextureCache::SpriteScaleResult TextureCache::scale_sprite(VkCommandBuffer cmd, std::uint64_t key,
+                                                           unsigned width, unsigned height,
+                                                           std::span<const std::uint32_t> pixels) {
     if (!sprite_pipeline_)
         return {VK_NULL_HANDLE, SpriteFallback::NoPipeline};
     const auto budget = sprite_byte_limit(sprite_scale_);
@@ -698,8 +706,9 @@ TextureCache::SpriteScaleResult TextureCache::scale_sprite(
     image.image = entry.image;
     image.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     image.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &image);
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                         &image);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sprite_pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sprite_pipeline_layout_, 0, 1,
                             &compute_set, 0, nullptr);
@@ -712,7 +721,8 @@ TextureCache::SpriteScaleResult TextureCache::scale_sprite(
     image.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     image.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &image);
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                         &image);
 
     ++sprite_dispatches;
     scaled_sprite_bytes_ += bytes;

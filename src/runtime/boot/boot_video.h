@@ -24,6 +24,7 @@
 #include "dream/render/vk/window.h"
 #include "dream/runtime/maple/maple.h"
 #include "dream/runtime/mem/dc_memory.h"
+
 #include "runtime/boot/patches/patches.h"
 
 namespace dream::boot {

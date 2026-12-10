@@ -141,7 +141,7 @@ void Patches::on_display_render(std::uint64_t frame) {
 }
 
 void Patches::on_texture_decoded(const render::TextureInfo& texture, std::uint64_t content_hash,
-                                std::span<std::uint32_t> pixels) const {
+                                 std::span<std::uint32_t> pixels) const {
     for (const auto& patch : patches_) patch->on_texture_decoded(texture, content_hash, pixels);
 }
 

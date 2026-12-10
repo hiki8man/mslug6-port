@@ -113,21 +113,21 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
         !opt.dump_ta.empty() && opt.dump_ta_at_frame && std::getenv("DREAM_DUMP_SPRITE_TAGS")) {
         game.enable_sprite_tags(true);
         auto dump = std::move(machine.pvr.on_render);
-        machine.pvr.on_render =
-            [&, dump = std::move(dump), captured = false](const auto& stream) mutable {
-                if (dump)
-                    dump(stream);
-                if (captured || machine.sys.spg.frames() < opt.dump_ta_at_frame)
-                    return;
-                captured = true;
-                const auto tags = game.capture_sprite_tags(stream);
-                const auto path = opt.dump_ta + ".sprites";
-                if (auto* file = std::fopen(path.c_str(), "wb")) {
-                    if (!tags.empty())
-                        std::fwrite(tags.data(), sizeof(std::uint32_t), tags.size(), file);
-                    std::fclose(file);
-                }
-            };
+        machine.pvr.on_render = [&, dump = std::move(dump),
+                                 captured = false](const auto& stream) mutable {
+            if (dump)
+                dump(stream);
+            if (captured || machine.sys.spg.frames() < opt.dump_ta_at_frame)
+                return;
+            captured = true;
+            const auto tags = game.capture_sprite_tags(stream);
+            const auto path = opt.dump_ta + ".sprites";
+            if (auto* file = std::fopen(path.c_str(), "wb")) {
+                if (!tags.empty())
+                    std::fwrite(tags.data(), sizeof(std::uint32_t), tags.size(), file);
+                std::fclose(file);
+            }
+        };
     }
 
     std::unique_ptr<ArcadeSettings> arcade;
@@ -167,8 +167,8 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
         live->show_fps = session.show_fps.value_or(opt.start_with_fps);
         live->shot_presented = opt.shot_presented;
         live->window.set_present_mode(opt.present_mode);
-        if (!live->start(opt.scale_steps, opt.validation, cfg.title.empty() ? game.title : cfg.title,
-                         patches)) {
+        if (!live->start(opt.scale_steps, opt.validation,
+                         cfg.title.empty() ? game.title : cfg.title, patches)) {
             std::fprintf(stderr, "window: %s\n", live->error.c_str());
             return 2;
         }
@@ -235,8 +235,8 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
                 std::fprintf(stderr, "render f=%llu words=%zu\n",
                              (unsigned long long)machine.sys.spg.frames(), stream.size());
             const bool to_texture = (machine.pvr.reg(0x060) & 0x01000000u) != 0;
-            VideoRender job{snapshot(), stream, machine.pvr.reg(0x060) & 0x00FFFFFFu,
-                            nullptr, {}, {}, {}};
+            VideoRender job{snapshot(), stream, machine.pvr.reg(0x060) & 0x00FFFFFFu, nullptr, {},
+                            {},         {}};
             if (!to_texture)
                 job.background_patches = patches.capture_render_background(machine.sys);
             if (!to_texture && !opt.writeback && profile_matches && game.capture_sprite_tags)

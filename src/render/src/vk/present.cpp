@@ -363,9 +363,7 @@ bool Presenter::bind_external(VkImageView view, std::uint32_t width, std::uint32
         return false;
     // Each view keeps its own descriptor so this never rewrites a set in a pending command buffer.
     auto image = std::find_if(external_images_.begin(), external_images_.end(),
-                              [view](const ExternalImage& entry) {
-                                  return entry.view == view;
-                              });
+                              [view](const ExternalImage& entry) { return entry.view == view; });
     if (image == external_images_.end())
         image = std::find_if(external_images_.begin(), external_images_.end(),
                              [](const ExternalImage& entry) { return !entry.view; });
@@ -392,10 +390,9 @@ bool Presenter::bind_external(VkImageView view, std::uint32_t width, std::uint32
 }
 
 void Presenter::release_external(VkImageView view) noexcept {
-    const auto image = std::find_if(external_images_.begin(), external_images_.end(),
-                                    [view](const ExternalImage& entry) {
-                                        return entry.view == view;
-                                    });
+    const auto image =
+        std::find_if(external_images_.begin(), external_images_.end(),
+                     [view](const ExternalImage& entry) { return entry.view == view; });
     if (image == external_images_.end())
         return;
     if (ext_set_ == image->set)
@@ -429,8 +426,8 @@ bool Presenter::create_filter() {
     const VkSubpassDependency deps[] = {
         {VK_SUBPASS_EXTERNAL, 0,
          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0},
+         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0},
         {0, VK_SUBPASS_EXTERNAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
          VK_ACCESS_SHADER_READ_BIT, 0},
@@ -513,7 +510,8 @@ void Presenter::destroy_filter() {
     filter_.failed = false;
 }
 
-void Presenter::prepare_filter(VkCommandBuffer cmd, VkExtent2D guest, std::uint64_t source_revision) {
+void Presenter::prepare_filter(VkCommandBuffer cmd, VkExtent2D guest,
+                               std::uint64_t source_revision) {
     filter_.ready = false;
     if (!scale_hq_2x || filter_.failed || !(ext_set_ || uploaded_))
         return;
@@ -544,11 +542,13 @@ void Presenter::prepare_filter(VkCommandBuffer cmd, VkExtent2D guest, std::uint6
     begin.renderArea = area;
     vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
     const VkViewport viewport{
-        0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f};
+        0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height),
+        0.0f, 1.0f};
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &area);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, filter_.pipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &source, 0, nullptr);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &source, 0,
+                            nullptr);
     const float texel[] = {1.0f / viewport.width, 1.0f / viewport.height};
     vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof texel, texel);
     vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -563,7 +563,8 @@ bool Presenter::draw(VkCommandBuffer cmd, VkExtent2D target, VkExtent2D guest,
     const bool ready = ext_set_ || uploaded_;
     const bool filtered = scale_hq_2x && filter_.ready;
     const std::uint32_t src_w = filtered ? filter_.extent.width : (ext_set_ ? ext_width_ : width_);
-    const std::uint32_t src_h = filtered ? filter_.extent.height : (ext_set_ ? ext_height_ : height_);
+    const std::uint32_t src_h =
+        filtered ? filter_.extent.height : (ext_set_ ? ext_height_ : height_);
     if (!ready || !pipeline_ || src_w == 0 || src_h == 0)
         return false;
     const auto rect = fit_presentation(target.width, target.height, guest.width, guest.height);

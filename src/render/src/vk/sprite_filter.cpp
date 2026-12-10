@@ -169,8 +169,7 @@ void Renderer::prepare_sprites(VkCommandBuffer upload, const Frame& frame) {
                     }
             }
             if (!valid) {
-                for (const auto& tile : part.tiles)
-                    record_fallback(*tile.poly, Fallback::TileRead);
+                for (const auto& tile : part.tiles) record_fallback(*tile.poly, Fallback::TileRead);
                 continue;
             }
             // Hash source pixels, including the decoded palette. Object positions, camera

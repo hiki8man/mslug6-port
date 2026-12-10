@@ -25,19 +25,32 @@ namespace {
 const char* sprite_fallback_name(render::vk::TextureCache::SpriteFallback reason) {
     using Fallback = render::vk::TextureCache::SpriteFallback;
     switch (reason) {
-        case Fallback::None: return "none";
-        case Fallback::TileLayout: return "tile_layout";
-        case Fallback::QuadGeometry: return "quad_geometry";
-        case Fallback::TileRead: return "tile_read";
-        case Fallback::NoPipeline: return "pipeline_unavailable";
-        case Fallback::ImageTooLarge: return "image_exceeds_byte_limit";
-        case Fallback::CacheByteLimit: return "cache_byte_limit";
-        case Fallback::CacheEntryLimit: return "cache_entry_limit";
-        case Fallback::StagingAllocation: return "staging_allocation";
-        case Fallback::ComputeDescriptor: return "compute_descriptor";
-        case Fallback::SamplerCreation: return "sampler_creation";
-        case Fallback::ImageAllocation: return "image_allocation";
-        case Fallback::SampledDescriptor: return "sampled_descriptor";
+        case Fallback::None:
+            return "none";
+        case Fallback::TileLayout:
+            return "tile_layout";
+        case Fallback::QuadGeometry:
+            return "quad_geometry";
+        case Fallback::TileRead:
+            return "tile_read";
+        case Fallback::NoPipeline:
+            return "pipeline_unavailable";
+        case Fallback::ImageTooLarge:
+            return "image_exceeds_byte_limit";
+        case Fallback::CacheByteLimit:
+            return "cache_byte_limit";
+        case Fallback::CacheEntryLimit:
+            return "cache_entry_limit";
+        case Fallback::StagingAllocation:
+            return "staging_allocation";
+        case Fallback::ComputeDescriptor:
+            return "compute_descriptor";
+        case Fallback::SamplerCreation:
+            return "sampler_creation";
+        case Fallback::ImageAllocation:
+            return "image_allocation";
+        case Fallback::SampledDescriptor:
+            return "sampled_descriptor";
     }
     return "unknown";
 }
@@ -246,11 +259,11 @@ bool Live::start(unsigned scale_steps, bool validation, const std::string& title
         return false;
     }
     imgui.init(window);
-    renderer.textures().set_texture_transform(
-        [&patches](const render::TextureInfo& texture, std::uint64_t content_hash,
-                   std::span<std::uint32_t> pixels) {
-            patches.on_texture_decoded(texture, content_hash, pixels);
-        });
+    renderer.textures().set_texture_transform([&patches](const render::TextureInfo& texture,
+                                                         std::uint64_t content_hash,
+                                                         std::span<std::uint32_t> pixels) {
+        patches.on_texture_decoded(texture, content_hash, pixels);
+    });
     renderer.set_memory(vram_.data(), vram_.size(), nullptr,
                         dream::render::PaletteFormat::Argb1555);
     std::printf("window: %s\n", window.context().caps().device_name.c_str());
@@ -303,14 +316,16 @@ bool Live::render(VideoRender& job) {
     decoder.reset();
     decoder.feed_stream(stream.data(), stream.size(), job.sprite_groups);
     auto& frame = decoder.frame();
-    const bool has_background = dream::render::add_background(frame, regs, vram_.data(), vram_.size());
+    const bool has_background =
+        dream::render::add_background(frame, regs, vram_.data(), vram_.size());
     if (has_background)
         ++backgrounds;
 
     std::function<void()> textures_ready;
     if (has_background && !job.background_patches.empty()) {
         textures_ready = [&] {
-            const auto& opaque = frame.lists[static_cast<unsigned>(dream::render::ListType::Opaque)];
+            const auto& opaque =
+                frame.lists[static_cast<unsigned>(dream::render::ListType::Opaque)];
             Patches::on_render_background(job.background_patches, frame, opaque.front(), renderer);
         };
     }
@@ -341,13 +356,14 @@ bool Live::render(VideoRender& job) {
     std::unique_ptr<render::vk::Offscreen> resized;
     if (slot) {
         const auto extent = window.extent();
-        const auto viewport = render::fit_presentation(
-            extent.width, extent.height, kGuestWidth, crop_448p ? 448u : kGuestHeight);
-        const auto steps = video_filter_ == VideoFilter::ScaleHq2x
-                               ? 2u
-                               : render::render_scale_steps(
-                                     viewport.width, kGuestWidth,
-                                     video_filter_ == VideoFilter::SpriteXbrzAuto, fixed_scale_steps_);
+        const auto viewport = render::fit_presentation(extent.width, extent.height, kGuestWidth,
+                                                       crop_448p ? 448u : kGuestHeight);
+        const auto steps =
+            video_filter_ == VideoFilter::ScaleHq2x
+                ? 2u
+                : render::render_scale_steps(viewport.width, kGuestWidth,
+                                             video_filter_ == VideoFilter::SpriteXbrzAuto,
+                                             fixed_scale_steps_);
         const auto width = kGuestWidth * steps / 2;
         const auto height = kGuestHeight * steps / 2;
         draw_image = slot->image.get();
@@ -366,8 +382,10 @@ bool Live::render(VideoRender& job) {
             }
         }
         if (xbrz_requested && !job.sprite_groups.empty()) {
-            requested_sprite_level = render::sprite_xbrz_scale(viewport, draw_image->width(), kGuestWidth);
-            renderer.sprite_xbrz = renderer.textures().prepare_sprite_filter(requested_sprite_level);
+            requested_sprite_level =
+                render::sprite_xbrz_scale(viewport, draw_image->width(), kGuestWidth);
+            renderer.sprite_xbrz =
+                renderer.textures().prepare_sprite_filter(requested_sprite_level);
             if (!renderer.sprite_xbrz)
                 set_video_filter(VideoFilter::Original);
         }
@@ -793,28 +811,34 @@ void Live::capture(const VideoState& display) {
         if (shown_target_) {
             const auto& target = *shown_target_;
             const auto& cache = target.sprite_cache;
-            const auto tagged = std::count_if(target.sprite_groups.begin(), target.sprite_groups.end(),
-                                              [](std::uint32_t group) { return group != 0; });
+            const auto tagged =
+                std::count_if(target.sprite_groups.begin(), target.sprite_groups.end(),
+                              [](std::uint32_t group) { return group != 0; });
             const char* status = "disabled";
             if (target.active_sprite_level != 0)
                 status = target.active_sprite_level == target.requested_sprite_level
-                             ? "active" : "lower_level_pipeline";
+                             ? "active"
+                             : "lower_level_pipeline";
             else if (target.xbrz_requested)
                 status = target.requested_sprite_level ? "pipeline_unavailable" : "no_tagged_draws";
-            std::fprintf(f, "xBRZ: %s, render guest frame %llu, requested LV%u, active LV%u, "
-                            "%zu tagged packets, %zu filtered quads, %zu fallback quads\n",
+            std::fprintf(f,
+                         "xBRZ: %s, render guest frame %llu, requested LV%u, active LV%u, "
+                         "%zu tagged packets, %zu filtered quads, %zu fallback quads\n",
                          status, static_cast<unsigned long long>(target.guest_frame),
                          target.requested_sprite_level, target.active_sprite_level,
                          static_cast<std::size_t>(tagged), target.filtered_sprite_quads,
                          target.sprite_fallbacks.size());
-            std::fprintf(f, "xBRZ cache: resident LV%u, %zu -> %zu / %zu RGBA bytes, "
-                            "%zu / %zu entries, %llu uploads, reset after limit: %s\n",
-                         cache.level, cache.start_bytes, cache.bytes, cache.byte_limit, cache.entries,
-                         cache.entry_limit, static_cast<unsigned long long>(cache.uploads),
+            std::fprintf(f,
+                         "xBRZ cache: resident LV%u, %zu -> %zu / %zu RGBA bytes, "
+                         "%zu / %zu entries, %llu uploads, reset after limit: %s\n",
+                         cache.level, cache.start_bytes, cache.bytes, cache.byte_limit,
+                         cache.entries, cache.entry_limit,
+                         static_cast<unsigned long long>(cache.uploads),
                          cache.reset_after_limit ? "yes" : "no");
             for (const auto& fallback : target.sprite_fallbacks) {
-                std::fprintf(f, "xBRZ fallback: %s, vertex %u, group %u, TCW 0x%08x, "
-                                "requested RGBA bytes %zu\n",
+                std::fprintf(f,
+                             "xBRZ fallback: %s, vertex %u, group %u, TCW 0x%08x, "
+                             "requested RGBA bytes %zu\n",
                              sprite_fallback_name(fallback.reason), fallback.first_vertex,
                              fallback.group, fallback.tcw, fallback.requested_bytes);
             }

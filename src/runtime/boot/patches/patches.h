@@ -28,7 +28,7 @@ struct TextureInfo;
 namespace vk {
 class Renderer;
 }
-}
+}  // namespace render
 }  // namespace dream
 
 namespace dream::boot {

@@ -1167,8 +1167,10 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
                 ImGui::Separator();
                 ImGui::Spacing();
 
-                const auto filter = available_video_filter(video_filter_, sprite_filters_available_);
-                const auto current = std::ranges::find(kVideoFilters, filter, &VideoFilterOption::mode);
+                const auto filter =
+                    available_video_filter(video_filter_, sprite_filters_available_);
+                const auto current =
+                    std::ranges::find(kVideoFilters, filter, &VideoFilterOption::mode);
                 bool foc_filter = false;
                 const bool click_filter =
                     mame_row("##video_filter", dream::i18n::tr("video.filter"), scale,
@@ -1180,7 +1182,8 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
                     auto next = static_cast<std::size_t>(current - kVideoFilters.begin());
                     do {
                         next = (next + (left_filter ? count - 1 : 1)) % count;
-                    } while (!sprite_filters_available_ && uses_sprite_tags(kVideoFilters[next].mode));
+                    } while (!sprite_filters_available_ &&
+                             uses_sprite_tags(kVideoFilters[next].mode));
                     video_filter_ = kVideoFilters[next].mode;
                     save_config_toml();
                     actions.video_filter = video_filter_;

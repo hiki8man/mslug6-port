@@ -42,13 +42,14 @@ constexpr PresentationRect fit_presentation(std::uint32_t target_width, std::uin
 
 // Two steps equal the guest's native size. Round down to the requested half or whole step
 // and preserve the guest's native resolution when the window is smaller.
-constexpr unsigned render_scale_steps(std::uint32_t viewport_width,
-                                      std::uint32_t guest_width, bool half_steps,
-                                      unsigned fixed_steps = 0) noexcept {
+constexpr unsigned render_scale_steps(std::uint32_t viewport_width, std::uint32_t guest_width,
+                                      bool half_steps, unsigned fixed_steps = 0) noexcept {
     unsigned steps = fixed_steps;
     if (!steps) {
-        const auto viewport_steps = guest_width ? std::uint64_t{viewport_width} * 2 / guest_width : 2;
-        steps = static_cast<unsigned>(std::clamp(viewport_steps, std::uint64_t{2}, std::uint64_t{8}));
+        const auto viewport_steps =
+            guest_width ? std::uint64_t{viewport_width} * 2 / guest_width : 2;
+        steps =
+            static_cast<unsigned>(std::clamp(viewport_steps, std::uint64_t{2}, std::uint64_t{8}));
     }
     return half_steps ? steps : steps - steps % 2;
 }

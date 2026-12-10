@@ -72,8 +72,8 @@ TEST_CASE("sprite xBRZ: fitted viewport and render target both limit the level")
     using dream::render::sprite_xbrz_scale;
     constexpr auto scale = [](unsigned width, unsigned height, unsigned render_width,
                               unsigned guest_height = 480) {
-        return sprite_xbrz_scale(fit_presentation(width, height, 640, guest_height),
-                                 render_width, 640);
+        return sprite_xbrz_scale(fit_presentation(width, height, 640, guest_height), render_width,
+                                 640);
     };
     CHECK(scale(960, 720, 1920) == 3);
     CHECK(scale(1152, 864, 960) == 3);
