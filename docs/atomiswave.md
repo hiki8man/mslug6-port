@@ -74,12 +74,11 @@ original TEST menu's records in Atomiswave SRAM. The selected row shows when a s
 
 | Group | Options | When the change takes effect |
 |---|---|---|
-| Game | Blood & Violence | Immediately for new effects. |
 | Game | Starting Lives, Difficulty, Play Time | When the game initializes a newly started player. |
 | Game | Allow Continue | At the next continue check. |
-| System | Sound Volume | Immediately. |
+| Game | Blood & Violence | Immediately for new effects. |
+| System | Game Language (Japanese or English) | After restarting the game. |
 | System | Advertise Sound | When the game checks whether to play sound in an attract demo. |
-| System | Area, Game Language (Japanese or English) | After restarting the game. |
 | Coin | Free Play | After restarting the game. |
 
 ## Metal Slug 6 patches

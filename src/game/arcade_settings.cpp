@@ -19,20 +19,16 @@ namespace {
 using Group = ArcadeSettingGroup;
 
 constexpr std::array kToggle{"arcade.off", "arcade.on"};
-constexpr std::array kAreas{"arcade.japan", "arcade.north_america", "arcade.europe",
-                            "arcade.other"};
 constexpr std::array kLanguages{"arcade.japanese", "arcade.english"};
 constexpr std::array kEntries{
-    ArcadeSettingEntry{Group::Game, "arcade.violence", "arcade.now", 0, 1, 1, kToggle},
     ArcadeSettingEntry{Group::Game, "arcade.hero", "arcade.next_game", 1, 99},
     ArcadeSettingEntry{Group::Game, "arcade.difficulty", "arcade.next_game", 1, 8},
     ArcadeSettingEntry{
         Group::Game, "arcade.time", "arcade.next_game", 60, 90, 10, {}, "arcade.seconds"},
     ArcadeSettingEntry{Group::Game, "arcade.continue", "arcade.next_continue", 0, 1, 1, kToggle},
-    ArcadeSettingEntry{Group::System, "arcade.area", "arcade.restart", 0, 3, 1, kAreas},
+    ArcadeSettingEntry{Group::Game, "arcade.violence", "arcade.now", 0, 1, 1, kToggle},
     ArcadeSettingEntry{Group::System, "arcade.language", "arcade.restart", 0, 1, 1, kLanguages},
     ArcadeSettingEntry{Group::System, "arcade.attract", "arcade.next_demo", 0, 1, 1, kToggle},
-    ArcadeSettingEntry{Group::System, "arcade.volume", "arcade.now", 0, 15},
     ArcadeSettingEntry{Group::Coin, "arcade.free_play", "arcade.restart", 0, 1, 1, kToggle},
 };
 
@@ -57,20 +53,17 @@ struct Field {
     std::uint32_t live = 0;
     int encoded_first = 0;
     int encoded_step = 1;
-    std::uint32_t apply = 0;
 };
 
 // The TEST menus write these fields before calling their respective Save & Exit routines.
 constexpr std::array kFields{
-    Field{kGameRecord + 5, kLiveViolence},
     Field{kGameRecord, 0, 1},
     Field{kGameRecord + 2},
     Field{kGameRecord + 3},
     Field{kGameRecord + 1, kLiveContinue},
-    Field{kSystemRecord + 1},
+    Field{kGameRecord + 5, kLiveViolence},
     Field{kSavedLanguage},
     Field{kSystemRecord, kLiveDemoSound, 1, -1},
-    Field{kSystemRecord + 4, 0, 0, 1, 0x8c015148u},
     Field{kCoinBackup},
 };
 static_assert(kFields.size() == kEntries.size());
@@ -148,8 +141,6 @@ bool save_setting(System& sys, const ArcadeSettingChange& change) {
         invoke(sys, 0x8c1d7488u, 0);
     if (field.live)
         memory.write8(field.live, static_cast<std::uint8_t>(change.value));
-    if (field.apply)
-        invoke(sys, field.apply, raw);
     return true;
 }
 
