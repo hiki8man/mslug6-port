@@ -21,9 +21,7 @@ using Group = ArcadeSettingGroup;
 constexpr std::array kToggle{"arcade.off", "arcade.on"};
 constexpr std::array kAreas{"arcade.japan", "arcade.north_america", "arcade.europe",
                             "arcade.other"};
-constexpr std::array kLanguages{"arcade.japanese",   "arcade.english", "arcade.spanish",
-                                "arcade.portuguese", "arcade.italian", "arcade.zh_cn",
-                                "arcade.zh_tw"};
+constexpr std::array kLanguages{"arcade.japanese", "arcade.english"};
 constexpr std::array kEntries{
     ArcadeSettingEntry{Group::Game, "arcade.violence", "arcade.now", 0, 1, 1, kToggle},
     ArcadeSettingEntry{Group::Game, "arcade.hero", "arcade.next_game", 1, 99},
@@ -32,7 +30,7 @@ constexpr std::array kEntries{
         Group::Game, "arcade.time", "arcade.next_game", 60, 90, 10, {}, "arcade.seconds"},
     ArcadeSettingEntry{Group::Game, "arcade.continue", "arcade.next_continue", 0, 1, 1, kToggle},
     ArcadeSettingEntry{Group::System, "arcade.area", "arcade.restart", 0, 3, 1, kAreas},
-    ArcadeSettingEntry{Group::System, "arcade.language", "arcade.restart", 0, 6, 1, kLanguages},
+    ArcadeSettingEntry{Group::System, "arcade.language", "arcade.restart", 0, 1, 1, kLanguages},
     ArcadeSettingEntry{Group::System, "arcade.attract", "arcade.next_demo", 0, 1, 1, kToggle},
     ArcadeSettingEntry{Group::System, "arcade.volume", "arcade.now", 0, 15},
     ArcadeSettingEntry{Group::Coin, "arcade.free_play", "arcade.restart", 0, 1, 1, kToggle},
@@ -42,6 +40,7 @@ constexpr std::uint32_t kGameRecord = 0x8ce93444u;
 constexpr std::uint32_t kGameRecordSize = 26;
 constexpr std::uint32_t kGameSlotSize = 0x8cea1958u;
 constexpr std::uint32_t kSystemRecord = 0x8ceb9eb4u;
+constexpr std::uint32_t kSavedLanguage = kSystemRecord + 2;
 constexpr std::uint32_t kCoinMode = 0x8ceb9d90u;
 constexpr std::uint32_t kCoinModeConfig = 0x8ceb9d18u;
 constexpr std::uint32_t kCoinBackup = 0xa0200120u;
@@ -69,7 +68,7 @@ constexpr std::array kFields{
     Field{kGameRecord + 3},
     Field{kGameRecord + 1, kLiveContinue},
     Field{kSystemRecord + 1},
-    Field{kSystemRecord + 2},
+    Field{kSavedLanguage},
     Field{kSystemRecord, kLiveDemoSound, 1, -1},
     Field{kSystemRecord + 4, 0, 0, 1, 0x8c015148u},
     Field{kCoinBackup},
@@ -93,6 +92,9 @@ int read_setting(Memory& memory, std::size_t index) {
     const int code = memory.read8(field.address);
     if (entry.group == Group::Coin)
         return code == 1;
+    // At startup Metal Slug 6 uses Japanese for 0 and English for all other BIOS language codes.
+    if (field.address == kSavedLanguage)
+        return code != 0;
     const int value = entry.first + (code - field.encoded_first) * field.encoded_step * entry.step;
     return value >= entry.first && value <= entry.last ? value : -1;
 }
