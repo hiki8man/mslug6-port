@@ -133,6 +133,7 @@ void DisplayList::reset() {
     frame_.clear();
     list_ = kListCount;
     current_ = Polygon{};
+    sprite_group_ = 0;
     header_active_ = false;
     pending_ = Pending::None;
     face_base_ = 0xFFFFFFFFu;
@@ -151,8 +152,13 @@ void DisplayList::note_z(float z) noexcept {
     frame_.max_z = std::max(frame_.max_z, z);
 }
 
-void DisplayList::feed_stream(const std::uint32_t* words, std::size_t count) {
-    for (std::size_t i = 0; i + 8 <= count; i += 8) feed(words + i);
+void DisplayList::feed_stream(const std::uint32_t* words, std::size_t count,
+                              std::span<const std::uint32_t> sprite_groups) {
+    for (std::size_t i = 0; i + 8 <= count; i += 8) {
+        sprite_group_ = i / 8 < sprite_groups.size() ? sprite_groups[i / 8] : 0;
+        feed(words + i);
+    }
+    sprite_group_ = 0;
 }
 
 void DisplayList::feed(const std::uint32_t w[8]) {
@@ -250,6 +256,7 @@ void DisplayList::handle_header(const std::uint32_t w[8]) {
     current_.isp = w[1];
     current_.tsp = w[2];
     current_.tcw = w[3];
+    current_.sprite_group = sprite_group_;
     current_.tile_clip = pcw_user_clip(pcw);
     current_.clip_x0 = clip_x0_;
     current_.clip_y0 = clip_y0_;

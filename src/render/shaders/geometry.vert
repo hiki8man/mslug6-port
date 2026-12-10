@@ -11,8 +11,10 @@ layout(push_constant) uniform Push {
     vec2 offset;
     int mode;         // used by the fragment shader
     float alpha_ref;  // used by the fragment shader
+    float texture_step;
     vec4 clip;        // used by the fragment shader
     int clip_mode;
+    vec4 texture_uv_bounds;
 } push;
 
 layout(location = 0) in vec3 in_pos;   // x, y in pixels; z is 1/w

@@ -19,10 +19,12 @@ layout(push_constant) uniform Push {
     vec2 offset;
     int mode;         // bit 0-1 shading instruction, 2 textured, 3 ignore texture alpha,
                       // 4 offset colour, 5 alpha test, 6 use alpha, 7-8 fog control,
-                      // 9 colour clamp
+                      // 9 colour clamp, 10 premultiplied sprite sampler
     float alpha_ref;  // punch-through threshold, from the hardware's own register
+    float texture_step;  // target pixels between integer-grid texture samples
     vec4 clip;        // user clip rectangle in guest pixels: x0, y0, x1, y1
     int clip_mode;    // 2: draw only inside it, 3: only outside, otherwise ignored
+    vec4 texture_uv_bounds;  // limit the extra taps to this polygon's texture region
 }
 push;
 
@@ -57,7 +59,53 @@ layout(location = 3) in vec2 v_pos;
 
 layout(location = 0) out vec4 o_colour;
 
+vec4 sample_grid_texel(vec3 uv_w, vec2 fallback_uv, vec2 dx, vec2 dy, vec4 bounds,
+                       bool use_texture_alpha) {
+    vec2 uv = uv_w.z > 0.0 ? uv_w.xy / uv_w.z : fallback_uv;
+    uv = clamp(uv, bounds.xy, bounds.zw);
+    vec4 tap = textureGrad(tex, uv, dx, dy);
+    if (use_texture_alpha)
+        tap.rgb *= tap.a;
+    return tap;
+}
+
+vec4 sample_integer_texture_grid() {
+    // Position in the integer grid with its first pixel centre at zero. Interpolate between
+    // those grid samples while leaving depth and polygon coverage at the actual fragment.
+    float step_size = push.texture_step;
+    vec2 weight = fract(gl_FragCoord.xy / step_size - 0.5);
+    vec3 step_x = dFdxFine(v_uv) * step_size;
+    vec3 step_y = dFdyFine(v_uv) * step_size;
+    vec3 top_left = v_uv - step_x * weight.x - step_y * weight.y;
+    vec2 uv = v_uv.xy / v_uv.z;
+    // Keep extra taps inside the region's edge texels. Sampling exactly at the far
+    // edge of an atlas cell selects its neighbour even with nearest filtering.
+    vec2 extent = vec2(textureSize(tex, 0));
+    vec2 lo = push.texture_uv_bounds.xy;
+    vec2 hi = push.texture_uv_bounds.zw;
+    vec2 middle = (lo + hi) * 0.5;
+    vec2 first = (floor(lo * extent) + 0.5) / extent;
+    vec2 last = (ceil(hi * extent) - 0.5) / extent;
+    vec4 bounds = vec4(min(max(lo, first), middle), max(min(hi, last), middle));
+    // The original sampler still decides how each grid sample reads the guest texture.
+    vec2 dx = dFdxFine(uv) * step_size;
+    vec2 dy = dFdyFine(uv) * step_size;
+    bool use_texture_alpha = (push.mode & 8) == 0;
+    vec4 tl = sample_grid_texel(top_left, uv, dx, dy, bounds, use_texture_alpha);
+    vec4 tr = sample_grid_texel(top_left + step_x, uv, dx, dy, bounds, use_texture_alpha);
+    vec4 bl = sample_grid_texel(top_left + step_y, uv, dx, dy, bounds, use_texture_alpha);
+    vec4 br = sample_grid_texel(top_left + step_x + step_y, uv, dx, dy, bounds, use_texture_alpha);
+    vec4 filtered = mix(mix(tl, tr, weight.x), mix(bl, br, weight.x), weight.y);
+    if (use_texture_alpha)
+        filtered.rgb = filtered.a > 0.0 ? filtered.rgb / filtered.a : vec3(0.0);
+    return filtered;
+}
+
 void main() {
+    vec4 integer_grid_texel;
+    if (push.texture_step > 0.0)
+        integer_grid_texel = sample_integer_texture_grid();
+
     // The user clip. Ikaruga draws its 3D scene inside the play field only, so the HUD columns on
     // either side stay black.
     if (push.clip_mode >= 2) {
@@ -77,7 +125,11 @@ void main() {
     vec4 colour = base;
 
     if ((push.mode & 4) != 0) {
-        vec4 texel = texture(tex, v_uv.xy / inv_w);
+        vec4 texel = push.texture_step > 0.0
+                         ? integer_grid_texel
+                         : texture(tex, v_uv.xy / inv_w);
+        if ((push.mode & 1024) != 0)
+            texel.rgb = texel.a > 0.0 ? texel.rgb / texel.a : vec3(0.0);
         if ((push.mode & 8) != 0)
             texel.a = 1.0;
         const int shading = push.mode & 3;

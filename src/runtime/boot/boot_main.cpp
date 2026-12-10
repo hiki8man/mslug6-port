@@ -108,6 +108,28 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
                       session.prior_frames))
         return 2;
 
+    // Keep the optional host annotations alongside a selected TA capture for renderer diagnostics.
+    if (profile_matches && game.capture_sprite_tags && game.enable_sprite_tags &&
+        !opt.dump_ta.empty() && opt.dump_ta_at_frame && std::getenv("DREAM_DUMP_SPRITE_TAGS")) {
+        game.enable_sprite_tags(true);
+        auto dump = std::move(machine.pvr.on_render);
+        machine.pvr.on_render =
+            [&, dump = std::move(dump), captured = false](const auto& stream) mutable {
+                if (dump)
+                    dump(stream);
+                if (captured || machine.sys.spg.frames() < opt.dump_ta_at_frame)
+                    return;
+                captured = true;
+                const auto tags = game.capture_sprite_tags(stream);
+                const auto path = opt.dump_ta + ".sprites";
+                if (auto* file = std::fopen(path.c_str(), "wb")) {
+                    if (!tags.empty())
+                        std::fwrite(tags.data(), sizeof(std::uint32_t), tags.size(), file);
+                    std::fclose(file);
+                }
+            };
+    }
+
     std::unique_ptr<ArcadeSettings> arcade;
     if (opt.window_mode && profile_matches && session.atomiswave && game.arcade_settings) {
         arcade = game.arcade_settings();
@@ -151,6 +173,8 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
             return 2;
         }
         live->imgui.set_game_menu(game.title, patches.menu_entries());
+        live->enable_sprite_tags = profile_matches ? game.enable_sprite_tags : nullptr;
+        live->imgui.set_sprite_filters_available(live->enable_sprite_tags != nullptr);
         if (arcade)
             live->imgui.set_arcade_settings(arcade->entries());
         live->imgui.set_config_path(
@@ -211,9 +235,12 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
                 std::fprintf(stderr, "render f=%llu words=%zu\n",
                              (unsigned long long)machine.sys.spg.frames(), stream.size());
             const bool to_texture = (machine.pvr.reg(0x060) & 0x01000000u) != 0;
-            VideoRender job{snapshot(), stream, machine.pvr.reg(0x060) & 0x00FFFFFFu, nullptr, {}, {}};
+            VideoRender job{snapshot(), stream, machine.pvr.reg(0x060) & 0x00FFFFFFu,
+                            nullptr, {}, {}, {}};
             if (!to_texture)
                 job.background_patches = patches.capture_render_background(machine.sys);
+            if (!to_texture && !opt.writeback && profile_matches && game.capture_sprite_tags)
+                job.sprite_groups = game.capture_sprite_tags(stream);
             std::future<bool> completed;
             if (to_texture || opt.writeback) {
                 job.writeback = &machine.sys.memory;

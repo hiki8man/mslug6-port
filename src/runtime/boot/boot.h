@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <span>
+#include <vector>
 
 #include "runtime/boot/arcade_settings.h"
 #include "runtime/boot/patches/patches.h"
@@ -24,6 +26,8 @@ struct GameProfile {
     bool (*prepare_rom)(const char*, translator::GameConfig&, std::string&) = nullptr;
     void (*set_native)(bool) = nullptr;
     ArcadeSettingsFactory arcade_settings = nullptr;
+    void (*enable_sprite_tags)(bool) = nullptr;
+    std::vector<std::uint32_t> (*capture_sprite_tags)(std::span<const std::uint32_t>) = nullptr;
 };
 
 int run_game(int argc, char** argv, const GameProfile& game);

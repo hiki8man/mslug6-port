@@ -56,6 +56,7 @@ struct VideoRender {
     dream::mem::DcMemory* writeback = nullptr;  // borrowed while the producer waits
     std::shared_ptr<std::promise<bool>> done;
     std::vector<RenderBackgroundPatch> background_patches;
+    std::vector<std::uint32_t> sprite_groups;
 };
 
 using VideoWork = std::variant<VideoRender, VideoState>;
@@ -114,8 +115,16 @@ struct Live {
     struct RenderedTarget {
         std::unique_ptr<dream::render::vk::Offscreen> image;
         std::vector<std::uint32_t> stream;
+        std::vector<std::uint32_t> sprite_groups;
+        std::vector<dream::render::vk::Renderer::SpriteFallbackDraw> sprite_fallbacks;
+        dream::render::vk::TextureCache::SpriteCacheStats sprite_cache;
+        std::size_t filtered_sprite_quads = 0;
+        unsigned requested_sprite_level = 0;
+        unsigned active_sprite_level = 0;
+        bool xbrz_requested = false;
         std::uint32_t address = 0;
         std::uint64_t last_render = 0;
+        std::uint64_t guest_frame = 0;
     };
 
     explicit Live(dream::render::vk::Window& host_window);
@@ -161,6 +170,7 @@ struct Live {
     unsigned screenshots = 0, captures = 0;
     bool show_fps = true;
     bool crop_448p = false;
+    void (*enable_sprite_tags)(bool) = nullptr;
     std::string bindings_path;
     std::uint64_t screenshot_at = 0, capture_at = 0;
     std::uint64_t screenshot_every = 0, screenshot_next = 0;

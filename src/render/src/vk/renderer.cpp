@@ -91,9 +91,11 @@ struct PushConstants {
     float offset[2];
     std::int32_t mode;
     float alpha_ref;
-    float padding[2];  // the shaders' vec4 starts on a 16-byte boundary
+    float texture_step;
+    float padding;  // the shaders' vec4 starts on a 16-byte boundary
     float clip[4];     // the user clip rectangle in guest pixels: x0, y0, x1, y1
     std::int32_t clip_mode;
+    alignas(16) float texture_uv_bounds[4];
 };
 
 // The fog uniform block, std140. Each table entry is the factor where its stretch of depth starts
@@ -401,6 +403,8 @@ void Renderer::set_memory(const std::uint8_t* vram, std::size_t vram_size,
 void Renderer::prepare(VkCommandBuffer upload, const Frame& frame) {
     textures_.begin_frame();
     frame_textures_.clear();
+    frame_sprites_.clear();
+    sprite_fallbacks_.clear();
     fallback_set_ = textures_.fallback(upload);
     // Two passes, because whether a texture is addressed with repeat or clamp is a property of
     // every polygon that samples it, not of the first one seen. One strip that genuinely wraps is
@@ -412,9 +416,13 @@ void Renderer::prepare(VkCommandBuffer upload, const Frame& frame) {
         bool tiled = false;
     };
     std::unordered_map<std::uint64_t, Use> used;
+    if (sprite_xbrz)
+        prepare_sprites(upload, frame);
     for (const auto& list : frame.lists)
         for (const Polygon& p : list) {
             if (!pcw_texture(p.pcw))
+                continue;
+            if (frame_sprites_.contains(p.first))
                 continue;
             Use& u = used[texture_key(p)];
             u.tcw = p.tcw;
@@ -452,6 +460,13 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         unpack_colour(v.base, out + 5);
         unpack_colour(v.offset, out + 9);
         out += kFloatsPerVertex;
+    }
+    for (const auto& [first, binding] : frame_sprites_) {
+        for (unsigned corner = 0; corner < 4; ++corner) {
+            const auto base = (first + corner) * kFloatsPerVertex;
+            staging_[base + 3] = (corner & 2u) ? binding.u1 : binding.u0;
+            staging_[base + 4] = (corner & 1u) ? binding.v1 : binding.v0;
+        }
     }
     const VkDeviceSize bytes = staging_.size() * sizeof(float);
     if (!vertices_.ensure(*ctx_, bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))
@@ -542,7 +557,10 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         // A polygon whose texture could not be decoded draws untextured rather than not at all:
         // a flat shape in the right place says more during bring-up than a hole.
         VkDescriptorSet set = VK_NULL_HANDLE;
-        if (pcw_texture(p.pcw)) {
+        const auto sprite = frame_sprites_.find(p.first);
+        if (sprite != frame_sprites_.end()) {
+            set = sprite->second.set;
+        } else if (pcw_texture(p.pcw)) {
             const auto it = frame_textures_.find(texture_key(p));
             if (it != frame_textures_.end())
                 set = it->second.set;
@@ -551,8 +569,23 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
                              p.tsp, static_cast<unsigned>(p.pcw >> 24 & 7));
         }
         push.mode = 0;
+        push.texture_step = set && !p.sprite_group ? geometry.integer_texture_step : 0.0f;
+        if (push.texture_step > 0.0f) {
+            const auto* vertices = frame.vertices.data() + p.first;
+            auto& bounds = push.texture_uv_bounds;
+            bounds[0] = bounds[2] = vertices[0].u;
+            bounds[1] = bounds[3] = vertices[0].v;
+            for (std::uint32_t i = 1; i < p.count; ++i) {
+                bounds[0] = std::min(bounds[0], vertices[i].u);
+                bounds[1] = std::min(bounds[1], vertices[i].v);
+                bounds[2] = std::max(bounds[2], vertices[i].u);
+                bounds[3] = std::max(bounds[3], vertices[i].v);
+            }
+        }
         if (set) {
             push.mode = static_cast<std::int32_t>(tsp_shading_instruction(p.tsp)) | 4;
+            if (sprite != frame_sprites_.end())
+                push.mode |= 1024;
             if (tsp_ignore_texture_alpha(p.tsp))
                 push.mode |= 8;
             ++textured_polygons;

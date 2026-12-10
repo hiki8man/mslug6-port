@@ -87,12 +87,14 @@ add_custom_command(
 
 # Add map archive preloading and warning countdown markers to the gameplay shard.
 set(_hook_preload ${DREAM_ROOT}/tools/hook_mslug6_map_preload.py)
+set(_hook_sprites ${DREAM_ROOT}/tools/hook_mslug6_sprite_draws.py)
 set(_map_input ${_gen}/mslug6_part_07.cpp)
 set(_map_unit ${_gen}/mslug6_part_07_preload.cpp)
 add_custom_command(
   OUTPUT ${_map_unit}
   COMMAND ${Python3_EXECUTABLE} ${_hook_preload} ${_map_input} ${_map_unit}
-  DEPENDS ${_hook_preload} ${_hook_warning} ${_map_input}
+  COMMAND ${Python3_EXECUTABLE} ${_hook_sprites} ${_map_unit}
+  DEPENDS ${_hook_preload} ${_hook_warning} ${_hook_sprites} ${_map_input}
   COMMENT "Adding the Metal Slug 6 map archive preload hooks"
   VERBATIM)
 
@@ -137,6 +139,9 @@ target_include_directories(mslug6_boot SYSTEM PRIVATE
   ${DREAM_ROOT}/third_party/libchdr/deps/miniz-3.1.2)
 target_link_libraries(mslug6_boot PRIVATE dream::boot dream::translator mslug6_native miniz)
 dream_target_defaults(mslug6_boot)
+if(TARGET dream_render_vk)
+  target_sources(mslug6_boot PRIVATE sprite_draws.cpp)
+endif()
 if(WIN32 AND DREAM_WIN32_GUI)
   set_target_properties(mslug6_boot PROPERTIES WIN32_EXECUTABLE TRUE)
   if(MSVC)

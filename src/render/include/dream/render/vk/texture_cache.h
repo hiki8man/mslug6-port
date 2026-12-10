@@ -8,6 +8,7 @@
 // is a far worse failure than decoding one again.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <span>
@@ -28,6 +29,33 @@ public:
     struct Binding {
         VkDescriptorSet set = VK_NULL_HANDLE;
         std::uint64_t content_hash = 0;
+    };
+    enum class SpriteFallback {
+        None,
+        TileLayout,
+        QuadGeometry,
+        TileRead,
+        NoPipeline,
+        ImageTooLarge,
+        CacheByteLimit,
+        CacheEntryLimit,
+        StagingAllocation,
+        ComputeDescriptor,
+        SamplerCreation,
+        ImageAllocation,
+        SampledDescriptor,
+    };
+    struct SpriteScaleResult {
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        SpriteFallback fallback = SpriteFallback::None;
+        std::size_t requested_bytes = 0;
+    };
+    struct SpriteCacheStats {
+        unsigned level = 0;
+        std::size_t start_bytes = 0, bytes = 0, byte_limit = 0;
+        std::size_t entries = 0, entry_limit = 0;
+        std::uint64_t uploads = 0;
+        bool reset_after_limit = false;
     };
     using TextureTransform =
         std::function<void(const TextureInfo&, std::uint64_t, std::span<std::uint32_t>)>;
@@ -73,6 +101,16 @@ public:
     // every quad. It is part of the key: the same texture can be tiled by one polygon and not by
     // another, and the two need different samplers.
     Binding get(VkCommandBuffer cmd, std::uint32_t tcw, std::uint32_t tsp, bool tiled);
+    bool read_sprite_tile(const TextureInfo& info, unsigned x, unsigned y,
+                          std::span<std::uint32_t, 256> pixels) const noexcept;
+    // Selects an xBRZ pipeline from 2x through 6x, falling back to a lower factor if needed.
+    // Call after the last draw using the sprite cache has completed.
+    bool prepare_sprite_filter(unsigned scale);
+    VkDescriptorSet find_scaled_sprite(std::uint64_t key) const noexcept;
+    SpriteScaleResult scale_sprite(VkCommandBuffer cmd, std::uint64_t key, unsigned width,
+                                   unsigned height, std::span<const std::uint32_t> pixels);
+    SpriteCacheStats sprite_cache_stats() const noexcept;
+    std::uint64_t sprite_dispatches = 0;
 
     // A 1x1 opaque white texture, bound when a polygon's own texture could not be decoded. The
     // shader is told not to sample, but Vulkan still wants a valid set bound, and a white texel
@@ -109,11 +147,33 @@ private:
     VkSampler sampler_for(std::uint32_t tsp, bool tiled);
     bool decode(const TextureInfo& info, std::uint64_t content_hash);
     bool upload(VkCommandBuffer cmd, Entry& entry, const std::vector<std::uint32_t>& pixels);
+    bool create_image(Entry& entry, VkImageUsageFlags usage, bool sprite);
+    bool bind_image(Entry& entry);
+    void clear_scaled_sprites();
+    bool create_sprite_filter_resources();
+    VkPipeline create_sprite_pipeline(std::uint32_t scale) const;
 
     Context* ctx_ = nullptr;
     VkDescriptorSetLayout layout_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     std::unordered_map<std::uint64_t, Entry> entries_;
+    std::unordered_map<std::uint64_t, Entry> scaled_sprites_;
+    VkDescriptorSetLayout sprite_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool sprite_pool_ = VK_NULL_HANDLE;
+    VkPipelineLayout sprite_pipeline_layout_ = VK_NULL_HANDLE;
+    struct SpritePipeline {
+        VkPipeline handle = VK_NULL_HANDLE;
+        bool attempted = false;
+    };
+    std::array<SpritePipeline, 5> sprite_pipelines_{};
+    VkPipeline sprite_pipeline_ = VK_NULL_HANDLE;
+    std::uint32_t sprite_scale_ = 0;
+    std::size_t scaled_sprite_bytes_ = 0;
+    std::size_t sprite_start_bytes_ = 0;
+    std::uint64_t sprite_start_dispatches_ = 0;
+    bool sprite_reset_after_limit_ = false;
+    bool sprite_cache_full_ = false;
+    bool sprite_resources_attempted_ = false;
     std::unordered_map<std::uint32_t, VkSampler> samplers_;
     Entry fallback_{};
     const std::uint8_t* vram_ = nullptr;

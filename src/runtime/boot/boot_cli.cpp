@@ -18,8 +18,8 @@ void print_usage(const char* argv0, std::FILE* out) {
         "\n"
         "Playing:\n"
         "  --window               open a window and play; implies sound\n"
-        "  --scale N              fix internal rendering at N times 640x480 (1 to 4)\n"
-        "                         Defaults to following the window.\n"
+        "  --scale N              fix internal rendering at N times 640x480 (1 to 4, steps of 0.5)\n"
+        "                         Defaults to following the window. xBRZ allows half steps.\n"
         "                         Scale2X always uses 640x480 internal rendering.\n"
         "  --fps                  start with the on-screen frame-rate counter showing\n"
         "  --present-mode M       vsync (default), mailbox or immediate for the window.\n"
@@ -214,8 +214,8 @@ ParseResult parse_boot_args(int argc, char** argv, BootOptions& opt) {
             char* end = nullptr;
             const double scale = std::strtod(argv[++i], &end);
             if (*end || !(scale >= 1 && scale <= 4) ||
-                scale != static_cast<unsigned>(scale)) {
-                std::fprintf(stderr, "--scale must be an integer from 1 to 4\n");
+                scale * 2 != static_cast<unsigned>(scale * 2)) {
+                std::fprintf(stderr, "--scale must be 1 to 4 in steps of 0.5\n");
                 return ParseResult::Error;
             }
             opt.scale_steps = static_cast<unsigned>(scale * 2);

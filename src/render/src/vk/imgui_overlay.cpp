@@ -30,7 +30,12 @@ struct VideoFilterOption {
 constexpr std::array kVideoFilters{
     VideoFilterOption{VideoFilter::Original, "original", "video.filter_original"},
     VideoFilterOption{VideoFilter::ScaleHq2x, "scale_hq_2x", "video.filter_scale_hq"},
+    VideoFilterOption{VideoFilter::SpriteXbrzAuto, "sprite_xbrz_auto", "video.filter_sprite_xbrz"},
 };
+
+VideoFilter available_video_filter(VideoFilter filter, bool sprite_filters_available) {
+    return !sprite_filters_available && uses_sprite_tags(filter) ? VideoFilter::Original : filter;
+}
 
 int parent_page(int page) {
     switch (page) {
@@ -358,7 +363,12 @@ bool ImGuiOverlay::crop_448p() const {
 
 VideoFilter ImGuiOverlay::video_filter() const {
     std::lock_guard lock(mutex_);
-    return video_filter_;
+    return available_video_filter(video_filter_, sprite_filters_available_);
+}
+
+void ImGuiOverlay::set_sprite_filters_available(bool available) {
+    std::lock_guard lock(mutex_);
+    sprite_filters_available_ = available;
 }
 
 void ImGuiOverlay::load_patches_from_file(const std::string& path) {
@@ -370,6 +380,8 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
     PatchSettings settings;
     bool seen_video_crop = false;
     std::optional<VideoFilter> saved_filter;
+    std::optional<bool> legacy_xbrz;
+    bool legacy_xbrz_2x = false;
     bool legacy_scale_hq = false;
     while (std::getline(in, line)) {
         const auto hash = line.find('#');
@@ -396,6 +408,12 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
                 const auto found = std::ranges::find(kVideoFilters, key, &VideoFilterOption::key);
                 if (found != kVideoFilters.end())
                     saved_filter = found->mode;
+                else if (key == "sprite_linear")
+                    saved_filter = VideoFilter::Original;
+            } else if (k == "sprite_xbrz_auto") {
+                legacy_xbrz = (v == "true");
+            } else if (k == "sprite_xbrz_2x") {
+                legacy_xbrz_2x = (v == "true");
             } else if (k == "scale_hq_2x") {
                 legacy_scale_hq = (v == "true");
             }
@@ -411,6 +429,8 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
     }
     if (saved_filter)
         video_filter_ = *saved_filter;
+    else if (legacy_xbrz.value_or(legacy_xbrz_2x))
+        video_filter_ = VideoFilter::SpriteXbrzAuto;
     else
         video_filter_ = legacy_scale_hq ? VideoFilter::ScaleHq2x : VideoFilter::Original;
     for (auto& item : patches_) {
@@ -1147,7 +1167,8 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
                 ImGui::Separator();
                 ImGui::Spacing();
 
-                const auto current = std::ranges::find(kVideoFilters, video_filter_, &VideoFilterOption::mode);
+                const auto filter = available_video_filter(video_filter_, sprite_filters_available_);
+                const auto current = std::ranges::find(kVideoFilters, filter, &VideoFilterOption::mode);
                 bool foc_filter = false;
                 const bool click_filter =
                     mame_row("##video_filter", dream::i18n::tr("video.filter"), scale,
@@ -1156,8 +1177,10 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
                 if (click_filter || left_filter ||
                     (foc_filter && ImGui::IsKeyPressed(ImGuiKey_RightArrow))) {
                     const auto count = kVideoFilters.size();
-                    const auto index = static_cast<std::size_t>(current - kVideoFilters.begin());
-                    const auto next = (index + (left_filter ? count - 1 : 1)) % count;
+                    auto next = static_cast<std::size_t>(current - kVideoFilters.begin());
+                    do {
+                        next = (next + (left_filter ? count - 1 : 1)) % count;
+                    } while (!sprite_filters_available_ && uses_sprite_tags(kVideoFilters[next].mode));
                     video_filter_ = kVideoFilters[next].mode;
                     save_config_toml();
                     actions.video_filter = video_filter_;

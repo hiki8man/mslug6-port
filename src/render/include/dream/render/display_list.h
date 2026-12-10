@@ -16,6 +16,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace dream::render {
@@ -56,6 +57,7 @@ struct Polygon {
     // The user clip rectangle in force at the header, in pixels, right and bottom exclusive. Mode 2
     // draws only inside it, mode 3 only outside; 0 ignores it.
     std::uint16_t clip_x0 = 0, clip_y0 = 0, clip_x1 = 0, clip_y1 = 0;
+    std::uint32_t sprite_group = 0;  // Optional game-provided display-only metadata.
 };
 
 // A modifier volume triangle (shadows and volume effects). These are not strips: each is three
@@ -101,7 +103,8 @@ public:
     void reset();
     void feed(const std::uint32_t words[8]);
     // Convenience for a buffered stream (pvr::Core keeps one).
-    void feed_stream(const std::uint32_t* words, std::size_t count);
+    void feed_stream(const std::uint32_t* words, std::size_t count,
+                     std::span<const std::uint32_t> sprite_groups = {});
 
     const Frame& frame() const noexcept { return frame_; }
     Frame& frame() noexcept { return frame_; }
@@ -124,6 +127,7 @@ private:
     Frame frame_;
     unsigned list_ = kListCount;  // kListCount: no list open
     Polygon current_{};           // the strip being built
+    std::uint32_t sprite_group_ = 0;
     // A polygon header stays in force until another header or the end of the list: one header can
     // be followed by several strips, each closed by an end-of-strip flag.
     bool header_active_ = false;

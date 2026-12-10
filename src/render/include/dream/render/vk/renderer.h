@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -29,10 +30,19 @@ struct FrameGeometry {
     float alpha_ref = 1.0f / 255.0f;
     // The fog registers and table (describe_fog). The default fogs nothing: a zero table.
     FogSettings fog;
+    // Pixels of this target covered by one sample of the integer-resolution texture grid.
+    // Zero samples at the actual fragment position.
+    float integer_texture_step = 0.0f;
 };
 
 class Renderer {
 public:
+    struct SpriteFallbackDraw {
+        std::uint32_t first_vertex, group, tcw;
+        TextureCache::SpriteFallback reason;
+        std::size_t requested_bytes;
+    };
+
     Renderer() = default;
     ~Renderer();
     Renderer(const Renderer&) = delete;
@@ -58,6 +68,11 @@ public:
     // Bring-up aid: draw every list with blending off, to see the geometry a frame contains
     // without transparency hiding any of it.
     bool draw_all_lists = false;
+    bool sprite_xbrz = false;
+    std::size_t filtered_sprite_quads() const noexcept { return frame_sprites_.size(); }
+    std::span<const SpriteFallbackDraw> sprite_fallbacks() const noexcept {
+        return sprite_fallbacks_;
+    }
 
     const std::string& error() const noexcept { return error_; }
     // Diagnostics from the last draw.
@@ -85,6 +100,7 @@ private:
     };
 
     VkPipeline pipeline_for(const PipelineKey& key);
+    void prepare_sprites(VkCommandBuffer upload, const Frame& frame);
 
     Context* ctx_ = nullptr;
     VkRenderPass render_pass_ = VK_NULL_HANDLE;
@@ -94,6 +110,12 @@ private:
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     TextureCache textures_;
     std::unordered_map<std::uint64_t, TextureCache::Binding> frame_textures_;
+    struct SpriteBinding {
+        VkDescriptorSet set;
+        float u0, v0, u1, v1;
+    };
+    std::unordered_map<std::uint32_t, SpriteBinding> frame_sprites_;
+    std::vector<SpriteFallbackDraw> sprite_fallbacks_;
     VkDescriptorSet fallback_set_ = VK_NULL_HANDLE;
     // Set 1: the frame's fog registers and table, one uniform buffer rewritten per frame like the
     // vertices.

@@ -2,17 +2,24 @@
 #include "dream/render/vk/texture_cache.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <unordered_set>
 #include <utility>
 
 #include "dream/render/tsp.h"
+#include "sprite_xbrz_comp.h"
 
 namespace dream::render::vk {
 
 namespace {
 
 constexpr std::uint32_t kMaxTextures = 8192;
+constexpr std::uint32_t kMaxSpriteImages = 2048;
+
+constexpr std::size_t sprite_byte_limit(unsigned level) noexcept {
+    return (level == 6 ? 64u : 48u) * 1024 * 1024;
+}
 
 // Keys whose backing VRAM or palette bank changed since they were last uploaded.
 // Marked dirty in invalidate_range() / set_palette() and updated in-place via
@@ -55,7 +62,7 @@ public:
         }
         const VkDeviceSize cap = std::max(kChunkSize, aligned_bytes);
         HostBuffer fresh;
-        if (!fresh.ensure(ctx, cap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT))
+        if (!fresh.ensure(ctx, cap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT))
             return false;
         chunks_.push_back(std::move(fresh));
         HostBuffer& c = chunks_.back();
@@ -145,6 +152,7 @@ private:
 
 StagingPool g_staging_pool;
 VramSlabPool g_vram_pool;
+VramSlabPool g_sprite_pool;
 
 // Fast FNV-1a content hash over the texture's raw VRAM bytes and (for indexed formats) its
 // palette slice, inspired by Demul's per-texture CRC check: skips CPU decode and GPU upload
@@ -256,6 +264,13 @@ void TextureCache::set_texture_transform(TextureTransform transform) {
 
 void TextureCache::begin_frame() noexcept {
     g_staging_pool.reset_frame();
+    if (sprite_pool_)
+        vkResetDescriptorPool(ctx_->device(), sprite_pool_, 0);
+    sprite_reset_after_limit_ = sprite_cache_full_;
+    if (sprite_reset_after_limit_)
+        clear_scaled_sprites();
+    sprite_start_bytes_ = scaled_sprite_bytes_;
+    sprite_start_dispatches_ = sprite_dispatches;
 }
 
 void TextureCache::invalidate() {
@@ -266,6 +281,7 @@ void TextureCache::invalidate() {
     entries_.clear();
     g_dirty_keys.clear();
     g_vram_pool.reset_offsets();
+    clear_scaled_sprites();
 }
 
 void TextureCache::free_entry(Entry& e) {
@@ -355,15 +371,7 @@ VkSampler TextureCache::sampler_for(std::uint32_t tsp, bool tiled) {
     return sampler;
 }
 
-bool TextureCache::upload(VkCommandBuffer cmd, Entry& e, const std::vector<std::uint32_t>& pixels) {
-    const VkDeviceSize bytes = pixels.size() * 4;
-    VkBuffer staging_buf = VK_NULL_HANDLE;
-    VkDeviceSize staging_off = 0;
-    void* staging_ptr = nullptr;
-    if (!g_staging_pool.alloc(*ctx_, bytes, staging_buf, staging_off, staging_ptr))
-        return false;
-    std::memcpy(staging_ptr, pixels.data(), static_cast<std::size_t>(bytes));
-
+bool TextureCache::create_image(Entry& e, VkImageUsageFlags usage, bool sprite) {
     VkImageCreateInfo ici{};
     ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     ici.imageType = VK_IMAGE_TYPE_2D;
@@ -373,7 +381,7 @@ bool TextureCache::upload(VkCommandBuffer cmd, Entry& e, const std::vector<std::
     ici.arrayLayers = 1;
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ici.usage = usage | VK_IMAGE_USAGE_SAMPLED_BIT;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(ctx_->device(), &ici, nullptr, &e.image) != VK_SUCCESS)
         return false;
@@ -392,15 +400,38 @@ bool TextureCache::upload(VkCommandBuffer cmd, Entry& e, const std::vector<std::
         mai.memoryTypeIndex = type;
         if (vkAllocateMemory(ctx_->device(), &mai, nullptr, &e.memory) != VK_SUCCESS)
             return false;
-        vkBindImageMemory(ctx_->device(), e.image, e.memory, 0);
+        if (vkBindImageMemory(ctx_->device(), e.image, e.memory, 0) != VK_SUCCESS)
+            return false;
     } else {
         VkDeviceMemory slab_mem = VK_NULL_HANDLE;
         VkDeviceSize slab_off = 0;
-        if (!g_vram_pool.alloc(*ctx_, req, slab_mem, slab_off))
+        if (!(sprite ? g_sprite_pool : g_vram_pool).alloc(*ctx_, req, slab_mem, slab_off))
             return false;
-        vkBindImageMemory(ctx_->device(), e.image, slab_mem, slab_off);
+        if (vkBindImageMemory(ctx_->device(), e.image, slab_mem, slab_off) != VK_SUCCESS)
+            return false;
     }
 
+    VkImageViewCreateInfo vci{};
+    vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vci.image = e.image;
+    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vci.format = VK_FORMAT_R8G8B8A8_UNORM;
+    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (vkCreateImageView(ctx_->device(), &vci, nullptr, &e.view) != VK_SUCCESS)
+        return false;
+    return true;
+}
+bool TextureCache::upload(VkCommandBuffer cmd, Entry& e, const std::vector<std::uint32_t>& pixels) {
+    const VkDeviceSize bytes = pixels.size() * 4;
+    VkBuffer staging_buf = VK_NULL_HANDLE;
+    VkDeviceSize staging_off = 0;
+    void* staging_ptr = nullptr;
+    if (!g_staging_pool.alloc(*ctx_, bytes, staging_buf, staging_off, staging_ptr))
+        return false;
+    std::memcpy(staging_ptr, pixels.data(), static_cast<std::size_t>(bytes));
+
+    if (!create_image(e, VK_IMAGE_USAGE_TRANSFER_DST_BIT, false))
+        return false;
     VkImageMemoryBarrier to_dst{};
     to_dst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     to_dst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -428,14 +459,6 @@ bool TextureCache::upload(VkCommandBuffer cmd, Entry& e, const std::vector<std::
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &to_read);
 
-    VkImageViewCreateInfo vci{};
-    vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    vci.image = e.image;
-    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vci.format = VK_FORMAT_R8G8B8A8_UNORM;
-    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    if (vkCreateImageView(ctx_->device(), &vci, nullptr, &e.view) != VK_SUCCESS)
-        return false;
     return true;
 }
 
@@ -445,6 +468,257 @@ bool TextureCache::decode(const TextureInfo& info, std::uint64_t content_hash) {
     if (texture_transform_)
         texture_transform_(info, content_hash, g_decode_scratch);
     return true;
+}
+
+bool TextureCache::read_sprite_tile(const TextureInfo& info, unsigned x, unsigned y,
+                                    std::span<std::uint32_t, 256> pixels) const noexcept {
+    if (!vram_ || info.format != PixelFormat::Palette4 || info.vq || info.mipmapped ||
+        x % 16 != 0 || y % 16 != 0 || x + 16 > info.width || y + 16 > info.height ||
+        static_cast<std::size_t>(info.address) + info.size_bytes() > vram_size_)
+        return false;
+    // An aligned 16x16 block in a twiddled atlas uses the same low Morton bits
+    // as a standalone tile. Compute the tile base once instead of once per texel.
+    static const auto offsets = [] {
+        std::array<unsigned, 256> result{};
+        for (unsigned i = 0; i < result.size(); ++i)
+            result[i] = twiddle_index(i % 16, i / 16, 16, 16);
+        return result;
+    }();
+    const auto* source = vram_ + info.address;
+    if (info.twiddled)
+        source += twiddle_index(x, y, info.width, info.height) / 2;
+    for (unsigned i = 0; i < pixels.size(); ++i) {
+        const auto offset = info.twiddled ? offsets[i] : (y + i / 16) * info.width + x + i % 16;
+        const auto index = (source[offset / 2] >> ((offset & 1u) * 4u)) & 15u;
+        pixels[i] = palette_[info.palette_base + index];
+    }
+    return true;
+}
+
+void TextureCache::clear_scaled_sprites() {
+    for (auto& [key, entry] : scaled_sprites_)
+        free_entry(entry);
+    scaled_sprites_.clear();
+    scaled_sprite_bytes_ = 0;
+    sprite_cache_full_ = false;
+    g_sprite_pool.reset_offsets();
+}
+
+bool TextureCache::bind_image(Entry& entry) {
+    VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    allocate.descriptorPool = pool_;
+    allocate.descriptorSetCount = 1;
+    allocate.pSetLayouts = &layout_;
+    if (vkAllocateDescriptorSets(ctx_->device(), &allocate, &entry.set) != VK_SUCCESS)
+        return false;
+    VkDescriptorImageInfo image{entry.sampler, entry.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    write.dstSet = entry.set;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.pImageInfo = &image;
+    vkUpdateDescriptorSets(ctx_->device(), 1, &write, 0, nullptr);
+    return true;
+}
+
+bool TextureCache::prepare_sprite_filter(unsigned scale) {
+    if (!ctx_ || scale < 2 || scale > 6)
+        return false;
+    if (!sprite_resources_attempted_) {
+        sprite_resources_attempted_ = true;
+        if (!create_sprite_filter_resources())
+            return false;
+    }
+    if (!sprite_pipeline_layout_)
+        return false;
+
+    for (; scale >= 2; --scale) {
+        if (sprite_scale_ == scale)
+            return true;
+        auto& pipeline = sprite_pipelines_[scale - 2];
+        if (!pipeline.attempted) {
+            pipeline.attempted = true;
+            pipeline.handle = create_sprite_pipeline(scale);
+        }
+        if (pipeline.handle) {
+            // Cached images are sized for the old factor. The pipelines themselves are reusable.
+            clear_scaled_sprites();
+            sprite_pipeline_ = pipeline.handle;
+            sprite_scale_ = scale;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool TextureCache::create_sprite_filter_resources() {
+    std::uint32_t queue_count = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(ctx_->physical_device(), &queue_count, nullptr);
+    std::vector<VkQueueFamilyProperties> queues(queue_count);
+    vkGetPhysicalDeviceQueueFamilyProperties(ctx_->physical_device(), &queue_count, queues.data());
+    VkFormatProperties format{};
+    vkGetPhysicalDeviceFormatProperties(ctx_->physical_device(), VK_FORMAT_R8G8B8A8_UNORM, &format);
+    if (ctx_->queue_family() >= queues.size() ||
+        !(queues[ctx_->queue_family()].queueFlags & VK_QUEUE_COMPUTE_BIT) ||
+        !(format.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))
+        return false;
+
+    const auto dev = ctx_->device();
+    const VkDescriptorSetLayoutBinding bindings[]{
+        {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+    };
+    VkDescriptorSetLayoutCreateInfo layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    layout.bindingCount = 2;
+    layout.pBindings = bindings;
+    if (vkCreateDescriptorSetLayout(dev, &layout, nullptr, &sprite_layout_) != VK_SUCCESS)
+        return false;
+    const VkDescriptorPoolSize sizes[]{
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSpriteImages},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kMaxSpriteImages},
+    };
+    VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pool.maxSets = kMaxSpriteImages;
+    pool.poolSizeCount = 2;
+    pool.pPoolSizes = sizes;
+    if (vkCreateDescriptorPool(dev, &pool, nullptr, &sprite_pool_) != VK_SUCCESS)
+        return false;
+    const VkPushConstantRange constants{VK_SHADER_STAGE_COMPUTE_BIT, 0, 3 * sizeof(std::uint32_t)};
+    VkPipelineLayoutCreateInfo pipeline_layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pipeline_layout.setLayoutCount = 1;
+    pipeline_layout.pSetLayouts = &sprite_layout_;
+    pipeline_layout.pushConstantRangeCount = 1;
+    pipeline_layout.pPushConstantRanges = &constants;
+    return vkCreatePipelineLayout(dev, &pipeline_layout, nullptr, &sprite_pipeline_layout_) ==
+           VK_SUCCESS;
+}
+
+VkPipeline TextureCache::create_sprite_pipeline(std::uint32_t scale) const {
+    const auto dev = ctx_->device();
+    VkShaderModuleCreateInfo code{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    code.codeSize = sizeof sprite_xbrz_comp;
+    code.pCode = sprite_xbrz_comp;
+    VkShaderModule module = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(dev, &code, nullptr, &module) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
+    VkComputePipelineCreateInfo pipeline{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    const VkSpecializationMapEntry factor_entry{0, 0, sizeof scale};
+    const VkSpecializationInfo specialization{1, &factor_entry, sizeof scale, &scale};
+    pipeline.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    pipeline.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    pipeline.stage.module = module;
+    pipeline.stage.pName = "main";
+    pipeline.stage.pSpecializationInfo = &specialization;
+    pipeline.layout = sprite_pipeline_layout_;
+    VkPipeline handle = VK_NULL_HANDLE;
+    const auto result = vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &pipeline, nullptr, &handle);
+    vkDestroyShaderModule(dev, module, nullptr);
+    return result == VK_SUCCESS ? handle : VK_NULL_HANDLE;
+}
+
+VkDescriptorSet TextureCache::find_scaled_sprite(std::uint64_t key) const noexcept {
+    const auto it = scaled_sprites_.find(key);
+    return it == scaled_sprites_.end() ? VK_NULL_HANDLE : it->second.set;
+}
+
+TextureCache::SpriteCacheStats TextureCache::sprite_cache_stats() const noexcept {
+    return {sprite_scale_, sprite_start_bytes_, scaled_sprite_bytes_,
+            sprite_byte_limit(sprite_scale_), scaled_sprites_.size(), kMaxSpriteImages,
+            sprite_dispatches - sprite_start_dispatches_, sprite_reset_after_limit_};
+}
+
+TextureCache::SpriteScaleResult TextureCache::scale_sprite(
+    VkCommandBuffer cmd, std::uint64_t key, unsigned width, unsigned height,
+    std::span<const std::uint32_t> pixels) {
+    if (!sprite_pipeline_)
+        return {VK_NULL_HANDLE, SpriteFallback::NoPipeline};
+    const auto budget = sprite_byte_limit(sprite_scale_);
+    const auto bytes = pixels.size_bytes() * sprite_scale_ * sprite_scale_;
+    if (bytes > budget)
+        return {VK_NULL_HANDLE, SpriteFallback::ImageTooLarge, bytes};
+    if (scaled_sprites_.size() >= kMaxSpriteImages) {
+        sprite_cache_full_ = true;
+        return {VK_NULL_HANDLE, SpriteFallback::CacheEntryLimit, bytes};
+    }
+    if (bytes > budget - scaled_sprite_bytes_) {
+        sprite_cache_full_ = true;
+        return {VK_NULL_HANDLE, SpriteFallback::CacheByteLimit, bytes};
+    }
+    VkBuffer source = VK_NULL_HANDLE;
+    VkDeviceSize offset = 0;
+    void* mapped = nullptr;
+    if (!g_staging_pool.alloc(*ctx_, pixels.size_bytes(), source, offset, mapped))
+        return {VK_NULL_HANDLE, SpriteFallback::StagingAllocation, bytes};
+    std::memcpy(mapped, pixels.data(), pixels.size_bytes());
+
+    VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    allocate.descriptorPool = sprite_pool_;
+    allocate.descriptorSetCount = 1;
+    allocate.pSetLayouts = &sprite_layout_;
+    VkDescriptorSet compute_set = VK_NULL_HANDLE;
+    const auto dev = ctx_->device();
+    if (vkAllocateDescriptorSets(dev, &allocate, &compute_set) != VK_SUCCESS)
+        return {VK_NULL_HANDLE, SpriteFallback::ComputeDescriptor, bytes};
+
+    Entry entry;
+    entry.info.width = width * sprite_scale_;
+    entry.info.height = height * sprite_scale_;
+    entry.sampler = sampler_for(1u << 13, false);
+    if (!entry.sampler)
+        return {VK_NULL_HANDLE, SpriteFallback::SamplerCreation, bytes};
+    if (!create_image(entry, VK_IMAGE_USAGE_STORAGE_BIT, true)) {
+        free_entry(entry);
+        return {VK_NULL_HANDLE, SpriteFallback::ImageAllocation, bytes};
+    }
+    if (!bind_image(entry)) {
+        free_entry(entry);
+        return {VK_NULL_HANDLE, SpriteFallback::SampledDescriptor, bytes};
+    }
+
+    VkDescriptorBufferInfo src{source, 0, VK_WHOLE_SIZE};
+    VkDescriptorImageInfo dst{VK_NULL_HANDLE, entry.view, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet writes[2]{};
+    for (unsigned i = 0; i < 2; ++i) {
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstSet = compute_set;
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+    }
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[0].pBufferInfo = &src;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    writes[1].pImageInfo = &dst;
+    vkUpdateDescriptorSets(dev, 2, writes, 0, nullptr);
+
+    VkImageMemoryBarrier image{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    image.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    image.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    image.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    image.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    image.image = entry.image;
+    image.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    image.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &image);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sprite_pipeline_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sprite_pipeline_layout_, 0, 1,
+                            &compute_set, 0, nullptr);
+    const std::uint32_t constants[]{width, height, static_cast<std::uint32_t>(offset / 4)};
+    vkCmdPushConstants(cmd, sprite_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                       sizeof constants, constants);
+    vkCmdDispatch(cmd, (width + 7) / 8, (height + 7) / 8, 1);
+    image.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+    image.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    image.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    image.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &image);
+
+    ++sprite_dispatches;
+    scaled_sprite_bytes_ += bytes;
+    const auto set = entry.set;
+    scaled_sprites_.emplace(key, std::move(entry));
+    return {set, SpriteFallback::None, bytes};
 }
 
 TextureCache::Binding TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::uint32_t tsp,
@@ -624,6 +898,24 @@ void TextureCache::destroy() {
     fallback_.sampler = VK_NULL_HANDLE;
     g_staging_pool.destroy();
     g_vram_pool.destroy(ctx_->device());
+    g_sprite_pool.destroy(ctx_->device());
+    for (auto& pipeline : sprite_pipelines_) {
+        if (pipeline.handle)
+            vkDestroyPipeline(ctx_->device(), pipeline.handle, nullptr);
+        pipeline = {};
+    }
+    if (sprite_pipeline_layout_)
+        vkDestroyPipelineLayout(ctx_->device(), sprite_pipeline_layout_, nullptr);
+    if (sprite_pool_)
+        vkDestroyDescriptorPool(ctx_->device(), sprite_pool_, nullptr);
+    if (sprite_layout_)
+        vkDestroyDescriptorSetLayout(ctx_->device(), sprite_layout_, nullptr);
+    sprite_pipeline_ = VK_NULL_HANDLE;
+    sprite_pipeline_layout_ = VK_NULL_HANDLE;
+    sprite_pool_ = VK_NULL_HANDLE;
+    sprite_layout_ = VK_NULL_HANDLE;
+    sprite_scale_ = 0;
+    sprite_resources_attempted_ = false;
     for (auto& [key, sampler] : samplers_) vkDestroySampler(ctx_->device(), sampler, nullptr);
     samplers_.clear();
     if (pool_) {

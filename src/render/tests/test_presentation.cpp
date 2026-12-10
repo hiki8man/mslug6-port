@@ -53,7 +53,7 @@ TEST_CASE("presentation: internal resolution rounds down to a half step") {
     CHECK(steps(3840, 2160) == 8);
 }
 
-TEST_CASE("presentation: internal resolution can round down to a whole step") {
+TEST_CASE("presentation: without xBRZ the internal scale uses whole steps") {
     using dream::render::fit_presentation;
     using dream::render::render_scale_steps;
     CHECK(render_scale_steps(1152, 640, false) == 2);
@@ -65,4 +65,26 @@ TEST_CASE("presentation: internal resolution can round down to a whole step") {
     CHECK(render_scale_steps(1152, 640, false, 3) == 2);
     CHECK(render_scale_steps(1152, 640, true, 3) == 3);
     CHECK(render_scale_steps(1152, 640, false, 6) == 6);
+}
+
+TEST_CASE("sprite xBRZ: fitted viewport and render target both limit the level") {
+    using dream::render::fit_presentation;
+    using dream::render::sprite_xbrz_scale;
+    constexpr auto scale = [](unsigned width, unsigned height, unsigned render_width,
+                              unsigned guest_height = 480) {
+        return sprite_xbrz_scale(fit_presentation(width, height, 640, guest_height),
+                                 render_width, 640);
+    };
+    CHECK(scale(960, 720, 1920) == 3);
+    CHECK(scale(1152, 864, 960) == 3);
+    CHECK(scale(1280, 720, 1920) == 3);
+    CHECK(scale(1280, 960, 1920) == 4);
+    CHECK(scale(1920, 1080, 1920) == 4);
+    CHECK(scale(2560, 1334, 1920) == 5);
+    CHECK(scale(2560, 1440, 1920) == 6);
+    CHECK(scale(2560, 1440, 1280) == 4);
+    CHECK(scale(2560, 1440, 1600) == 5);
+    CHECK(scale(2560, 1440, 640) == 2);
+    CHECK(scale(3840, 2160, 2560) == 6);
+    CHECK(scale(1920, 1344, 1920, 448) == 6);
 }

@@ -1,0 +1,49 @@
+#pragma once
+
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace dream {
+class Memory;
+}
+
+namespace dream::mslug6 {
+
+#ifdef DREAM_WITH_RENDERER
+
+class SpriteGroup {
+public:
+    SpriteGroup() noexcept;
+    ~SpriteGroup();
+
+private:
+    std::uint32_t previous_;
+};
+
+class SpritePass {
+public:
+    explicit SpritePass(std::uint32_t return_pc) noexcept;
+    ~SpritePass();
+
+private:
+    std::uint32_t previous_;
+};
+
+void mark_sprite(std::uint32_t record) noexcept;
+void submit_sprite(Memory& memory, std::uint32_t record) noexcept;
+void enable_sprite_tags(bool enabled) noexcept;
+std::vector<std::uint32_t> capture_sprite_tags(std::span<const std::uint32_t> stream);
+
+#else
+
+struct SpriteGroup {};
+struct SpritePass {
+    explicit SpritePass(std::uint32_t) noexcept {}
+};
+inline void mark_sprite(std::uint32_t) noexcept {}
+inline void submit_sprite(Memory&, std::uint32_t) noexcept {}
+
+#endif
+
+}  // namespace dream::mslug6

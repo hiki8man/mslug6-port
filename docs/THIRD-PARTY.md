@@ -46,6 +46,13 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 - `src/render/shaders/scale_hq_2x.frag` adapts guest(r)'s 2xGLSLHqFilter (2005),
   available under GPL-2.0-or-later in
   [libretro's 2xScaleHQ shader](https://github.com/libretro/glsl-shaders/blob/master/scalehq/shaders/2xScaleHQ.glsl).
+- `src/render/shaders/sprite_xbrz.comp` adapts the GPL-2.0-or-later
+  [PPSSPP 2×](https://github.com/hrydgard/ppsspp/blob/master/assets/shaders/tex_2xbrz.csh) and
+  [4× texture shaders](https://github.com/hrydgard/ppsspp/blob/master/assets/shaders/tex_4xbrz.csh)
+  by the DeSmuME team and Hyllian. This adaptation writes premultiplied RGBA to cached Vulkan
+  images so sprite edges can be sampled before the game's blend operation. The 3×, 5× and 6× shaders use
+  the corner coverage weights from Zenju's
+  [xBRZ scaler](https://github.com/hrydgard/ppsspp/blob/master/ext/xbrz/xbrz.cpp).
 - `third_party/imgui` — Dear ImGui (MIT), its own `LICENSE.txt`.
 - `third_party/libchdr` — BSD-3-Clause (including bundled `miniz`, MIT), its own `LICENSE.txt`.
 - `third_party/tomlplusplus` — MIT, its own `LICENSE`.

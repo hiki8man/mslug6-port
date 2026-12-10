@@ -53,4 +53,12 @@ constexpr unsigned render_scale_steps(std::uint32_t viewport_width,
     return half_steps ? steps : steps - steps % 2;
 }
 
+// Game sprites are normally drawn at twice their source resolution, so each
+// half step of internal resolution can use one more xBRZ level.
+constexpr unsigned sprite_xbrz_scale(PresentationRect viewport, std::uint32_t render_width,
+                                     std::uint32_t guest_width) noexcept {
+    return std::min(render_scale_steps(std::min(viewport.width, render_width), guest_width, true),
+                    6u);
+}
+
 }  // namespace dream::render

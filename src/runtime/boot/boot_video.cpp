@@ -20,6 +20,30 @@ void mark_vram_dirty_range(std::uint32_t begin, std::uint32_t end) noexcept;
 
 namespace dream::boot {
 
+namespace {
+
+const char* sprite_fallback_name(render::vk::TextureCache::SpriteFallback reason) {
+    using Fallback = render::vk::TextureCache::SpriteFallback;
+    switch (reason) {
+        case Fallback::None: return "none";
+        case Fallback::TileLayout: return "tile_layout";
+        case Fallback::QuadGeometry: return "quad_geometry";
+        case Fallback::TileRead: return "tile_read";
+        case Fallback::NoPipeline: return "pipeline_unavailable";
+        case Fallback::ImageTooLarge: return "image_exceeds_byte_limit";
+        case Fallback::CacheByteLimit: return "cache_byte_limit";
+        case Fallback::CacheEntryLimit: return "cache_entry_limit";
+        case Fallback::StagingAllocation: return "staging_allocation";
+        case Fallback::ComputeDescriptor: return "compute_descriptor";
+        case Fallback::SamplerCreation: return "sampler_creation";
+        case Fallback::ImageAllocation: return "image_allocation";
+        case Fallback::SampledDescriptor: return "sampled_descriptor";
+    }
+    return "unknown";
+}
+
+}  // namespace
+
 std::shared_ptr<const VideoPages> VideoSnapshots::capture(dream::mem::DcMemory& memory) {
     std::uint64_t dirty[32];
     if (!dream::mem::consume_vram_dirty_pages(dirty) && pages_)
@@ -263,7 +287,9 @@ void Live::set_video_filter(render::vk::VideoFilter filter) {
     using render::vk::VideoFilter;
     video_filter_ = filter;
     presenter.scale_hq_2x = filter == VideoFilter::ScaleHq2x;
-    presenter.smooth = true;
+    presenter.smooth = filter != VideoFilter::SpriteXbrzAuto;
+    if (enable_sprite_tags)
+        enable_sprite_tags(uses_sprite_tags(filter));
 }
 
 bool Live::render(VideoRender& job) {
@@ -275,7 +301,7 @@ bool Live::render(VideoRender& job) {
     const auto* regs = job.state.regs.data();
     const auto& stream = job.stream;
     decoder.reset();
-    decoder.feed_stream(stream.data(), stream.size());
+    decoder.feed_stream(stream.data(), stream.size(), job.sprite_groups);
     auto& frame = decoder.frame();
     const bool has_background = dream::render::add_background(frame, regs, vram_.data(), vram_.size());
     if (has_background)
@@ -307,6 +333,10 @@ bool Live::render(VideoRender& job) {
     RenderedTarget* slot =
         valid_target && !to_texture ? &target_for_write(target.address, display.address) : nullptr;
     using render::vk::VideoFilter;
+    const bool xbrz_requested = video_filter_ == VideoFilter::SpriteXbrzAuto;
+    unsigned requested_sprite_level = 0;
+    renderer.sprite_xbrz = false;
+    geometry.integer_texture_step = 0.0f;
     auto* draw_image = &scratch_;
     std::unique_ptr<render::vk::Offscreen> resized;
     if (slot) {
@@ -315,8 +345,9 @@ bool Live::render(VideoRender& job) {
             extent.width, extent.height, kGuestWidth, crop_448p ? 448u : kGuestHeight);
         const auto steps = video_filter_ == VideoFilter::ScaleHq2x
                                ? 2u
-                               : render::render_scale_steps(viewport.width, kGuestWidth, false,
-                                                            fixed_scale_steps_);
+                               : render::render_scale_steps(
+                                     viewport.width, kGuestWidth,
+                                     video_filter_ == VideoFilter::SpriteXbrzAuto, fixed_scale_steps_);
         const auto width = kGuestWidth * steps / 2;
         const auto height = kGuestHeight * steps / 2;
         draw_image = slot->image.get();
@@ -333,6 +364,18 @@ bool Live::render(VideoRender& job) {
                     return false;
                 draw_image = resized.get();
             }
+        }
+        if (xbrz_requested && !job.sprite_groups.empty()) {
+            requested_sprite_level = render::sprite_xbrz_scale(viewport, draw_image->width(), kGuestWidth);
+            renderer.sprite_xbrz = renderer.textures().prepare_sprite_filter(requested_sprite_level);
+            if (!renderer.sprite_xbrz)
+                set_video_filter(VideoFilter::Original);
+        }
+        if (video_filter_ == VideoFilter::SpriteXbrzAuto && !job.writeback) {
+            const auto actual_width = draw_image->width();
+            const auto integer_width = actual_width - actual_width % kGuestWidth;
+            if (actual_width != integer_width)
+                geometry.integer_texture_step = static_cast<float>(actual_width) / integer_width;
         }
     }
     auto& image = *draw_image;
@@ -352,7 +395,16 @@ bool Live::render(VideoRender& job) {
         }
         slot->address = target.address;
         slot->last_render = rendered;
+        slot->guest_frame = job.state.frame;
         slot->stream = std::move(job.stream);
+        slot->sprite_groups = std::move(job.sprite_groups);
+        const auto fallbacks = renderer.sprite_fallbacks();
+        slot->sprite_fallbacks.assign(fallbacks.begin(), fallbacks.end());
+        slot->sprite_cache = renderer.textures().sprite_cache_stats();
+        slot->filtered_sprite_quads = renderer.filtered_sprite_quads();
+        slot->requested_sprite_level = requested_sprite_level;
+        slot->active_sprite_level = renderer.sprite_xbrz ? slot->sprite_cache.level : 0;
+        slot->xbrz_requested = xbrz_requested;
     }
     if (valid_target && job.writeback) {
         if (to_texture)
@@ -708,6 +760,12 @@ void Live::capture(const VideoState& display) {
             std::fwrite(stream.data(), sizeof(std::uint32_t), stream.size(), f);
             std::fclose(f);
         }
+        if (FILE* f = std::fopen((std::string(stem) + ".ta.sprites").c_str(), "wb")) {
+            const auto& tags = shown_target_->sprite_groups;
+            if (!tags.empty())
+                std::fwrite(tags.data(), sizeof(std::uint32_t), tags.size(), f);
+            std::fclose(f);
+        }
     }
     if (FILE* f = std::fopen((std::string(stem) + ".vram").c_str(), "wb")) {
         for (const auto& page : *display.pages) std::fwrite(page->data(), 1, page->size(), f);
@@ -732,6 +790,37 @@ void Live::capture(const VideoState& display) {
         const char* source = shown_target_ ? "the renderer" : "video memory";
         std::fprintf(f, "source: %s\n", shown.blanked ? "video blank" : source);
         std::fprintf(f, "parameter words: %zu\n", shown_target_ ? shown_target_->stream.size() : 0);
+        if (shown_target_) {
+            const auto& target = *shown_target_;
+            const auto& cache = target.sprite_cache;
+            const auto tagged = std::count_if(target.sprite_groups.begin(), target.sprite_groups.end(),
+                                              [](std::uint32_t group) { return group != 0; });
+            const char* status = "disabled";
+            if (target.active_sprite_level != 0)
+                status = target.active_sprite_level == target.requested_sprite_level
+                             ? "active" : "lower_level_pipeline";
+            else if (target.xbrz_requested)
+                status = target.requested_sprite_level ? "pipeline_unavailable" : "no_tagged_draws";
+            std::fprintf(f, "xBRZ: %s, render guest frame %llu, requested LV%u, active LV%u, "
+                            "%zu tagged packets, %zu filtered quads, %zu fallback quads\n",
+                         status, static_cast<unsigned long long>(target.guest_frame),
+                         target.requested_sprite_level, target.active_sprite_level,
+                         static_cast<std::size_t>(tagged), target.filtered_sprite_quads,
+                         target.sprite_fallbacks.size());
+            std::fprintf(f, "xBRZ cache: resident LV%u, %zu -> %zu / %zu RGBA bytes, "
+                            "%zu / %zu entries, %llu uploads, reset after limit: %s\n",
+                         cache.level, cache.start_bytes, cache.bytes, cache.byte_limit, cache.entries,
+                         cache.entry_limit, static_cast<unsigned long long>(cache.uploads),
+                         cache.reset_after_limit ? "yes" : "no");
+            for (const auto& fallback : target.sprite_fallbacks) {
+                std::fprintf(f, "xBRZ fallback: %s, vertex %u, group %u, TCW 0x%08x, "
+                                "requested RGBA bytes %zu\n",
+                             sprite_fallback_name(fallback.reason), fallback.first_vertex,
+                             fallback.group, fallback.tcw, fallback.requested_bytes);
+            }
+        } else {
+            std::fprintf(f, "xBRZ: no rendered frame for this scanout\n");
+        }
         std::fclose(f);
     }
     std::printf("captured %s.{ppm,ta,vram,vram.regs,txt} at guest frame %llu\n", stem,
