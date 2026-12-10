@@ -6,7 +6,7 @@ namespace dream::boot {
 namespace {
 
 constexpr std::uint32_t kFullBright = 0xffffffffu;
-constexpr std::uint32_t kLogoFadeColour = 0xffc0c0bfu;
+constexpr std::uint32_t kOpeningFadeColour = 0xffc0c0bfu;
 
 class MaximumBrightness;
 MaximumBrightness* active_maximum_brightness = nullptr;
@@ -15,7 +15,7 @@ class MaximumBrightness final : public Patch {
 public:
     MaximumBrightness()
         : Patch({"maximum_brightness", "patch.maximum_brightness",
-                 "Force maximum brightness for the scene, startup logo fade, and Rush gauge.",
+                 "Force maximum brightness for the scene, opening fades, and Rush gauge.",
                  true}) {}
 
     ~MaximumBrightness() override {
@@ -56,10 +56,10 @@ public:
 
 }  // namespace
 
-std::uint32_t mslug6_logo_fade_colour() noexcept {
-    // The startup logos set FOG_COL_RAM separately from the scene modulation.
-    // Keep each logo's fade table, which controls the transition timing.
-    return active_maximum_brightness ? kFullBright : kLogoFadeColour;
+std::uint32_t mslug6_opening_fade_colour() noexcept {
+    // The opening scenes set FOG_COL_RAM separately from the scene modulation.
+    // Keep each scene's fade table, which controls the transition timing.
+    return active_maximum_brightness ? kFullBright : kOpeningFadeColour;
 }
 
 std::uint32_t mslug6_rush_gauge_colour(std::uint32_t colour) noexcept {
