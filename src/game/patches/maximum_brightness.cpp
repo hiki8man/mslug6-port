@@ -57,8 +57,8 @@ public:
 }  // namespace
 
 std::uint32_t mslug6_logo_fade_colour() noexcept {
-    // The startup logo task sets FOG_COL_RAM separately from the scene modulation.
-    // Keep the guest's fade table, which controls the transition timing.
+    // The startup logos set FOG_COL_RAM separately from the scene modulation.
+    // Keep each logo's fade table, which controls the transition timing.
     return active_maximum_brightness ? kFullBright : kLogoFadeColour;
 }
 

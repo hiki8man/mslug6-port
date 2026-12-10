@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hook the startup logo fade and Rush gauge into maximum brightness."""
+"""Hook the startup logo fades and Rush gauge into maximum brightness."""
 
 import argparse
 from pathlib import Path
@@ -34,19 +34,25 @@ def main():
     source = args.source.read_text(encoding="utf-8")
 
     include = '#include "dream/runtime/sh4/abi.h"\n'
-    # The logo task loads the colour before calling the PVR fog setter at 0x8c1bdb10.
-    site = "    // 0x8c1bdb0c: mov.l 0x8c1bdb5c,r4\n"
-    original = site + "    c.r[4] = 0xffc0c0bfu;\n"
-    if source.count(include) != 1 or source.count(original) != 2:
-        raise ValueError("expected the startup logo colour load in both SH-4 floating-point paths")
-
+    if source.count(include) != 1:
+        raise ValueError("expected the SH-4 ABI include")
     source = source.replace(
         include,
         include + "namespace dream::boot { std::uint32_t mslug6_logo_fade_colour() noexcept; }\n",
     )
-    source = source.replace(
-        original, site + "    c.r[4] = ::dream::boot::mslug6_logo_fade_colour();\n"
-    )
+    # The three opening logos each load the colour before calling the PVR fog setter.
+    for pc, literal in (
+        ("8c1bdb0c", "8c1bdb5c"),
+        ("8c1c4f80", "8c1c4fd0"),
+        ("8c1b86cc", "8c1b871c"),
+    ):
+        site = f"    // 0x{pc}: mov.l 0x{literal},r4\n"
+        original = site + "    c.r[4] = 0xffc0c0bfu;\n"
+        if source.count(original) != 2:
+            raise ValueError(f"expected the logo colour load at 0x{pc} in both FP paths")
+        source = source.replace(
+            original, site + "    c.r[4] = ::dream::boot::mslug6_logo_fade_colour();\n"
+        )
     args.output.write_text(source, encoding="utf-8", newline="\n")
 
 
