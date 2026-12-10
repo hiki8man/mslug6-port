@@ -125,7 +125,7 @@ private:
     bool crop_448p_ = false;
     bool patches_dirty_notice_ = false;
     int page_ = 0;  // 0=main, 1=sys input, 2=game input, 3=patches, 4=combo list, 5=combo detail,
-                    // 6=video settings, 7=arcade settings
+                    // 6=video settings, 7=arcade settings, 8=input settings
     int player_tab_ = 0;       // 0 = 1P, 1 = 2P
     int device_tab_ = 0;       // 0 = keyboard, 1 = gamepad
     int combo_edit_slot_ = 0;  // 0..3 when page_ == 5

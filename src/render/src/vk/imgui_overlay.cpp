@@ -18,6 +18,21 @@
 namespace dream::render::vk {
 namespace {
 
+constexpr int kInputMenuPage = 8;
+
+int parent_page(int page) {
+    switch (page) {
+        case 1:
+        case 2:
+        case 4:
+            return kInputMenuPage;
+        case 5:
+            return 4;
+        default:
+            return 0;
+    }
+}
+
 void draw_centered_text(const char* text, ImVec4 color) {
     const float avail = ImGui::GetContentRegionAvail().x;
     const float text_w = ImGui::CalcTextSize(text).x;
@@ -27,27 +42,32 @@ void draw_centered_text(const char* text, ImVec4 color) {
 }
 
 bool mame_row(const char* id, const char* label, float scale, const char* right_value = nullptr,
-              bool value_highlight = false, bool* out_focused_or_hovered = nullptr) {
+              bool value_highlight = false, bool* out_focused = nullptr) {
     const float row_h = 24.0f * scale;
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     const float width = ImGui::GetContentRegionAvail().x;
     const bool clicked =
         ImGui::Selectable(id, false, ImGuiSelectableFlags_None, ImVec2(width, row_h));
-    const bool hovered = ImGui::IsItemHovered() || ImGui::IsItemFocused();
-    if (out_focused_or_hovered)
-        *out_focused_or_hovered = hovered;
+    const bool focused = ImGui::IsItemFocused();
+    const bool highlighted = ImGui::IsItemHovered() || focused;
+    if (out_focused)
+        *out_focused = focused;
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (focused)
+        dl->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+                          ImGui::GetColorU32(ImGuiCol_Header));
     const float pad_x = 10.0f * scale;
     const float text_y = pos.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f;
-    const ImU32 left_col = hovered ? IM_COL32(255, 255, 255, 255) : IM_COL32(224, 232, 245, 255);
+    const ImU32 left_col =
+        highlighted ? IM_COL32(255, 255, 255, 255) : IM_COL32(224, 232, 245, 255);
     dl->AddText(ImVec2(pos.x + pad_x, text_y), left_col, label);
 
     if (right_value && *right_value) {
         const float vw = ImGui::CalcTextSize(right_value).x;
         const ImU32 val_col = value_highlight ? IM_COL32(255, 230, 96, 255)
-                                              : (hovered ? IM_COL32(255, 245, 180, 255)
-                                                         : IM_COL32(170, 200, 240, 255));
+                              : highlighted   ? IM_COL32(224, 232, 245, 255)
+                                              : IM_COL32(170, 200, 240, 255);
         dl->AddText(ImVec2(pos.x + width - vw - pad_x, text_y), val_col, right_value);
     }
     return clicked;
@@ -172,19 +192,19 @@ void ImGuiOverlay::destroy() {
 void ImGuiOverlay::apply_mame_style() {
     ImGui::StyleColorsDark();
     ImVec4* c = ImGui::GetStyle().Colors;
-    c[ImGuiCol_WindowBg] = ImVec4(0.05f, 0.08f, 0.16f, 0.86f);
+    c[ImGuiCol_WindowBg] = ImVec4(0.05f, 0.08f, 0.16f, 0.94f);
     c[ImGuiCol_ChildBg] = ImVec4(0.04f, 0.06f, 0.12f, 0.55f);
     c[ImGuiCol_Border] = ImVec4(0.86f, 0.90f, 0.98f, 0.85f);
     c[ImGuiCol_Separator] = ImVec4(0.75f, 0.82f, 0.95f, 0.45f);
     c[ImGuiCol_Text] = ImVec4(0.92f, 0.95f, 1.00f, 1.00f);
     c[ImGuiCol_TextDisabled] = ImVec4(0.62f, 0.70f, 0.84f, 1.00f);
-    c[ImGuiCol_Header] = ImVec4(0.18f, 0.42f, 0.78f, 0.80f);
-    c[ImGuiCol_HeaderHovered] = ImVec4(0.22f, 0.50f, 0.88f, 0.92f);
-    c[ImGuiCol_HeaderActive] = ImVec4(0.28f, 0.58f, 0.96f, 1.00f);
+    c[ImGuiCol_Header] = ImVec4(0.18f, 0.42f, 0.78f, 1.00f);
+    c[ImGuiCol_HeaderHovered] = ImVec4(0.22f, 0.50f, 0.88f, 0.26f);
+    c[ImGuiCol_HeaderActive] = ImVec4(0.22f, 0.50f, 0.88f, 0.40f);
     c[ImGuiCol_Button] = ImVec4(0.15f, 0.22f, 0.36f, 0.90f);
     c[ImGuiCol_ButtonHovered] = ImVec4(0.22f, 0.44f, 0.78f, 0.95f);
     c[ImGuiCol_ButtonActive] = ImVec4(0.28f, 0.56f, 0.94f, 1.00f);
-    c[ImGuiCol_NavHighlight] = ImVec4(1.00f, 0.88f, 0.35f, 0.90f);
+    c[ImGuiCol_NavCursor] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
     c[ImGuiCol_ScrollbarBg] = ImVec4(0.04f, 0.06f, 0.12f, 0.40f);
     c[ImGuiCol_ScrollbarGrab] = ImVec4(0.55f, 0.68f, 0.90f, 0.55f);
     c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.68f, 0.80f, 1.00f, 0.80f);
@@ -478,19 +498,12 @@ void ImGuiOverlay::finish_capture(const Binding& captured, bool cancelled) {
 
 bool ImGuiOverlay::handle_back() {
     std::lock_guard lock(mutex_);
-    if (page_ == 5) {
-        page_ = 4;
-        selected_ = {};
-        capturing_ = {};
-        return true;
-    }
-    if (page_ != 0) {
-        page_ = 0;
-        selected_ = {};
-        capturing_ = {};
-        return true;
-    }
-    return false;
+    if (page_ == 0)
+        return false;
+    page_ = parent_page(page_);
+    selected_ = {};
+    capturing_ = {};
+    return true;
 }
 
 void ImGuiOverlay::reset_to_root() {
@@ -553,11 +566,11 @@ void ImGuiOverlay::draw_system_input_page(Actions& actions, float scale) {
 
         char id[32];
         std::snprintf(id, sizeof id, "##sys_row_%u", static_cast<unsigned>(act));
-        bool focused_or_hovered = false;
-        if (mame_row(id, arcade_action_label(act), scale, val.c_str(), is_cap, &focused_or_hovered))
+        bool focused = false;
+        if (mame_row(id, arcade_action_label(act), scale, val.c_str(), is_cap, &focused))
             begin_or_toggle_capture(tgt, actions);
 
-        if (focused_or_hovered && !is_capturing() &&
+        if (focused && !is_capturing() &&
             (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace))) {
             arcade_map_[act].clear();
             actions.bindings_changed = true;
@@ -580,7 +593,7 @@ void ImGuiOverlay::draw_system_input_page(Actions& actions, float scale) {
             actions.cancel_capture = true;
         }
         selected_ = {};
-        page_ = 0;
+        page_ = parent_page(page_);
     }
 
     ImGui::Spacing();
@@ -647,12 +660,11 @@ void ImGuiOverlay::draw_game_input_page(Actions& actions, float scale) {
 
             char id[32];
             std::snprintf(id, sizeof id, "##game_row_%u", offset);
-            bool focused_or_hovered = false;
-            if (mame_row(id, arcade_action_label(act), scale, val.c_str(), is_cap,
-                         &focused_or_hovered)) {
+            bool focused = false;
+            if (mame_row(id, arcade_action_label(act), scale, val.c_str(), is_cap, &focused)) {
                 begin_or_toggle_capture(tgt, actions);
             }
-            if (focused_or_hovered && !is_capturing() &&
+            if (focused && !is_capturing() &&
                 (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace))) {
                 arcade_map_.clear_device_binding(act, is_pad);
                 actions.bindings_changed = true;
@@ -678,7 +690,7 @@ void ImGuiOverlay::draw_game_input_page(Actions& actions, float scale) {
             actions.cancel_capture = true;
         }
         selected_ = {};
-        page_ = 0;
+        page_ = parent_page(page_);
     }
 
     ImGui::Spacing();
@@ -737,14 +749,14 @@ void ImGuiOverlay::draw_combo_list_page(Actions& actions, float scale) {
         char id[24];
         std::snprintf(id, sizeof id, "##combo_slot_%u", c);
         const std::string label = dream::i18n::format("combo.slot", {std::to_string(c + 1)});
-        bool focused_or_hovered = false;
+        bool focused = false;
         if (mame_row(id, label.c_str(), scale, summary.c_str(), cur_b.bound() && !mask_str.empty(),
-                     &focused_or_hovered)) {
+                     &focused)) {
             combo_edit_slot_ = static_cast<int>(c);
             selected_ = {};
             page_ = 5;
         }
-        if (focused_or_hovered &&
+        if (focused &&
             (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace))) {
             if (is_pad)
                 slot.pad = Binding{};
@@ -765,7 +777,7 @@ void ImGuiOverlay::draw_combo_list_page(Actions& actions, float scale) {
         actions.bindings_changed = true;
     }
     if (mame_row("##combo_back", dream::i18n::tr("ui.back"), scale)) {
-        page_ = 0;
+        page_ = parent_page(page_);
     }
 
     ImGui::Spacing();
@@ -887,12 +899,12 @@ void ImGuiOverlay::draw_arcade_settings_page(Actions& actions, float scale) {
         }
 
         ImGui::PushID(static_cast<int>(i));
-        bool focus_or_hover = false;
-        const bool clicked = mame_row("##arcade", tr(menu.label), row_scale, display.c_str(),
-                                      i == arcade_selection_, &focus_or_hover);
-        const bool key_focus = ImGui::IsItemFocused();
+        bool key_focus = false;
+        const bool clicked =
+            mame_row("##arcade", tr(menu.label), row_scale, display.c_str(), false, &key_focus);
+        const bool hovered = ImGui::IsItemHovered();
         ImGui::PopID();
-        if (focus_or_hover || clicked)
+        if (key_focus || hovered || clicked)
             arcade_selection_ = i;
         if (!ready || actions.arcade_setting)
             continue;
@@ -987,21 +999,12 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
                 ImGui::Separator();
                 ImGui::Spacing();
 
-                if (mame_row("##sys_input", dream::i18n::tr("menu.sys_input"), scale, ">")) {
+                if (mame_row("##input", dream::i18n::tr("menu.input"), scale, ">")) {
                     selected_ = {};
-                    page_ = 1;
+                    page_ = kInputMenuPage;
                 }
-                if (mame_row("##game_input", dream::i18n::tr("menu.game_input"), scale, ">")) {
-                    selected_ = {};
-                    page_ = 2;
-                }
-                if (mame_row("##combo_input", dream::i18n::tr("menu.combo_input"), scale, ">")) {
-                    selected_ = {};
-                    page_ = 4;
-                }
-                if (mame_row("##video", dream::i18n::tr("menu.video"), scale, ">")) {
+                if (mame_row("##video", dream::i18n::tr("menu.video"), scale, ">"))
                     page_ = 6;
-                }
                 if (!arcade_settings_.empty() &&
                     mame_row("##arcade_settings", dream::i18n::tr("menu.arcade_settings"), scale,
                              ">")) {
@@ -1018,7 +1021,7 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
                     "< " + std::string(dream::i18n::global().language_name()) + " >";
                 bool foc_lang = false;
                 const bool click_lang = mame_row("##language", dream::i18n::tr("menu.language"),
-                                                 scale, lang_val.c_str(), true, &foc_lang);
+                                                 scale, lang_val.c_str(), false, &foc_lang);
                 const bool prev_lang = foc_lang && ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
                 const bool next_lang =
                     click_lang || (foc_lang && ImGui::IsKeyPressed(ImGuiKey_RightArrow));
@@ -1043,6 +1046,22 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
                 ImGui::Spacing();
                 ImGui::Separator();
                 draw_centered_text(dream::i18n::tr("menu.main_hint"), kHintCol);
+            } else if (page_ == kInputMenuPage) {
+                draw_centered_text(dream::i18n::tr("menu.input"), kTitleCol);
+                ImGui::Separator();
+                ImGui::Spacing();
+
+                if (mame_row("##sys_input", dream::i18n::tr("menu.sys_input"), scale, ">"))
+                    page_ = 1;
+                if (mame_row("##game_input", dream::i18n::tr("menu.game_input"), scale, ">"))
+                    page_ = 2;
+                if (mame_row("##combo_input", dream::i18n::tr("menu.combo_input"), scale, ">"))
+                    page_ = 4;
+
+                ImGui::Spacing();
+                ImGui::Separator();
+                if (mame_row("##input_back", dream::i18n::tr("ui.back"), scale))
+                    page_ = parent_page(page_);
             } else if (page_ == 1) {
                 draw_system_input_page(actions, scale);
             } else if (page_ == 2) {

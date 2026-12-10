@@ -79,13 +79,14 @@ struct BuiltinRow {
 
 constexpr BuiltinRow kBuiltin[] = {
     // Main menu
+    {"menu.input", "Input Settings", "按键设置", "按鍵設定"},
     {"menu.sys_input", "System Input", "系统按键设置", "系統按鍵設定"},
     {"menu.game_input", "Game Input", "游戏按键设置", "遊戲按鍵設定"},
     {"menu.combo_input", "Combo Keys", "组合键设置", "組合鍵設定"},
     {"menu.video", "Video Settings", "画面设置", "畫面設定"},
     {"menu.arcade_settings", "Arcade Settings", "街机设置", "街機設定"},
     {"menu.patches", "Patches", "补丁设置", "補丁設定"},
-    {"menu.language", "Language", "语言", "語言"},
+    {"menu.language", "Interface Language", "界面语言", "介面語言"},
     {"menu.resume", "Return to Game", "返回游戏", "返回遊戲"},
     {"menu.restart", "Restart Game", "重启游戏", "重啟遊戲"},
     {"menu.exit", "Exit Game", "退出游戏", "退出遊戲"},
