@@ -24,6 +24,10 @@ class Machine;
 namespace render {
 struct Frame;
 struct Polygon;
+struct TextureInfo;
+namespace vk {
+class Renderer;
+}
 }
 }  // namespace dream
 
@@ -57,10 +61,12 @@ public:
     void on_guest_vblank(System& sys);
     void on_window_vblank(System& sys, const aica::Aica* aica);
     void on_display_render(std::uint64_t frame);
+    void on_texture_decoded(const render::TextureInfo& texture, std::uint64_t content_hash,
+                            std::span<std::uint32_t> pixels) const;
     std::vector<RenderBackgroundPatch> capture_render_background(System& sys) const;
     static void on_render_background(std::span<const RenderBackgroundPatch> captured,
                                      render::Frame& frame, const render::Polygon& background,
-                                     std::span<const std::uint8_t> vram);
+                                     const render::vk::Renderer& renderer);
     void on_run_stopped(System& sys);
 
 private:

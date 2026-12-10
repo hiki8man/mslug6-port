@@ -19,13 +19,15 @@ public:
     virtual void on_guest_vblank(System&) {}
     virtual void on_window_vblank(System&, const aica::Aica*) {}
     virtual void on_display_render(std::uint64_t) {}
+    virtual void on_texture_decoded(const render::TextureInfo&, std::uint64_t,
+                                    std::span<std::uint32_t>) const {}
     // Capture guest state before enqueuing a screen render. Only participating patches
-    // are called on the video thread, with that frame's state and VRAM snapshot.
+    // are called on the video thread, after preparing that frame's textures.
     virtual std::optional<std::uint32_t> capture_render_background(System&) const {
         return std::nullopt;
     }
     virtual void on_render_background(std::uint32_t, render::Frame&, const render::Polygon&,
-                                      std::span<const std::uint8_t>) const {}
+                                      const render::vk::Renderer&) const {}
     virtual void on_run_stopped(System&) {}
 
 protected:

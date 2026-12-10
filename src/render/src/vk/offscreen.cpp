@@ -173,7 +173,7 @@ bool Offscreen::wait_pending() {
 }
 
 bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeometry& geometry,
-                       bool do_readback) {
+                       bool do_readback, const std::function<void()>& textures_ready) {
     if (!ctx_ || !cmd_)
         return false;
     if (!wait_pending())
@@ -188,6 +188,8 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
     }
 
     renderer.prepare(cmd_, frame);  // texture uploads happen outside the render pass
+    if (textures_ready)
+        textures_ready();
 
     VkClearValue clears[2]{};
     clears[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};

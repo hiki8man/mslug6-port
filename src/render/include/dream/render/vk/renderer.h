@@ -53,6 +53,8 @@ public:
               VkExtent2D target);
     // Decodes and uploads every texture the frame needs. Call outside the render pass.
     void prepare(VkCommandBuffer upload, const Frame& frame);
+    // The uploaded guest texture hash from prepare(), or zero if no texture is bound.
+    std::uint64_t texture_hash(const Polygon& polygon) const noexcept;
     // Bring-up aid: draw every list with blending off, to see the geometry a frame contains
     // without transparency hiding any of it.
     bool draw_all_lists = false;
@@ -91,7 +93,7 @@ private:
     std::unordered_map<PipelineKey, VkPipeline, KeyHash> pipelines_;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     TextureCache textures_;
-    std::unordered_map<std::uint64_t, VkDescriptorSet> frame_sets_;
+    std::unordered_map<std::uint64_t, TextureCache::Binding> frame_textures_;
     VkDescriptorSet fallback_set_ = VK_NULL_HANDLE;
     // Set 1: the frame's fog registers and table, one uniform buffer rewritten per frame like the
     // vertices.

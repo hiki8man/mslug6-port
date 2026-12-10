@@ -140,6 +140,11 @@ void Patches::on_display_render(std::uint64_t frame) {
     for (auto& patch : patches_) patch->on_display_render(frame);
 }
 
+void Patches::on_texture_decoded(const render::TextureInfo& texture, std::uint64_t content_hash,
+                                std::span<std::uint32_t> pixels) const {
+    for (const auto& patch : patches_) patch->on_texture_decoded(texture, content_hash, pixels);
+}
+
 std::vector<RenderBackgroundPatch> Patches::capture_render_background(System& sys) const {
     std::vector<RenderBackgroundPatch> captured;
     for (const auto& patch : patches_) {
@@ -151,9 +156,9 @@ std::vector<RenderBackgroundPatch> Patches::capture_render_background(System& sy
 
 void Patches::on_render_background(std::span<const RenderBackgroundPatch> captured,
                                    render::Frame& frame, const render::Polygon& background,
-                                   std::span<const std::uint8_t> vram) {
+                                   const render::vk::Renderer& renderer) {
     for (const auto& [patch, state] : captured)
-        patch->on_render_background(state, frame, background, vram);
+        patch->on_render_background(state, frame, background, renderer);
 }
 
 void Patches::on_run_stopped(System& sys) {

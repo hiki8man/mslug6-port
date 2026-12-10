@@ -200,7 +200,7 @@ Live::~Live() {
         vkDeviceWaitIdle(window.context().device());
 }
 
-bool Live::start(unsigned scale, bool validation, const std::string& title) {
+bool Live::start(unsigned scale, bool validation, const std::string& title, const Patches& patches) {
     const std::uint32_t w = kGuestWidth * scale, h = kGuestHeight * scale;
     if (!window.context().device() && !window.create(title.c_str(), 960, 720, validation)) {
         error = window.error();
@@ -220,6 +220,11 @@ bool Live::start(unsigned scale, bool validation, const std::string& title) {
         return false;
     }
     imgui.init(window);
+    renderer.textures().set_texture_transform(
+        [&patches](const render::TextureInfo& texture, std::uint64_t content_hash,
+                   std::span<std::uint32_t> pixels) {
+            patches.on_texture_decoded(texture, content_hash, pixels);
+        });
     renderer.set_memory(vram_.data(), vram_.size(), nullptr,
                         dream::render::PaletteFormat::Argb1555);
     std::printf("window: %s, drawing at %ux%u\n", window.context().caps().device_name.c_str(), w,
@@ -264,12 +269,16 @@ bool Live::render(VideoRender& job) {
     decoder.reset();
     decoder.feed_stream(stream.data(), stream.size());
     auto& frame = decoder.frame();
-    if (dream::render::add_background(frame, regs, vram_.data(), vram_.size())) {
+    const bool has_background = dream::render::add_background(frame, regs, vram_.data(), vram_.size());
+    if (has_background)
         ++backgrounds;
-        if (!job.background_patches.empty()) {
+
+    std::function<void()> textures_ready;
+    if (has_background && !job.background_patches.empty()) {
+        textures_ready = [&] {
             const auto& opaque = frame.lists[static_cast<unsigned>(dream::render::ListType::Opaque)];
-            Patches::on_render_background(job.background_patches, frame, opaque.front(), vram_);
-        }
+            Patches::on_render_background(job.background_patches, frame, opaque.front(), renderer);
+        };
     }
     if (std::getenv("DREAM_TA_SIZE_TRACE"))
         std::fprintf(stderr, "render f=%llu words=%zu polys=%zu verts=%zu first=%08x %08x %08x\n",
@@ -296,7 +305,7 @@ bool Live::render(VideoRender& job) {
         image.destroy();
         return false;
     }
-    if (!image.render(renderer, frame, geometry, valid_target && job.writeback))
+    if (!image.render(renderer, frame, geometry, valid_target && job.writeback, textures_ready))
         return report_render_error(image);
     last_draw_ = &image;
     ++rendered;

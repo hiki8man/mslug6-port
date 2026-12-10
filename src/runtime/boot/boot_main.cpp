@@ -149,7 +149,8 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
         live->show_fps = session.show_fps.value_or(opt.start_with_fps);
         live->shot_presented = opt.shot_presented;
         live->window.set_present_mode(opt.present_mode);
-        if (!live->start(opt.scale, opt.validation, cfg.title.empty() ? game.title : cfg.title)) {
+        if (!live->start(opt.scale, opt.validation, cfg.title.empty() ? game.title : cfg.title,
+                         patches)) {
             std::fprintf(stderr, "window: %s\n", live->error.c_str());
             return 2;
         }

@@ -9,6 +9,8 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -23,6 +25,13 @@ namespace dream::render::vk {
 
 class TextureCache {
 public:
+    struct Binding {
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        std::uint64_t content_hash = 0;
+    };
+    using TextureTransform =
+        std::function<void(const TextureInfo&, std::uint64_t, std::span<std::uint32_t>)>;
+
     TextureCache() = default;
     ~TextureCache();
     TextureCache(const TextureCache&) = delete;
@@ -38,6 +47,9 @@ public:
     // Points the cache at the guest's video and palette memory. Both are borrowed, not copied.
     void set_memory(const std::uint8_t* vram, std::size_t vram_size,
                     const std::uint32_t* palette_ram, PaletteFormat palette_format);
+    // The transform receives the hash of the original VRAM bytes and the decoded RGBA pixels.
+    // It is applied before upload, only when the guest texture needs to be decoded.
+    void set_texture_transform(TextureTransform transform);
     // Drops everything, for instance after the guest rewrites palette memory.
     void invalidate();
     // Re-reads palette memory and drops everything only if it actually changed. A title rewrites
@@ -51,7 +63,7 @@ public:
     // never samples the buffer it just wrote. Returns the number dropped.
     std::size_t invalidate_range(std::uint32_t begin, std::uint32_t end);
 
-    // The descriptor set for a polygon's texture, or VK_NULL_HANDLE when it cannot be decoded.
+    // The descriptor set and uploaded content hash, or an empty binding on failure.
     // `cmd` is a command buffer outside a render pass, used for the upload.
     //
     // `tiled` is whether any polygon in the frame actually samples this texture outside the unit
@@ -60,7 +72,7 @@ public:
     // resolution repeat addressing wraps the outermost half-texel to the opposite edge and outlines
     // every quad. It is part of the key: the same texture can be tiled by one polygon and not by
     // another, and the two need different samplers.
-    VkDescriptorSet get(VkCommandBuffer cmd, std::uint32_t tcw, std::uint32_t tsp, bool tiled);
+    Binding get(VkCommandBuffer cmd, std::uint32_t tcw, std::uint32_t tsp, bool tiled);
 
     // A 1x1 opaque white texture, bound when a polygon's own texture could not be decoded. The
     // shader is told not to sample, but Vulkan still wants a valid set bound, and a white texel
@@ -90,10 +102,12 @@ private:
         VkDescriptorSet set = VK_NULL_HANDLE;
         HostBuffer staging;
         TextureInfo info;
+        std::uint64_t content_hash = 0;
     };
 
     void free_entry(Entry& e);
     VkSampler sampler_for(std::uint32_t tsp, bool tiled);
+    bool decode(const TextureInfo& info, std::uint64_t content_hash);
     bool upload(VkCommandBuffer cmd, Entry& entry, const std::vector<std::uint32_t>& pixels);
 
     Context* ctx_ = nullptr;
@@ -104,6 +118,7 @@ private:
     Entry fallback_{};
     const std::uint8_t* vram_ = nullptr;
     std::size_t vram_size_ = 0;
+    TextureTransform texture_transform_;
     std::uint32_t palette_[1024]{};
     std::string error_;
 };

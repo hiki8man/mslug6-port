@@ -15,6 +15,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 
 #include "dream/render/vk/context.h"
@@ -47,8 +48,9 @@ public:
     // host-visible readback buffer and waits for completion so pixels() is immediately valid.
     // When `readback` is false, leaves the image in SHADER_READ_ONLY_OPTIMAL on the GPU for
     // direct sampling by Presenter without stalling on vkWaitForFences.
+    // `textures_ready` runs after texture preparation and before vertices are uploaded.
     bool render(Renderer& renderer, const Frame& frame, const FrameGeometry& geometry,
-                bool readback = true);
+                bool readback = true, const std::function<void()>& textures_ready = {});
 
     // Wait for the shared renderer's resources to be reusable before drawing to another target.
     bool wait_pending();

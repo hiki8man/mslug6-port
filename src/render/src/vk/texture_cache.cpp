@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstring>
 #include <unordered_set>
+#include <utility>
 
 #include "dream/render/tsp.h"
 
@@ -14,12 +15,10 @@ namespace {
 constexpr std::uint32_t kMaxTextures = 8192;
 
 // Keys whose backing VRAM or palette bank changed since they were last uploaded.
-// Kept out-of-line so we do not alter TextureCache's header layout
-// (CMAKE_DEPENDS_USE_COMPILER=OFF). Marked dirty in invalidate_range() / set_palette() and updated
-// in-place via vkCmdCopyBufferToImage on next use, avoiding per-frame vkDeviceWaitIdle +
+// Marked dirty in invalidate_range() / set_palette() and updated in-place via
+// vkCmdCopyBufferToImage on next use, avoiding per-frame vkDeviceWaitIdle +
 // vkAllocateMemory + vkCreateImage churn.
 std::unordered_set<std::uint64_t> g_dirty_keys;
-std::unordered_map<std::uint64_t, std::uint64_t> g_content_hash;
 std::vector<std::uint32_t> g_decode_scratch;
 
 // Shared linear staging buffer pool for all texture uploads: replaces per-texture HostBuffers
@@ -249,6 +248,12 @@ void TextureCache::set_memory(const std::uint8_t* vram, std::size_t vram_size,
     invalidate();
 }
 
+void TextureCache::set_texture_transform(TextureTransform transform) {
+    if (!entries_.empty())
+        invalidate();
+    texture_transform_ = std::move(transform);
+}
+
 void TextureCache::begin_frame() noexcept {
     g_staging_pool.reset_frame();
 }
@@ -260,7 +265,6 @@ void TextureCache::invalidate() {
     for (auto& [key, e] : entries_) free_entry(e);
     entries_.clear();
     g_dirty_keys.clear();
-    g_content_hash.clear();
     g_vram_pool.reset_offsets();
 }
 
@@ -435,27 +439,34 @@ bool TextureCache::upload(VkCommandBuffer cmd, Entry& e, const std::vector<std::
     return true;
 }
 
-VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::uint32_t tsp,
-                                  bool tiled) {
+bool TextureCache::decode(const TextureInfo& info, std::uint64_t content_hash) {
+    if (!decode_texture(info, vram_, vram_size_, palette_, g_decode_scratch))
+        return false;
+    if (texture_transform_)
+        texture_transform_(info, content_hash, g_decode_scratch);
+    return true;
+}
+
+TextureCache::Binding TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::uint32_t tsp,
+                                        bool tiled) {
     if (!vram_ || !ctx_)
-        return VK_NULL_HANDLE;
+        return {};
     // The size lives in the TSP word, the rest in the TCW; together they identify the texture, and
     // the addressing the polygons need decides the sampler bound with it.
     const std::uint64_t key =
         (static_cast<std::uint64_t>(tcw) << 32) | (tsp & 0x3Fu) | (tiled ? 0x40u : 0u);
     if (auto it = entries_.find(key); it != entries_.end()) {
+        auto& e = it->second;
         if (auto dit = g_dirty_keys.find(key); dit != g_dirty_keys.end()) {
             g_dirty_keys.erase(dit);
-            Entry& e = it->second;
             if (e.image != VK_NULL_HANDLE) {
                 const std::uint64_t chash =
                     texture_content_hash(e.info, vram_, vram_size_, palette_);
-                auto hit = g_content_hash.find(key);
-                if (hit != g_content_hash.end() && hit->second == chash) {
+                if (e.content_hash == chash) {
                     ++hits;
-                    return e.set;
+                    return {e.set, e.content_hash};
                 }
-                if (decode_texture(e.info, vram_, vram_size_, palette_, g_decode_scratch)) {
+                if (decode(e.info, chash)) {
                     VkBuffer staging_buf = VK_NULL_HANDLE;
                     VkDeviceSize staging_off = 0;
                     void* staging_ptr = nullptr;
@@ -465,15 +476,15 @@ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::u
                                     static_cast<std::size_t>(bytes));
                         reupload_image(cmd, staging_buf, staging_off, e.image, e.info.width,
                                        e.info.height);
-                        g_content_hash[key] = chash;
+                        e.content_hash = chash;
                         ++decoded;
                     }
                 }
             }
-            return e.set;
+            return {e.set, e.content_hash};
         }
         ++hits;
-        return it->second.set;
+        return {e.set, e.content_hash};
     }
 
     // Reclaim dirty (already-overwritten) entries before the descriptor pool runs out.
@@ -484,7 +495,6 @@ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::u
                 if (auto dit = entries_.find(dk); dit != entries_.end()) {
                     free_entry(dit->second);
                     entries_.erase(dit);
-                    g_content_hash.erase(dk);
                 }
             }
             g_dirty_keys.clear();
@@ -499,9 +509,10 @@ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::u
             std::fprintf(stderr, "tex tcw=%08x tsp=%08x: describe failed\n", tcw, tsp);
         ++failed;
         entries_.emplace(key, std::move(e));  // remember the failure so it is not retried per frame
-        return VK_NULL_HANDLE;
+        return {};
     }
-    if (!decode_texture(e.info, vram_, vram_size_, palette_, g_decode_scratch)) {
+    const auto content_hash = texture_content_hash(e.info, vram_, vram_size_, palette_);
+    if (!decode(e.info, content_hash)) {
         if (std::getenv("DREAM_TEX_TRACE"))
             std::fprintf(stderr,
                          "tex tcw=%08x tsp=%08x: decode failed addr=%06x fmt=%d %ux%u pal=%d "
@@ -510,7 +521,7 @@ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::u
                          e.info.height, e.info.palette_base, e.info.stride, e.info.vq ? 1 : 0);
         ++failed;
         entries_.emplace(key, std::move(e));
-        return VK_NULL_HANDLE;
+        return {};
     }
     if (std::getenv("DREAM_TEX_DUMP") && e.info.width == 256 && e.info.height == 256) {
         static int dumped = 0;
@@ -533,7 +544,7 @@ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::u
     if (!upload(cmd, e, g_decode_scratch)) {
         ++failed;
         entries_.emplace(key, std::move(e));
-        return VK_NULL_HANDLE;
+        return {};
     }
     e.sampler = sampler_for(tsp, tiled);
 
@@ -546,7 +557,7 @@ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::u
         ++failed;
         error_ = "the descriptor pool is exhausted";
         entries_.emplace(key, std::move(e));
-        return VK_NULL_HANDLE;
+        return {};
     }
     VkDescriptorImageInfo image{};
     image.sampler = e.sampler;
@@ -561,10 +572,10 @@ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::u
     vkUpdateDescriptorSets(ctx_->device(), 1, &write, 0, nullptr);
 
     ++decoded;
-    g_content_hash[key] = texture_content_hash(e.info, vram_, vram_size_, palette_);
-    VkDescriptorSet set = e.set;
+    e.content_hash = content_hash;
+    const Binding binding{e.set, e.content_hash};
     entries_.emplace(key, std::move(e));
-    return set;
+    return binding;
 }
 
 VkDescriptorSet TextureCache::fallback(VkCommandBuffer cmd) {

@@ -393,14 +393,14 @@ VkPipeline Renderer::pipeline_for(const PipelineKey& key) {
 void Renderer::set_memory(const std::uint8_t* vram, std::size_t vram_size,
                           const std::uint32_t* palette_ram, PaletteFormat palette_format) {
     textures_.set_memory(vram, vram_size, palette_ram, palette_format);
-    frame_sets_.clear();
+    frame_textures_.clear();
 }
 
 // Textures are decoded and uploaded before the render pass begins, because a copy cannot be
 // recorded inside one. The descriptor sets are remembered for the draw that follows.
 void Renderer::prepare(VkCommandBuffer upload, const Frame& frame) {
     textures_.begin_frame();
-    frame_sets_.clear();
+    frame_textures_.clear();
     fallback_set_ = textures_.fallback(upload);
     // Two passes, because whether a texture is addressed with repeat or clamp is a property of
     // every polygon that samples it, not of the first one seen. One strip that genuinely wraps is
@@ -422,7 +422,12 @@ void Renderer::prepare(VkCommandBuffer upload, const Frame& frame) {
             u.tiled = u.tiled || polygon_tiles(frame, p);
         }
     for (const auto& [key, u] : used)
-        frame_sets_[key] = textures_.get(upload, u.tcw, u.tsp, u.tiled);
+        frame_textures_[key] = textures_.get(upload, u.tcw, u.tsp, u.tiled);
+}
+
+std::uint64_t Renderer::texture_hash(const Polygon& polygon) const noexcept {
+    const auto it = frame_textures_.find(texture_key(polygon));
+    return it == frame_textures_.end() || !it->second.set ? 0 : it->second.content_hash;
 }
 
 void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry& geometry,
@@ -538,9 +543,9 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         // a flat shape in the right place says more during bring-up than a hole.
         VkDescriptorSet set = VK_NULL_HANDLE;
         if (pcw_texture(p.pcw)) {
-            const auto it = frame_sets_.find(texture_key(p));
-            if (it != frame_sets_.end())
-                set = it->second;
+            const auto it = frame_textures_.find(texture_key(p));
+            if (it != frame_textures_.end())
+                set = it->second.set;
             else if (std::getenv("DREAM_DRAW_TRACE"))
                 std::fprintf(stderr, "draw: no set for tcw=%08x tsp=%08x list-type=%u\n", p.tcw,
                              p.tsp, static_cast<unsigned>(p.pcw >> 24 & 7));
