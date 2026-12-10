@@ -20,6 +20,13 @@ using Group = ArcadeSettingGroup;
 
 constexpr std::array kToggle{"arcade.off", "arcade.on"};
 constexpr std::array kLanguages{"arcade.japanese", "arcade.english"};
+constexpr std::array kHudChoices{"arcade.hud_credits", "arcade.hud_difficulty", "arcade.hud_both",
+                                 "arcade.hud_neither"};
+constexpr std::uint8_t kShowDifficulty = 0x01u;
+constexpr std::uint8_t kShowCredits = 0x02u;
+constexpr std::uint8_t kHudFlagsMask = kShowCredits | kShowDifficulty;
+constexpr std::array<std::uint8_t, kHudChoices.size()> kHudFlags{
+    kShowCredits, kShowDifficulty, kHudFlagsMask, 0};
 constexpr std::array kEntries{
     ArcadeSettingEntry{Group::Game, "arcade.hero", "arcade.next_game", 1, 99},
     ArcadeSettingEntry{Group::Game, "arcade.difficulty", "arcade.next_game", 1, 8},
@@ -27,6 +34,8 @@ constexpr std::array kEntries{
         Group::Game, "arcade.time", "arcade.next_game", 60, 90, 10, {}, "arcade.seconds"},
     ArcadeSettingEntry{Group::Game, "arcade.continue", "arcade.next_continue", 0, 1, 1, kToggle},
     ArcadeSettingEntry{Group::Game, "arcade.violence", "arcade.now", 0, 1, 1, kToggle},
+    ArcadeSettingEntry{Group::Game, "arcade.show_credits_difficulty", "arcade.next_game", 0,
+                       static_cast<int>(kHudChoices.size()) - 1, 1, kHudChoices},
     ArcadeSettingEntry{Group::System, "arcade.language", "arcade.restart", 0, 1, 1, kLanguages},
     ArcadeSettingEntry{Group::System, "arcade.attract", "arcade.next_demo", 0, 1, 1, kToggle},
     ArcadeSettingEntry{Group::Coin, "arcade.free_play", "arcade.restart", 0, 1, 1, kToggle},
@@ -34,6 +43,7 @@ constexpr std::array kEntries{
 
 constexpr std::uint32_t kGameRecord = 0x8ce93444u;
 constexpr std::uint32_t kGameRecordSize = 26;
+constexpr std::uint32_t kSavedHudFlags = kGameRecord + 4;
 constexpr std::uint32_t kGameSlotSize = 0x8cea1958u;
 constexpr std::uint32_t kSystemRecord = 0x8ceb9eb4u;
 constexpr std::uint32_t kSavedLanguage = kSystemRecord + 2;
@@ -43,6 +53,7 @@ constexpr std::uint32_t kCoinBackup = 0xa0200120u;
 constexpr std::uint32_t kLiveHero = 0x8c2ef834u;
 constexpr std::uint32_t kLiveContinue = 0x8c2ef835u;
 constexpr std::uint32_t kLiveDifficulty = 0x8c2ef836u;
+constexpr std::uint32_t kLiveHudFlags = 0x8c2ef837u;
 constexpr std::uint32_t kLiveViolence = 0x8c2ef838u;
 constexpr std::uint32_t kLivePlayTime = 0x8c386910u;
 constexpr std::uint32_t kLiveDemoSound = 0x8c386911u;
@@ -53,15 +64,17 @@ struct Field {
     std::uint32_t live = 0;
     int encoded_first = 0;
     int encoded_step = 1;
+    std::uint8_t mask = 0xffu;
 };
 
-// The TEST menus write these fields before calling their respective Save & Exit routines.
+// These fields use the game's saved records and original Save & Exit routines.
 constexpr std::array kFields{
     Field{kGameRecord, 0, 1},
     Field{kGameRecord + 2},
     Field{kGameRecord + 3},
     Field{kGameRecord + 1, kLiveContinue},
     Field{kGameRecord + 5, kLiveViolence},
+    Field{kSavedHudFlags, kLiveHudFlags, 0, 1, kHudFlagsMask},
     Field{kSavedLanguage},
     Field{kSystemRecord, kLiveDemoSound, 1, -1},
     Field{kCoinBackup},
@@ -82,14 +95,20 @@ struct RestoreDeviceClock {
 int read_setting(Memory& memory, std::size_t index) {
     const auto& field = kFields[index];
     const auto& entry = kEntries[index];
-    const int code = memory.read8(field.address);
+    const int code = memory.read8(field.address) & field.mask;
     if (entry.group == Group::Coin)
         return code == 1;
     // At startup Metal Slug 6 uses Japanese for 0 and English for all other BIOS language codes.
     if (field.address == kSavedLanguage)
         return code != 0;
+    if (field.address == kSavedHudFlags)
+        return static_cast<int>(std::ranges::find(kHudFlags, code) - kHudFlags.begin());
     const int value = entry.first + (code - field.encoded_first) * field.encoded_step * entry.step;
     return value >= entry.first && value <= entry.last ? value : -1;
+}
+
+std::uint8_t merge_field(std::uint8_t previous, std::uint8_t value, std::uint8_t mask) {
+    return static_cast<std::uint8_t>((previous & ~mask) | (value & mask));
 }
 
 bool invoke(System& sys, std::uint32_t pc, std::uint32_t arg4, std::uint32_t arg5 = 0,
@@ -122,14 +141,16 @@ bool save_coin_setting(System& sys, std::uint8_t value) {
 bool save_setting(System& sys, const ArcadeSettingChange& change) {
     const auto& menu = kEntries[change.index];
     const auto& field = kFields[change.index];
-    const auto raw = static_cast<std::uint8_t>(
-        field.encoded_first + (change.value - menu.first) / menu.step * field.encoded_step);
+    const bool hud = field.address == kSavedHudFlags;
+    const auto raw = hud ? kHudFlags[change.value]
+                         : static_cast<std::uint8_t>(field.encoded_first +
+                               (change.value - menu.first) / menu.step * field.encoded_step);
     if (menu.group == Group::Coin)
         return save_coin_setting(sys, raw);
 
     auto& memory = sys.memory;
     const auto previous = memory.read8(field.address);
-    memory.write8(field.address, raw);
+    memory.write8(field.address, merge_field(previous, raw, field.mask));
     const bool saved = menu.group == Group::Game
                            ? invoke(sys, 0x8c1d70c0u, 1, kGameRecord, kGameRecordSize)
                            : invoke(sys, 0x8c1e31f6u, 0x240u);
@@ -139,8 +160,10 @@ bool save_setting(System& sys, const ArcadeSettingChange& change) {
     }
     if (menu.group == Group::Game)
         invoke(sys, 0x8c1d7488u, 0);
-    if (field.live)
-        memory.write8(field.live, static_cast<std::uint8_t>(change.value));
+    if (field.live) {
+        const auto live = hud ? raw : static_cast<std::uint8_t>(change.value);
+        memory.write8(field.live, merge_field(memory.read8(field.live), live, field.mask));
+    }
     return true;
 }
 
@@ -234,6 +257,10 @@ private:
 };
 
 }  // namespace
+
+bool mslug6_move_single_credit_counter(Memory& memory) {
+    return (memory.read8(kLiveHudFlags) & kHudFlagsMask) == kHudFlagsMask;
+}
 
 void apply_mslug6_credit_rules(Memory& memory) {
     if (!settings_loaded(memory))

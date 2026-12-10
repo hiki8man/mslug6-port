@@ -98,6 +98,16 @@ add_custom_command(
   COMMENT "Adding the Metal Slug 6 map archive preload hooks"
   VERBATIM)
 
+set(_hook_hud ${DREAM_ROOT}/tools/hook_mslug6_hud.py)
+set(_hud_input ${_gen}/mslug6_part_03.cpp)
+set(_hud_unit ${_gen}/mslug6_part_03_hud.cpp)
+add_custom_command(
+  OUTPUT ${_hud_unit}
+  COMMAND ${Python3_EXECUTABLE} ${_hook_hud} ${_hud_input} ${_hud_unit}
+  DEPENDS ${_hook_hud} ${_hud_input}
+  COMMENT "Separating the Metal Slug 6 credit and difficulty displays"
+  VERBATIM)
+
 set(_hook_brightness ${DREAM_ROOT}/tools/hook_mslug6_maximum_brightness.py)
 set(_hook_arcade ${DREAM_ROOT}/tools/hook_mslug6_arcade_settings.py)
 set(_arcade_input ${_gen}/mslug6_part_04.cpp)
@@ -119,6 +129,7 @@ add_custom_command(
   VERBATIM)
 string(REPLACE "${_idle_input}" "${_idle_unit}" _boot_parts "${_part_units}")
 string(REPLACE "${_map_input}" "${_map_unit}" _boot_parts "${_boot_parts}")
+string(REPLACE "${_hud_input}" "${_hud_unit}" _boot_parts "${_boot_parts}")
 string(REPLACE "${_arcade_input}" "${_arcade_unit}" _boot_parts "${_boot_parts}")
 string(REPLACE "${_brightness_input}" "${_brightness_unit}" _boot_parts "${_boot_parts}")
 
