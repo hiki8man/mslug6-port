@@ -5,11 +5,9 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "dream/runtime/sh4/abi.h"
-#include "dream/runtime/sh4/deferred_rte.h"
 #ifdef DREAM_DEV_INTERPRETER
 #include "dream/runtime/devinterp/replay.h"
 #endif
@@ -279,41 +277,6 @@ void resume_at(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
 }
 
 namespace {
-DeferredRte g_deferred_rte;
-
-struct DeferredRteScope;
-thread_local DeferredRteScope* g_deferred_rte_scope = nullptr;
-
-struct DeferredRteScope {
-    explicit DeferredRteScope(Ctx& c) noexcept
-        : ctx(c),
-          entry_sp(c.r[15]),
-          config(g_deferred_rte),
-          prior(std::exchange(g_deferred_rte_scope, this)) {}
-    ~DeferredRteScope() { g_deferred_rte_scope = prior; }
-
-    Ctx& ctx;
-    std::uint32_t entry_sp;
-    DeferredRte config;
-    DeferredRteScope* prior;
-    bool pending = false;
-};
-
-bool resume_with_rte_scope(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
-    bool eligible = g_deferred_rte.guard && pc == g_deferred_rte.entry_pc &&
-                    g_interp_lo == g_interp_hi && g_interp_set.empty() && !trace_nonlocal();
-#ifdef DREAM_DEV_INTERPRETER
-    eligible = eligible && !devinterp::replay();
-#endif
-    if (eligible) {
-        DeferredRteScope scope(c);
-        resume_at(c, m, pc);
-        return scope.pending;
-    }
-    resume_at(c, m, pc);
-    return false;
-}
-
 template <typename Start>
 void run_guest_impl(Ctx& c, ::dream::Memory& m, Start start) {
     const std::uint32_t stop_pr = c.pr;
@@ -327,12 +290,7 @@ void run_guest_impl(Ctx& c, ::dream::Memory& m, Start start) {
             }
             // After a non-local return the host stack no longer mirrors the guest's: every return
             // comes back here and continues at PR.
-            if (resume_with_rte_scope(c, m, pc)) {
-                pc = c.pc;
-                if (pc == stop_pr)
-                    return;
-                continue;
-            }
+            resume_at(c, m, pc);
             if (c.pr == stop_pr)
                 return;
             if (trace_nonlocal())
@@ -350,15 +308,6 @@ void run_guest_impl(Ctx& c, ::dream::Memory& m, Start start) {
     }
 }
 }  // namespace
-
-void set_deferred_rte(DeferredRte config) noexcept {
-    g_deferred_rte = config;
-}
-
-bool deferred_rte_pending(const Ctx& c) noexcept {
-    const auto* scope = g_deferred_rte_scope;
-    return scope && &scope->ctx == &c && scope->pending;
-}
 
 void run_guest(Ctx& c, ::dream::Memory& m, std::uint32_t entry) {
     run_guest_impl(c, m, [&] { call_indirect(c, m, entry); });
@@ -441,7 +390,7 @@ bool rte(Ctx& c, ::dream::Memory& m) {
         const bool unwind = g_hooks->in_exception_frame();
         // Cooperative yield-to-self idle-skip: when a thread repeatedly executes RTE back to the
         // exact same (spc, sp) without another runnable thread (e.g. Nindows2 idle thread #4
-        // spinning during NOW LOADING or 1-1-2's 6-frame load wait), advance cycles straight to
+        // spinning during NOW LOADING), advance cycles straight to
         // the next scheduled hardware event instead of burning millions of host cycles spinning.
         if (g_idle_skip && !unwind) {
             static thread_local std::uint32_t last_spc = 0, last_sp = 0;
@@ -455,15 +404,7 @@ bool rte(Ctx& c, ::dream::Memory& m) {
                 repeat = 0;
             }
         }
-        auto* scope = g_deferred_rte_scope;
-        const bool defer = !unwind && scope && &scope->ctx == &c &&
-                           scope->config.guard(scope->config.patch, c, m, scope->entry_sp);
         g_hooks->on_rte(c, m);
-        if (defer) {
-            // The guarded calls return to run_guest, which re-enters at SPC and polls normally.
-            scope->pending = true;
-            return true;
-        }
         return unwind;
     }
     // The bare harness delivers no exceptions, so an RTE can only be a jump.

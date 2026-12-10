@@ -22,7 +22,7 @@ The port already supports a full playthrough, and development is ongoing.
   - **Blood & Violence** (`blood_violence`): restores red blood and burning special death animations.
   - **Maximum Brightness** (`maximum_brightness`): reliably applies DIP 3 100% brightness while preserving fades.
   - **Crop to 448p** (`crop_448p`): optional 640×448 (10:7) overscan crop with automatic window aspect ratio adjustment.
-  - **Fast Cart Read / Idle Skip / 1-1-2 Map Load Boost**: eliminates hardware DMA stalls and map-load stutters.
+  - **Fast Cart Read / Idle Skip / 1-1-2 Map Preload**: speeds up cartridge transfers and opens the 1-1-2 map animation archive during 1-1-1.
 - **Automatic ROM extraction & decryption**: drop `mslug6.zip` (or the 5 raw chips) into `data/` next to `MetalSlug6.exe` — on first launch it verifies CRC32, extracts & decrypts the payload automatically, cleans up the source archive, and boots directly.
 
 ## Repository Layout

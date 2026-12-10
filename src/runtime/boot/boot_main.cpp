@@ -108,8 +108,7 @@ int run_board(int argc, char** argv, BootSession& session) {
     }
 
     Patches patches;
-    const PatchOptions patch_options{cfg.id, cfg.atomiswave.has_value(), opt.accurate_load,
-                                     opt.window_mode && !opt.unthrottled};
+    const PatchOptions patch_options{cfg.id, cfg.atomiswave.has_value(), opt.accurate_load};
     if (!patches.configure(opt.config, patch_options, err)) {
         std::fprintf(stderr, "%s\n", err.c_str());
         return 2;

@@ -133,7 +133,7 @@ constexpr BuiltinRow kBuiltin[] = {
     {"patch.debug_menu", "Debug Menu", "调试菜单", "除錯選單"},
     {"patch.fast_cart_dma", "Fast Cart Read", "卡带快速读取", "卡匣快速讀取"},
     {"patch.idle_skip", "Idle Skip", "空转加速跳过", "空轉加速跳過"},
-    {"patch.fast_section_112", "1-1-2 Map Load Boost", "1-1-2 地图加载优化", "1-1-2 地圖載入優化"},
+    {"patch.fast_section_112", "1-1-2 Map Preload", "1-1-2 地图预加载", "1-1-2 地圖預載"},
     {"patch.saved_notice", "Saved — restart game to apply", "已保存，重启游戏后生效",
      "已儲存，重啟遊戲後生效"},
     {"patch.hint", "←/→/Enter Toggle Patch   Esc Back", "←/→/Enter 开关补丁   Esc 返回上一级",

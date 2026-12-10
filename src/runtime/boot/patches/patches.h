@@ -23,7 +23,6 @@ struct PatchOptions {
     std::string_view game_id;
     bool atomiswave;
     bool accurate_load;
-    bool paced_window;
 };
 
 class Patch;

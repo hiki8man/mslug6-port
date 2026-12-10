@@ -114,7 +114,7 @@ bool ImGuiOverlay::init(Window& window) {
         {"idle_skip", "patch.idle_skip",
          "Advance to the next event when the idle thread repeatedly yields to itself.", true},
         {"fast_section_112", "patch.fast_section_112",
-         "Optimize 1-1-2 idle returns and process the completed map read sooner.", true},
+         "Open the 1-1-2 map animation archive during 1-1-1.", true},
     };
 
     VkDescriptorPoolSize pool_sizes[] = {

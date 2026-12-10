@@ -64,7 +64,7 @@ CMake target. The registry uses the patch's own key and default for configuratio
 | `maximum_brightness` | `true` | Enables the game's DIP 3 Maximum Brightness setting. |
 | `fast_cart_dma` | `true` | Shortens cartridge transfers while preserving asynchronous completion. |
 | `idle_skip` | `true` | Advances to the next hardware event when the idle thread repeatedly yields to itself. |
-| `fast_section_112` | `true` | Reduces idle CPU overhead and lets 1-1-2 consume its completed map archive read at the next poll. |
+| `fast_section_112` | `true` | Opens the 1-1-2 map animation archive during 1-1-1 and reuses its partition at the transition. |
 
 `--accurate-load` disables the three loading patches for that run. The brightness setting is
 independent of loading speed.

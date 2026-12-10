@@ -7,4 +7,4 @@ debug_menu = false         # Enable the built-in debug menu (0x8c38693c = 0xFF).
 native_overrides = false   # Use native C++ replacements for hot SH-4 helper functions.
 fast_cart_dma = true       # Shorten cartridge DMA while keeping the asynchronous completion.
 idle_skip = true           # Advance to the next event when the idle thread repeatedly yields to itself.
-fast_section_112 = true     # Optimize 1-1-2 idle returns and process the completed map read sooner.
+fast_section_112 = true     # Open the 1-1-2 map animation archive during 1-1-1.
