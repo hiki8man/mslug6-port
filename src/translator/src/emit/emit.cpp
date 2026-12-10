@@ -281,7 +281,7 @@ public:
                 out << "            case " << hexu(r) << ": goto " << label(r) << ";\n";
         out << "            default: resume_miss(c, m, resume_pc); return;\n        }\n    }\n";
         const std::size_t fp_branches_before = result_.fp_runtime_branches;
-        emit_blocks(out);
+        emit_blocks(out, /*resumable=*/true);
         out << "}\n";
         const std::size_t fp_branches_in_fn = result_.fp_runtime_branches - fp_branches_before;
 
@@ -301,7 +301,7 @@ public:
 
             analyse_fp_modes(/*relative=*/false, FpMode{0, 0});
             std::ostringstream fp0_body;
-            emit_blocks(fp0_body);
+            emit_blocks(fp0_body, /*resumable=*/false);
             const std::size_t fp0_branches = result_.fp_runtime_branches - saved_fp_branches;
 
             result_.instructions = saved_insns;
@@ -359,18 +359,20 @@ public:
     }
 
 private:
-    void emit_blocks(std::ostringstream& out) {
+    void emit_blocks(std::ostringstream& out, bool resumable) {
         for (auto it = blocks_.begin(); it != blocks_.end(); ++it) {
             const std::uint32_t start = *it;
             const std::uint32_t stop = block_end_.at(start);
-            out << label(start) << ":\n";
+            // The specialised clone has no resume switch, so it needs only jump targets.
+            if (resumable || jump_targets_.count(start))
+                out << label(start) << ":\n";
             std::uint32_t pc = start;
             pending_cycles_ = 0;
             mode_ = block_mode_.at(start);
             out << "    // block " << hex(start)
                 << " fp mode pr=" << (mode_.pr == kUnknown ? "?" : std::to_string(mode_.pr))
                 << " sz=" << (mode_.sz == kUnknown ? "?" : std::to_string(mode_.sz)) << "\n";
-            while (pc < stop) pc = emit_instruction(out, pc);
+            while (pc < stop) pc = emit_instruction(out, pc, resumable);
             flush_cycles(out);
             // A block ending in a conditional branch still falls through on the not-taken path,
             // so it needs the same continuation as one ending in a plain instruction (a loop
@@ -530,6 +532,7 @@ private:
             block_end_[start] = pc;
             ends_in_transfer_[start] = transfer;
         }
+        jump_targets_ = labels_;
         // Labels that land on a delay slot are not block starts: SH-4 lets a branch target the slot
         // instruction of another branch (it then executes as an ordinary instruction and falls
         // through). Those are emitted specially after the owning branch; everything else splits
@@ -593,6 +596,10 @@ private:
                     break;
             }
         }
+        // The emitted copy of a delay slot needs a jump over it when the slot is a block.
+        for (std::uint32_t slot : slot_labels_)
+            if (blocks_.count(slot) && blocks_.count(slot + 2))
+                jump_targets_.insert(slot + 2);
     }
 
     // ---- FPSCR PR/SZ data-flow --------------------------------------------------------------
@@ -960,7 +967,7 @@ private:
                    : "";
     }
 
-    std::uint32_t emit_instruction(std::ostringstream& out, std::uint32_t pc) {
+    std::uint32_t emit_instruction(std::ostringstream& out, std::uint32_t pc, bool resumable) {
         const Instr ins = at(pc);
         ++result_.instructions;
         out << "    // " << hex(pc) << ": " << sh4::format(ins, pc) << "\n";
@@ -968,7 +975,7 @@ private:
         mode_ = transfer(mode_, current_block_start(pc), pc, ins);
         (void)before;
         if (sh4::has_delay_slot(ins.op)) {
-            emit_delayed(out, pc, ins);
+            emit_delayed(out, pc, ins, resumable);
             return pc + 4;
         }
         if (ins.op == Op::BT || ins.op == Op::BF) {
@@ -990,7 +997,7 @@ private:
         return pc + 2;
     }
 
-    void emit_delayed(std::ostringstream& out, std::uint32_t pc, const Instr& ins) {
+    void emit_delayed(std::ostringstream& out, std::uint32_t pc, const Instr& ins, bool resumable) {
         const Instr slot = at(pc + 2);
         ++result_.instructions;
         const bool illegal_slot =
@@ -1140,7 +1147,7 @@ private:
             out << "    " << slot_code << "\n";
             out << label(pc) << "_skip:;\n";
         }
-        if (call_returns_.count(pc + 4) && !blocks_.count(pc + 4))
+        if (resumable && call_returns_.count(pc + 4) && !blocks_.count(pc + 4))
             out << label(pc + 4) << ":;\n";  // resume point after the call
     }
 
@@ -1742,6 +1749,7 @@ private:
     const std::set<std::uint32_t>* written_ = nullptr;  // image words stored to by unit code
     std::set<std::uint32_t> blocks_;
     std::set<std::uint32_t> labels_;
+    std::set<std::uint32_t> jump_targets_;
     std::set<std::uint32_t> call_returns_;
     std::map<std::uint32_t, std::uint32_t> block_end_;
     std::map<std::uint32_t, bool> ends_in_transfer_;
