@@ -431,7 +431,7 @@ void populate_embedded_mslug6_config(const fs::path& data_dir, dream::translator
 
     dream::translator::AtomiswaveConfig aw;
     aw.cart_dir = data_dir / "cart";
-    aw.flash_path = data_dir / "save" / "aw_flash.bin";
+    aw.flash_path = data_dir / "nvram" / "aw_flash.bin";
     aw.key = kBoardKey;
     cfg.atomiswave = std::move(aw);
 }

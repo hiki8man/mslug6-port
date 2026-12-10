@@ -45,13 +45,19 @@ chips stay raw on disk; the firmware image used for translation is the EPR slice
 The board also verifies a checksum over the decrypted program data against the key. MAME does not
 model that check, and neither does this port.
 
-## BIOS flash
+## NVRAM
 
 The board keeps its settings in the 29L001MC and reprograms it on first boot: the AMD software
 protection sequence (`AA`/`55` at `0xAAAA`/`0x5555` or `0x5555`/`0x2AAA`), then `0xA0` program,
-`0x80`+`0x30` sector erase, `0x90` autoselect, `0xF0` reset. The image lives at
-`games/mslug6/save/aw_flash.bin`; a missing file means an erased chip, which is what the board sees
-out of the box.
+`0x80`+`0x30` sector erase, `0x90` autoselect, `0xF0` reset. The image is
+`nvram/aw_flash.bin` beside the game TOML in a source build or under `data/` in a packaged build.
+The board stores battery-backed SRAM, including the game's TEST settings, in
+`nvram/aw_flash.bin.sram.bin`.
+
+If an image is missing from `nvram/`, the launcher reads the corresponding image in the
+adjacent legacy `save/` directory. It writes subsequent changes to `nvram/` and leaves the
+original files in place. On a fresh install, the board starts with erased flash and zero-filled
+SRAM.
 
 ## Inputs
 
@@ -76,7 +82,7 @@ The registry reads the configuration key and default declared by the patch.
 
 | Option | Shipped setting | Effect |
 |---|---|---|
-| `blood_violence` | `true` | Enables red blood and full special death animations (such as burning soldiers). |
+| Blood & Violence | Game TEST setting | Enables red blood and full special death animations. The game saves this setting in SRAM. |
 | `maximum_brightness` | `true` | Enables the game's DIP 3 Maximum Brightness setting. |
 | `loading_optimization` | `true` | Controls cartridge DMA, idle yields, and the boot warning return optimization together. The Simplified Chinese menu label is 加载优化. |
 | `fast_section_112` | `true` | Independently opens the 1-1-2 map animation archive during 1-1-1 and reuses its partition at the transition. |

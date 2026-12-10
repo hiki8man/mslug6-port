@@ -14,6 +14,19 @@ std::filesystem::path sram_path(std::filesystem::path flash_path) {
     return flash_path;
 }
 
+std::filesystem::path nvram_input_path(const std::filesystem::path& path) {
+    const auto dir = path.parent_path();
+    if (dir.filename() != "nvram")
+        return path;
+
+    std::error_code ec;
+    if (std::filesystem::exists(path, ec) || ec)
+        return path;
+
+    // Import older images at boot and persist them to the configured path.
+    return dir.parent_path() / "save" / path.filename();
+}
+
 std::string path_for_log(const std::filesystem::path& path) {
     const auto utf8 = path.u8string();
     return {utf8.begin(), utf8.end()};
@@ -76,8 +89,8 @@ std::unique_ptr<Machine> Machine::create(System& sys, const std::filesystem::pat
     m->flash_ = std::make_unique<Flash>();
     m->sram_ = std::make_unique<Sram>();
     if (flash_path) {
-        if (!m->flash_->load(*flash_path, error) ||
-            !m->sram_->load(sram_path(*flash_path), error))
+        if (!m->flash_->load(nvram_input_path(*flash_path), error) ||
+            !m->sram_->load(nvram_input_path(sram_path(*flash_path)), error))
             return nullptr;
         m->flash_path_ = flash_path;
     }
@@ -109,12 +122,20 @@ void Machine::attach(System& sys) {
     sys.memory.map_mmio(Sram::kBase, Sram::kBase + Sram::kSize, sram_.get());
 }
 
+bool Machine::save_sram() const {
+    if (!flash_path_)
+        return true;
+    const auto path = sram_path(*flash_path_);
+    if (sram_->save(path))
+        return true;
+    std::fprintf(stderr, "SRAM: could not save %s\n", path_for_log(path).c_str());
+    return false;
+}
+
 Machine::~Machine() {
     if (flash_path_) {
         flash_->save(*flash_path_);
-        const auto path = sram_path(*flash_path_);
-        if (!sram_->save(path))
-            std::fprintf(stderr, "SRAM: could not save %s\n", path_for_log(path).c_str());
+        save_sram();
     }
 }
 

@@ -66,6 +66,10 @@ mslug6-port/
    pwsh -File tools/package_release.ps1 -BuildDir build-win
    ```
 
+The packaged game stores its BIOS flash and TEST settings in `data/nvram/`. A source build
+stores them in `src/game/nvram/`. The launcher can import images from an existing `save/` directory
+next to `nvram/`.
+
 ## License & Third-Party Notices
 
 Licensed under **GPL-2.0** (see [LICENSE](LICENSE)). See [docs/THIRD-PARTY.md](docs/THIRD-PARTY.md) for all vendored libraries and hardware documentation attributions.

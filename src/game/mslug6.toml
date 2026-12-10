@@ -78,5 +78,5 @@ entries = [0x8C00FBF4]
 # the ROM board cipher at run time, exactly as the Romeo ASIC does on the real cartridge.
 [atomiswave]
 cart = "cart"                 # ax3001p01.fmem1 + ax3001m01.mrom1 .. mrom4
-flash = "save/aw_flash.bin"   # 128 KB BIOS flash image: created erased on first run
+flash = "nvram/aw_flash.bin"  # 128 KB BIOS flash image: created erased on first run
 key = 0x82

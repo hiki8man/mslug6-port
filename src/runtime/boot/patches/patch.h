@@ -19,7 +19,7 @@ public:
     virtual void on_guest_vblank(System&) {}
     virtual void on_window_vblank(System&, const aica::Aica*) {}
     virtual void on_display_render(std::uint64_t) {}
-    virtual void on_run_stopped(std::uint64_t) {}
+    virtual void on_run_stopped(System&) {}
 
 protected:
     explicit Patch(PatchMenuEntry menu) : menu_(menu) {}

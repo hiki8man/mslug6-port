@@ -43,6 +43,7 @@ public:
     const G1Dma& g1() const noexcept { return *g1_; }
     const Flash& flash() const noexcept { return *flash_; }
     const RomBoard& rom() const noexcept { return *rom_; }
+    bool save_sram() const;
 
     // stdout at shutdown: what the board actually did, so a silent or stuck title can be read.
     void report() const;

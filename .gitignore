@@ -1,6 +1,7 @@
 # User-supplied ROMs, decrypted payloads, saves, and generated C++ shards are never committed.
 src/game/cart/
 src/game/extracted/
+src/game/nvram/
 src/game/save/
 src/game/gen/
 src/game/bindings.txt

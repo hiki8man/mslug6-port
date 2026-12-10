@@ -48,7 +48,7 @@ public:
     void on_guest_vblank(System& sys);
     void on_window_vblank(System& sys, const aica::Aica* aica);
     void on_display_render(std::uint64_t frame);
-    void on_run_stopped(std::uint64_t frame);
+    void on_run_stopped(System& sys);
 
 private:
     std::vector<std::unique_ptr<Patch>> patches_;

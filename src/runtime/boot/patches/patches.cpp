@@ -140,8 +140,8 @@ void Patches::on_display_render(std::uint64_t frame) {
     for (auto& patch : patches_) patch->on_display_render(frame);
 }
 
-void Patches::on_run_stopped(std::uint64_t frame) {
-    for (auto& patch : patches_) patch->on_run_stopped(frame);
+void Patches::on_run_stopped(System& sys) {
+    for (auto& patch : patches_) patch->on_run_stopped(sys);
 }
 
 }  // namespace dream::boot

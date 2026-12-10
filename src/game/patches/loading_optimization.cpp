@@ -75,7 +75,7 @@ public:
                          static_cast<unsigned long long>(sys_->spg.frames()));
     }
 
-    void on_run_stopped(std::uint64_t) override {
+    void on_run_stopped(System&) override {
         sh4::set_deferred_rte({});
         if (trace_)
             std::fprintf(stderr, "mslug6 warning: %llu idle returns deferred\n",

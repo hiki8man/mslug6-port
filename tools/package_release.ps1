@@ -42,6 +42,9 @@ How to Run:
      the ROM payload, and removes the source mslug6.zip archive.
    - If no ROM is found, a prompt will appear; place the ROM and click Confirm.
 
+BIOS flash and TEST settings are stored in data/nvram/. Existing images in
+data/save/ are read when their counterparts in data/nvram/ are missing.
+
 Default Controls (customizable via the in-game menu, saved to data/config.toml):
 - Menu: Tab (Language can be switched between English / 简体中文 / 繁體中文)
 - Pause: ~

@@ -373,7 +373,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
 #endif
         run_guest();
 
-    patches.on_run_stopped(machine.sys.spg.frames());
+    patches.on_run_stopped(machine.sys);
     const double host_s = std::chrono::duration<double>(guest_stop - t0).count();
 
 #ifdef DREAM_WITH_RENDERER
