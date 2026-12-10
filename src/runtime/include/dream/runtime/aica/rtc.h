@@ -1,10 +1,11 @@
 // Dreamcast real-time clock (in the AICA block at 0x00710000): a 32-bit count of seconds since
 // 1950-01-01 00:00 read as two 16-bit halves, writable after the enable register is set, as in
-// Flycast's aica_if.cpp (GPL-2.0, ADR 1). The owner of the device advances it once per guest second
-// with tick() so titles see time pass on the virtual clock (deterministic across runs).
+// Flycast's aica_if.cpp (GPL-2.0, ADR 1). The owner can tick it on the guest clock or synchronize
+// it to host local time.
 #pragma once
 
 #include <cstdint>
+#include <optional>
 
 #include "dream/runtime/mem/dc_memory.h"
 
@@ -21,6 +22,14 @@ public:
 
     std::uint32_t seconds() const noexcept { return seconds_; }
     void tick() noexcept { ++seconds_; }
+
+    void synchronize_host_time(std::uint32_t seconds) noexcept {
+        // Keep both halves of a guest write together and allow a readback in the same host second.
+        if (!enable_ && last_host_seconds_ != seconds) {
+            seconds_ = seconds;
+            last_host_seconds_ = seconds;
+        }
+    }
 
     std::uint32_t read(std::uint32_t addr, unsigned) override {
         switch (addr & 0xFFu) {
@@ -57,6 +66,7 @@ public:
 private:
     std::uint32_t seconds_;
     std::uint32_t enable_ = 0;
+    std::optional<std::uint32_t> last_host_seconds_;
 };
 
 }  // namespace dream::aica

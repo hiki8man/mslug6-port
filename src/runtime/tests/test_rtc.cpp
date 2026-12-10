@@ -26,3 +26,22 @@ TEST_CASE("rtc: seconds read as two halves, writes need the enable, tick advance
     // 2000-01-01 00:00 UTC in Dreamcast seconds
     CHECK(946684800u + aica::Rtc::kUnixEpochOffset == 1577836800u);
 }
+
+TEST_CASE("rtc: host synchronization preserves split writes and follows clock changes") {
+    aica::Rtc rtc(0);
+    rtc.synchronize_host_time(0x12345678u);
+    CHECK(rtc.seconds() == 0x12345678u);
+
+    rtc.write(aica::Rtc::kEnable, 1, 4);
+    rtc.write(aica::Rtc::kSecondsLo, 0x0001u, 4);
+    rtc.synchronize_host_time(0x12345679u);
+    CHECK(rtc.read(aica::Rtc::kSecondsLo, 4) == 0x0001u);
+    rtc.write(aica::Rtc::kSecondsHi, 0x0002u, 4);
+    rtc.synchronize_host_time(0x12345678u);
+    CHECK(rtc.seconds() == 0x00020001u);
+
+    rtc.synchronize_host_time(0x12345679u);
+    CHECK(rtc.seconds() == 0x12345679u);
+    rtc.synchronize_host_time(0x12344679u);
+    CHECK(rtc.seconds() == 0x12344679u);
+}

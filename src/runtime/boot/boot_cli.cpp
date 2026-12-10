@@ -50,7 +50,7 @@ void print_usage(const char* argv0, std::FILE* out) {
         "  --stop-on-ta           stop at the first display-list write\n"
         "\n"
         "Reproducing a run:\n"
-        "  --rtc-seed N           fix the console clock so two runs do the same thing\n"
+        "  --rtc-seed N           seed the console clock with Unix seconds and run it on guest time\n"
         "  --press B@F[,B@F...]   hold a button for 8 frames from frame F (a b c x y z start\n"
         "                         up down left right), to get past screens that wait for input\n"
         "  --record-input FILE    write the controller state of every frame where it changes\n"

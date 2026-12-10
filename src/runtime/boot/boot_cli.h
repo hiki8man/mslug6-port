@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <string>
 
 #ifdef DREAM_WITH_RENDERER
@@ -40,7 +41,7 @@ struct BootOptions {
     std::uint64_t screenshot_at = 0;
     std::uint64_t capture_at = 0;
     std::uint64_t screenshot_every = 0;
-    std::uint64_t rtc_seed = 0;
+    std::optional<std::uint64_t> rtc_seed;
     std::uint64_t log_from = 0;
     std::uint64_t log_count = 0;
 

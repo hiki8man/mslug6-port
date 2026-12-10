@@ -1,5 +1,6 @@
 #include "runtime/boot/boot_machine.h"
 
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -7,10 +8,39 @@
 #include <iterator>
 #include <string>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include "runtime/boot/boot_cli.h"
 #include "runtime/boot/boot_debug.h"
 
 namespace dream::boot {
+namespace {
+
+std::optional<std::uint32_t> local_rtc_seconds() noexcept {
+    using namespace std::chrono;
+    // The guest treats the RTC count as a calendar without a timezone.
+#ifdef _WIN32
+    SYSTEMTIME local{};
+    GetLocalTime(&local);
+    const auto day = sys_days{year{local.wYear} / local.wMonth / local.wDay};
+    const auto calendar =
+        day + hours{local.wHour} + minutes{local.wMinute} + seconds{local.wSecond};
+#else
+    const auto now = std::time(nullptr);
+    std::tm local{};
+    if (!localtime_r(&now, &local))
+        return std::nullopt;
+    const auto day = sys_days{year{local.tm_year + 1900} / (local.tm_mon + 1) / local.tm_mday};
+    const auto calendar =
+        day + hours{local.tm_hour} + minutes{local.tm_min} + seconds{local.tm_sec};
+#endif
+    return static_cast<std::uint32_t>(calendar.time_since_epoch().count() +
+                                      aica::Rtc::kUnixEpochOffset);
+}
+
+}  // namespace
 
 BootMachine::BootMachine()
     : bios(sys),
@@ -294,7 +324,12 @@ bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConf
                          "# frame buttons rtrigger ltrigger joy_x joy_y joy2_x joy2_y\n");
     }
 
-    sys.spg.on_vblank_out = [this, &patches, prior_frames] {
+    const bool sync_rtc = atomiswave && opt.window_mode && !opt.rtc_seed;
+    sys.spg.on_vblank_out = [this, &patches, prior_frames, sync_rtc] {
+        if (sync_rtc) {
+            if (const auto seconds = local_rtc_seconds())
+                aica_rtc->synchronize_host_time(*seconds);
+        }
         patches.on_guest_vblank(sys);
         const std::uint64_t f = prior_frames + sys.spg.frames();
         while (replay_next < replayed.size() && replayed[replay_next].first <= f)
@@ -350,16 +385,21 @@ bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConf
         }
     };
 
+    const auto unix_seconds = opt.rtc_seed.value_or(static_cast<std::uint64_t>(std::time(nullptr)));
     const auto initial_rtc =
-        static_cast<std::uint32_t>(opt.rtc_seed ? opt.rtc_seed : std::time(nullptr)) +
-        dream::aica::Rtc::kUnixEpochOffset;
+        static_cast<std::uint32_t>(unix_seconds) + dream::aica::Rtc::kUnixEpochOffset;
     aica_rtc = std::make_unique<dream::aica::Rtc>(rtc_seconds.value_or(initial_rtc));
     sys.memory.map_mmio(dream::aica::Rtc::kBase, dream::aica::Rtc::kEnd, aica_rtc.get());
-    rtc_tick = sys.sched.add("rtc", [this](std::uint64_t, std::uint64_t) {
-        aica_rtc->tick();
+    if (sync_rtc) {
+        if (const auto seconds = local_rtc_seconds())
+            aica_rtc->synchronize_host_time(*seconds);
+    } else {
+        rtc_tick = sys.sched.add("rtc", [this](std::uint64_t, std::uint64_t) {
+            aica_rtc->tick();
+            sys.sched.request(rtc_tick, 200'000'000ull);
+        });
         sys.sched.request(rtc_tick, 200'000'000ull);
-    });
-    sys.sched.request(rtc_tick, 200'000'000ull);
+    }
 
     return true;
 }
