@@ -1,6 +1,6 @@
 # Metal Slug 6 PC Port (Atomiswave Static Recompilation)
 
-A native PC static recompilation port of **Metal Slug 6** (Atomiswave `ax3001`), built on a clean SH-4 static translator, Dreamcast/Atomiswave runtime, Vulkan PVR renderer, SDL3 audio/input backend, and an integrated MAME-style Dear ImGui menu.
+A native PC static recompilation port of **Metal Slug 6** (Atomiswave `ax3001`), built on **dream-recomp**, a Sega Dreamcast static recompilation framework. This port extends the framework to support Atomiswave cartridge hardware and includes Vulkan rendering, SDL3 audio and input, and a MAME-style Dear ImGui menu.
 
 > **AI-Assisted Development Notice:** This project was developed with extensive use of AI.
 >
@@ -69,12 +69,10 @@ Licensed under **GPL-2.0** (see [LICENSE](LICENSE)). See [docs/THIRD-PARTY.md](d
 
 ## Acknowledgements
 
-Special thanks to the following projects and their contributors for their hardware documentation, emulation research, and recompilation inspiration:
-
-- [MAME](https://github.com/mamedev/mame)
-- [Flycast](https://github.com/flyinghead/flycast)
-- [DEmul](https://github.com/p1pkin/demul) ([Official Site](https://demul.emulation64.com/))
-- [nullDC](https://github.com/skmp/nullDC-v1)
-- [dream-recomp](https://github.com/phobos665/dream-recomp)
-- [kofxi-port](https://github.com/LetramChi/kofxi-port)
-- GSC2007
+- **dream-recomp (phobos665)** — The upstream project that provides the SH-4 static recompiler and Dreamcast runtime. [dream-recomp](https://github.com/phobos665/dream-recomp)
+- **MAME** — The reference for the Atomiswave cartridge board, ROM decryption, G1 DMA, and flash behavior. [MAME](https://github.com/mamedev/mame) · [Source and license notices](docs/THIRD-PARTY.md)
+- **Flycast** — A Dreamcast and Atomiswave emulator that provided code and references for dream-recomp's AICA, ARM7, and PVR implementations. [Flycast](https://github.com/flyinghead/flycast)
+- **DEmul** — A Dreamcast and Atomiswave emulator used as a reference for comparing Metal Slug 6 audio playback. [DEmul](https://www.emulation64.com/files/info/835/k/)
+- **nullDC** — An early Dreamcast emulator used as a reference for AICA audio emulation. [nullDC](https://github.com/skmp/nullDC-v1)
+- **LetramChi / kofxi-port** — An independent Atomiswave static recompilation port of The King of Fighters XI. [kofxi-port](https://github.com/LetramChi/kofxi-port)
+- **GSC2007** — For the Rev. 3 SOCD (simultaneous opposite cardinal directions) handling used in this port. It gives the last direction priority and inserts one neutral frame when reversing directions. [Input implementation](src/runtime/boot/boot_socd.h)
