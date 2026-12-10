@@ -45,7 +45,7 @@ struct BootOptions {
     std::uint64_t log_from = 0;
     std::uint64_t log_count = 0;
 
-    unsigned scale = 1;
+    unsigned scale_steps = 0;  // Half steps. Zero follows the window.
 
     bool stop_on_ta = false;
     bool interpret_all = false;

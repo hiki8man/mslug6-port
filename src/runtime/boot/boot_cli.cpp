@@ -18,7 +18,9 @@ void print_usage(const char* argv0, std::FILE* out) {
         "\n"
         "Playing:\n"
         "  --window               open a window and play; implies sound\n"
-        "  --scale N              draw at N times the guest's 640x480 (1 to 4, default 1)\n"
+        "  --scale N              fix internal rendering at N times 640x480 (1 to 4)\n"
+        "                         Defaults to following the window.\n"
+        "                         Scale2X always uses 640x480 internal rendering.\n"
         "  --fps                  start with the on-screen frame-rate counter showing\n"
         "  --present-mode M       vsync (default), mailbox or immediate for the window.\n"
         "                         Guest clock pacing is controlled separately by --unthrottled.\n"
@@ -208,9 +210,16 @@ ParseResult parse_boot_args(int argc, char** argv, BootOptions& opt) {
             opt.log_from = std::strtoull(spec, nullptr, 0);
             if (const char* colon = std::strchr(spec, ':'))
                 opt.log_count = std::strtoull(colon + 1, nullptr, 0);
-        } else if (!std::strcmp(argv[i], "--scale") && i + 1 < argc)
-            opt.scale = static_cast<unsigned>(std::strtoul(argv[++i], nullptr, 0));
-        else if (!std::strcmp(argv[i], "--help") || !std::strcmp(argv[i], "-h")) {
+        } else if (!std::strcmp(argv[i], "--scale") && i + 1 < argc) {
+            char* end = nullptr;
+            const double scale = std::strtod(argv[++i], &end);
+            if (*end || !(scale >= 1 && scale <= 4) ||
+                scale != static_cast<unsigned>(scale)) {
+                std::fprintf(stderr, "--scale must be an integer from 1 to 4\n");
+                return ParseResult::Error;
+            }
+            opt.scale_steps = static_cast<unsigned>(scale * 2);
+        } else if (!std::strcmp(argv[i], "--help") || !std::strcmp(argv[i], "-h")) {
             print_usage(argv[0], stdout);
             return ParseResult::ExitOk;
         } else {

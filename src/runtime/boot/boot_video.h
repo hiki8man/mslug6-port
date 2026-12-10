@@ -112,7 +112,7 @@ struct VideoStress {
 
 struct Live {
     struct RenderedTarget {
-        dream::render::vk::Offscreen image;
+        std::unique_ptr<dream::render::vk::Offscreen> image;
         std::vector<std::uint32_t> stream;
         std::uint32_t address = 0;
         std::uint64_t last_render = 0;
@@ -121,8 +121,10 @@ struct Live {
     explicit Live(dream::render::vk::Window& host_window);
     ~Live();
 
-    bool start(unsigned scale, bool validation, const std::string& title, const Patches& patches);
+    bool start(unsigned scale_steps, bool validation, const std::string& title,
+               const Patches& patches);
     void set_crop_448p(bool enabled);
+    void set_video_filter(dream::render::vk::VideoFilter filter);
     void select_vram(const std::shared_ptr<const VideoPages>& pages);
     bool render(VideoRender& job);
     dream::render::vk::ImGuiOverlay::Actions present(const VideoState& display,
@@ -183,6 +185,8 @@ private:
     std::vector<std::uint8_t> vram_ = std::vector<std::uint8_t>(dream::mem::DcMemory::kVramSize);
     std::shared_ptr<const VideoPages> vram_pages_;
     unsigned pending_requests_ = 0;
+    unsigned fixed_scale_steps_ = 0;
+    dream::render::vk::VideoFilter video_filter_ = dream::render::vk::VideoFilter::Original;
     std::array<RenderedTarget, dream::render::vk::Presenter::kMaxExternalViews> targets_;
     dream::render::vk::Offscreen scratch_;
     dream::render::vk::Offscreen* last_draw_ = nullptr;

@@ -1,6 +1,7 @@
 #include "dream/render/vk/imgui_overlay.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -19,6 +20,17 @@ namespace dream::render::vk {
 namespace {
 
 constexpr int kInputMenuPage = 8;
+
+struct VideoFilterOption {
+    VideoFilter mode;
+    std::string_view key;
+    const char* label;
+};
+
+constexpr std::array kVideoFilters{
+    VideoFilterOption{VideoFilter::Original, "original", "video.filter_original"},
+    VideoFilterOption{VideoFilter::ScaleHq2x, "scale_hq_2x", "video.filter_scale_hq"},
+};
 
 int parent_page(int page) {
     switch (page) {
@@ -344,6 +356,11 @@ bool ImGuiOverlay::crop_448p() const {
     return crop_448p_;
 }
 
+VideoFilter ImGuiOverlay::video_filter() const {
+    std::lock_guard lock(mutex_);
+    return video_filter_;
+}
+
 void ImGuiOverlay::load_patches_from_file(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in)
@@ -352,6 +369,8 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
     std::string section;
     PatchSettings settings;
     bool seen_video_crop = false;
+    std::optional<VideoFilter> saved_filter;
+    bool legacy_scale_hq = false;
     while (std::getline(in, line)) {
         const auto hash = line.find('#');
         if (hash != std::string::npos)
@@ -372,6 +391,13 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
             if (k == "crop_448p") {
                 crop_448p_ = (v == "true");
                 seen_video_crop = true;
+            } else if (k == "filter" && v.size() >= 2 && v.front() == '"' && v.back() == '"') {
+                const auto key = std::string_view(v).substr(1, v.size() - 2);
+                const auto found = std::ranges::find(kVideoFilters, key, &VideoFilterOption::key);
+                if (found != kVideoFilters.end())
+                    saved_filter = found->mode;
+            } else if (k == "scale_hq_2x") {
+                legacy_scale_hq = (v == "true");
             }
             continue;
         }
@@ -383,6 +409,10 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
         }
         settings.insert_or_assign(k, v == "true");
     }
+    if (saved_filter)
+        video_filter_ = *saved_filter;
+    else
+        video_filter_ = legacy_scale_hq ? VideoFilter::ScaleHq2x : VideoFilter::Original;
     for (auto& item : patches_) {
         if (!item.menu.live)
             item.enabled = item.menu.configured_value(settings).value_or(item.enabled);
@@ -442,7 +472,9 @@ void ImGuiOverlay::save_config_toml() const {
         << "\"\n\n";
     out << "[video]\n";
     out << "crop_448p = " << (crop_448p_ ? "true" : "false")
-        << "  # Crop top and bottom 16px overscan bars (640x448, 10:7 aspect ratio).\n\n";
+        << "  # Crop top and bottom 16px overscan bars (640x448, 10:7 aspect ratio).\n";
+    const auto filter = std::ranges::find(kVideoFilters, video_filter_, &VideoFilterOption::mode);
+    out << "filter = \"" << filter->key << "\"\n\n";
     out << "[patches]\n";
     for (const auto& item : patches_) {
         if (item.menu.live)
@@ -1114,6 +1146,22 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
                 draw_centered_text(dream::i18n::tr("menu.video"), kTitleCol);
                 ImGui::Separator();
                 ImGui::Spacing();
+
+                const auto current = std::ranges::find(kVideoFilters, video_filter_, &VideoFilterOption::mode);
+                bool foc_filter = false;
+                const bool click_filter =
+                    mame_row("##video_filter", dream::i18n::tr("video.filter"), scale,
+                             dream::i18n::tr(current->label), true, &foc_filter);
+                const bool left_filter = foc_filter && ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
+                if (click_filter || left_filter ||
+                    (foc_filter && ImGui::IsKeyPressed(ImGuiKey_RightArrow))) {
+                    const auto count = kVideoFilters.size();
+                    const auto index = static_cast<std::size_t>(current - kVideoFilters.begin());
+                    const auto next = (index + (left_filter ? count - 1 : 1)) % count;
+                    video_filter_ = kVideoFilters[next].mode;
+                    save_config_toml();
+                    actions.video_filter = video_filter_;
+                }
 
                 bool foc_crop = false;
                 const bool click_crop =

@@ -49,6 +49,8 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
     const auto post_actions = [&](const render::vk::ImGuiOverlay::Actions& act) {
         if (act.crop_448p_changed)
             live.set_crop_448p(act.crop_448p_value);
+        if (act.video_filter)
+            live.set_video_filter(*act.video_filter);
         if (act.live_patch)
             patches.request_live_change(act.live_patch->first, act.live_patch->second);
         if (arcade && act.arcade_setting)

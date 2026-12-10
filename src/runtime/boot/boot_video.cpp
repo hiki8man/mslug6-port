@@ -11,6 +11,7 @@
 #include <thread>
 
 #include "dream/render/background.h"
+#include "dream/render/presentation.h"
 
 namespace dream::mem {
 bool consume_vram_dirty_pages(std::uint64_t out[32]) noexcept;
@@ -200,18 +201,19 @@ Live::~Live() {
         vkDeviceWaitIdle(window.context().device());
 }
 
-bool Live::start(unsigned scale, bool validation, const std::string& title, const Patches& patches) {
-    const std::uint32_t w = kGuestWidth * scale, h = kGuestHeight * scale;
+bool Live::start(unsigned scale_steps, bool validation, const std::string& title,
+                 const Patches& patches) {
+    fixed_scale_steps_ = scale_steps;
     if (!window.context().device() && !window.create(title.c_str(), 960, 720, validation)) {
         error = window.error();
         return false;
     }
-    auto& first = targets_.front().image;
-    if (!first.create(window.context(), w, h)) {
-        error = first.error();
+    // Render-to-texture uses the guest's pixel dimensions for VRAM writeback.
+    if (!scratch_.create(window.context(), kGuestWidth, kGuestHeight)) {
+        error = scratch_.error();
         return false;
     }
-    if (!renderer.create(window.context(), first.render_pass())) {
+    if (!renderer.create(window.context(), scratch_.render_pass())) {
         error = renderer.error();
         return false;
     }
@@ -227,8 +229,7 @@ bool Live::start(unsigned scale, bool validation, const std::string& title, cons
         });
     renderer.set_memory(vram_.data(), vram_.size(), nullptr,
                         dream::render::PaletteFormat::Argb1555);
-    std::printf("window: %s, drawing at %ux%u\n", window.context().caps().device_name.c_str(), w,
-                h);
+    std::printf("window: %s\n", window.context().caps().device_name.c_str());
     return true;
 }
 
@@ -256,6 +257,13 @@ void Live::select_vram(const std::shared_ptr<const VideoPages>& pages) {
                                              static_cast<std::uint32_t>(i * kVideoPageSize));
     }
     vram_pages_ = pages;
+}
+
+void Live::set_video_filter(render::vk::VideoFilter filter) {
+    using render::vk::VideoFilter;
+    video_filter_ = filter;
+    presenter.scale_hq_2x = filter == VideoFilter::ScaleHq2x;
+    presenter.smooth = true;
 }
 
 bool Live::render(VideoRender& job) {
@@ -298,18 +306,50 @@ bool Live::render(VideoRender& job) {
     const bool to_texture = (regs[0x060 / 4] & 0x01000000u) != 0;
     RenderedTarget* slot =
         valid_target && !to_texture ? &target_for_write(target.address, display.address) : nullptr;
-    auto& image = slot ? slot->image : scratch_;
-    const auto& first = targets_.front().image;
-    if (!image.render_pass() && !image.create(window.context(), first.width(), first.height())) {
-        report_render_error(image);
-        image.destroy();
-        return false;
+    using render::vk::VideoFilter;
+    auto* draw_image = &scratch_;
+    std::unique_ptr<render::vk::Offscreen> resized;
+    if (slot) {
+        const auto extent = window.extent();
+        const auto viewport = render::fit_presentation(
+            extent.width, extent.height, kGuestWidth, crop_448p ? 448u : kGuestHeight);
+        const auto steps = video_filter_ == VideoFilter::ScaleHq2x
+                               ? 2u
+                               : render::render_scale_steps(viewport.width, kGuestWidth, false,
+                                                            fixed_scale_steps_);
+        const auto width = kGuestWidth * steps / 2;
+        const auto height = kGuestHeight * steps / 2;
+        draw_image = slot->image.get();
+        if (!draw_image || draw_image->width() != width || draw_image->height() != height) {
+            resized = std::make_unique<render::vk::Offscreen>();
+            if (!resized->create(window.context(), width, height)) {
+                report_render_error(*resized);
+                if (!draw_image)
+                    return false;
+                resized.reset();
+            } else {
+                // Window submissions may still be sampling the old target after its draw fence.
+                if (draw_image && vkQueueWaitIdle(window.context().queue()) != VK_SUCCESS)
+                    return false;
+                draw_image = resized.get();
+            }
+        }
     }
+    auto& image = *draw_image;
     if (!image.render(renderer, frame, geometry, valid_target && job.writeback, textures_ready))
         return report_render_error(image);
     last_draw_ = &image;
     ++rendered;
     if (slot) {
+        if (resized) {
+            if (slot->image)
+                presenter.release_external(slot->image->colour_view());
+            slot->image = std::move(resized);
+            if (shown_target_ == slot) {
+                shown.width = image.width();
+                shown.height = image.height();
+            }
+        }
         slot->address = target.address;
         slot->last_render = rendered;
         slot->stream = std::move(job.stream);
@@ -346,7 +386,8 @@ Live::RenderedTarget& Live::target_for_write(std::uint32_t address, std::uint32_
     for (auto& slot : targets_) {
         if (!slot.last_render)
             return slot;
-        if (slot.address != scanout && (!oldest || slot.last_render < oldest->last_render))
+        if (&slot != shown_target_ && slot.address != scanout &&
+            (!oldest || slot.last_render < oldest->last_render))
             oldest = &slot;
     }
     return *oldest;
@@ -355,7 +396,7 @@ Live::RenderedTarget& Live::target_for_write(std::uint32_t address, std::uint32_
 const std::uint32_t* Live::frame_pixels() {
     if (!shown_target_)
         return pixels.data();
-    auto& image = shown_target_->image;
+    auto& image = *shown_target_->image;
     return image.readback() ? image.pixels() : nullptr;
 }
 
@@ -374,10 +415,8 @@ void Live::write_back(const dream::render::FramebufferInfo& target,
 
 void Live::write_texture(const dream::render::FramebufferInfo& target,
                          const dream::render::vk::Offscreen& image, dream::mem::DcMemory& memory) {
-    const std::uint32_t sx = std::max(1u, image.width() / kGuestWidth);
-    const std::uint32_t sy = std::max(1u, image.height() / kGuestHeight);
-    const std::uint32_t w = std::min(target.width * sx, image.width());
-    const std::uint32_t h = std::min(target.height * sy, image.height());
+    const std::uint32_t w = std::min(target.width, image.width());
+    const std::uint32_t h = std::min(target.height, image.height());
     if (!dream::render::encode_framebuffer(target, image.pixels(), w, h, memory.vram(),
                                            dream::mem::DcMemory::kVramSize, image.width()))
         return;
@@ -414,8 +453,8 @@ dream::render::vk::ImGuiOverlay::Actions Live::present(const VideoState& display
         have_frame = true;
     } else if (shown_target_) {
         shown = fb;
-        shown.width = shown_target_->image.width();
-        shown.height = shown_target_->image.height();
+        shown.width = shown_target_->image->width();
+        shown.height = shown_target_->image->height();
         have_frame = true;
     } else if (described && fb.enabled) {
         select_vram(display.pages);
@@ -441,10 +480,13 @@ dream::render::vk::ImGuiOverlay::Actions Live::present(const VideoState& display
     bool draw_frame = false;
     if (shown_target_) {
         draw_frame =
-            presenter.bind_external(shown_target_->image.colour_view(), shown.width, shown.height);
+            presenter.bind_external(shown_target_->image->colour_view(), shown.width, shown.height);
     } else if (!fb.blanked) {
         draw_frame = presenter.upload(cmd, pixels.data(), shown.width, shown.height);
     }
+    if (draw_frame && presenter.scale_hq_2x)
+        presenter.prepare_filter(cmd, {kGuestWidth, kGuestHeight},
+                                 shown_target_ ? shown_target_->last_render : 0);
     VkClearValue clears[2]{};
     clears[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
     clears[1].depthStencil = {0.0f, 0};
@@ -498,12 +540,15 @@ dream::render::vk::ImGuiOverlay::Actions Live::present_paused(bool show_menu, un
     bool draw_frame = false;
     if (have_frame) {
         if (shown_target_) {
-            draw_frame = presenter.bind_external(shown_target_->image.colour_view(), shown.width,
+            draw_frame = presenter.bind_external(shown_target_->image->colour_view(), shown.width,
                                                  shown.height);
         } else if (!shown.blanked && !pixels.empty()) {
             draw_frame = presenter.upload(cmd, pixels.data(), shown.width, shown.height);
         }
     }
+    if (draw_frame && presenter.scale_hq_2x)
+        presenter.prepare_filter(cmd, {kGuestWidth, kGuestHeight},
+                                 shown_target_ ? shown_target_->last_render : 0);
     VkClearValue clears[2]{};
     clears[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
     clears[1].depthStencil = {0.0f, 0};

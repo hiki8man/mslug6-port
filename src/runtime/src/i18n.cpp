@@ -124,6 +124,9 @@ constexpr BuiltinRow kBuiltin[] = {
      "Enter 修改或開關   ←/→ 切換   Del 清除觸發鍵   Esc 返回"},
 
     // Video settings
+    {"video.filter", "Filter", "滤镜", "濾鏡"},
+    {"video.filter_original", "Original", "原始", "原始"},
+    {"video.filter_scale_hq", "Scale2X", "Scale2X", "Scale2X"},
     {"video.crop_448p", "Crop to 448p", "裁剪画面为448p", "裁剪畫面為448p"},
     {"video.hint", "←/→/Enter Toggle   Esc Back", "←/→/Enter 开关   Esc 返回上一级",
      "←/→/Enter 開關   Esc 返回上一層"},

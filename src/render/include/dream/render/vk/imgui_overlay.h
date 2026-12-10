@@ -18,6 +18,8 @@
 
 namespace dream::render::vk {
 
+enum class VideoFilter { Original, ScaleHq2x };
+
 // MAME-style overlay menu, visual fightstick input panel, MAME combo menu, pause dim & FPS HUD.
 class ImGuiOverlay {
 public:
@@ -38,6 +40,7 @@ public:
         bool bindings_changed = false;
         bool crop_448p_changed = false;
         bool crop_448p_value = false;
+        std::optional<VideoFilter> video_filter;
         std::optional<std::pair<std::string_view, bool>> live_patch;
         std::optional<ArcadeSettingChange> arcade_setting;
     };
@@ -59,6 +62,7 @@ public:
     void set_arcade_settings(std::span<const ArcadeSettingEntry> entries);
     void sync_arcade_settings(std::span<const ArcadeSettingState> states);
     bool crop_448p() const;
+    VideoFilter video_filter() const;
     void set_config_path(std::string path);
     void save_config_toml() const;
     void finish_capture(const Binding& captured, bool cancelled);
@@ -123,6 +127,7 @@ private:
     std::size_t arcade_selection_ = 0;
     std::uint64_t arcade_revision_ = 0;
     bool crop_448p_ = false;
+    VideoFilter video_filter_ = VideoFilter::Original;
     bool patches_dirty_notice_ = false;
     int page_ = 0;  // 0=main, 1=sys input, 2=game input, 3=patches, 4=combo list, 5=combo detail,
                     // 6=video settings, 7=arcade settings, 8=input settings

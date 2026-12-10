@@ -39,7 +39,12 @@ public:
     // Binds an existing GPU image view (already in VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, e.g.
     // Offscreen::colour_view()) for direct sampling in draw(), avoiding any CPU-side staging copy.
     bool bind_external(VkImageView view, std::uint32_t width, std::uint32_t height);
+    // Make the descriptor reusable after all commands that can sample this view have finished.
+    void release_external(VkImageView view) noexcept;
     static constexpr std::size_t kMaxExternalViews = 8;
+    // Runs the optional filter outside the window render pass. A nonzero revision identifies
+    // the contents of an existing GPU frame so repeated presentations can reuse the result.
+    void prepare_filter(VkCommandBuffer cmd, VkExtent2D guest, std::uint64_t source_revision = 0);
     // Draws inside a viewport fitted to `target` using the guest's native display dimensions.
     // The optional counter is composited in the fragment shader. Call inside the render pass.
     // False when nothing has been uploaded/bound yet, which leaves the cleared background showing.
@@ -48,6 +53,7 @@ public:
 
     // Force linear filtering even at an exact integer pixel scale.
     bool smooth = false;
+    bool scale_hq_2x = false;
     // Crop top and bottom 16 guest lines (480p -> 448p, y = 16..464) when presenting.
     bool crop_448p = false;
 
@@ -56,9 +62,13 @@ public:
 private:
     bool ensure_image(std::uint32_t width, std::uint32_t height);
     void destroy_image();
+    void write_image_descriptor(VkDescriptorSet set, VkImageView view) const;
+    VkPipeline make_pipeline(VkRenderPass render_pass, VkShaderModule fragment) const;
+    bool create_filter();
+    bool ensure_filter_target(VkExtent2D extent);
+    void destroy_filter();
 
     Context* ctx_ = nullptr;
-    VkRenderPass render_pass_ = VK_NULL_HANDLE;
     VkShaderModule vs_ = VK_NULL_HANDLE, fs_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
@@ -79,6 +89,18 @@ private:
     HostBuffer staging_;
     std::uint32_t width_ = 0, height_ = 0;
     bool uploaded_ = false;
+    struct FilterTarget {
+        AttachmentImage image;
+        VkRenderPass pass = VK_NULL_HANDLE;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        VkFramebuffer framebuffer = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkExtent2D extent{};
+        VkDescriptorSet source = VK_NULL_HANDLE;
+        std::uint64_t revision = 0;
+        bool ready = false;
+        bool failed = false;
+    } filter_;
     std::string error_;
 };
 

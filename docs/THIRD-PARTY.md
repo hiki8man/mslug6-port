@@ -43,6 +43,9 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Vendored dependencies
 
+- `src/render/shaders/scale_hq_2x.frag` adapts guest(r)'s 2xGLSLHqFilter (2005),
+  available under GPL-2.0-or-later in
+  [libretro's 2xScaleHQ shader](https://github.com/libretro/glsl-shaders/blob/master/scalehq/shaders/2xScaleHQ.glsl).
 - `third_party/imgui` — Dear ImGui (MIT), its own `LICENSE.txt`.
 - `third_party/libchdr` — BSD-3-Clause (including bundled `miniz`, MIT), its own `LICENSE.txt`.
 - `third_party/tomlplusplus` — MIT, its own `LICENSE`.

@@ -32,3 +32,37 @@ TEST_CASE("presentation: the largest 4:3 rectangle fits the client area") {
         CHECK(rect.height == test.expected.height);
     }
 }
+
+TEST_CASE("presentation: internal resolution rounds down to a half step") {
+    using dream::render::fit_presentation;
+    using dream::render::render_scale_steps;
+    constexpr auto steps = [](unsigned width, unsigned height, unsigned guest_height = 480) {
+        return render_scale_steps(fit_presentation(width, height, 640, guest_height).width, 640,
+                                  true);
+    };
+    CHECK(steps(360, 270) == 2);
+    CHECK(steps(959, 720) == 2);
+    CHECK(steps(960, 720) == 3);
+    CHECK(steps(1152, 864) == 3);  // 1.8x window -> 1.5x render
+    CHECK(steps(1280, 960) == 4);
+    CHECK(steps(1920, 1080) == 4);
+    CHECK(steps(1600, 1200) == 5);
+    CHECK(steps(2560, 1334) == 5);
+    CHECK(steps(1600, 1120, 448) == 5);
+    CHECK(steps(2560, 1440) == 6);
+    CHECK(steps(3840, 2160) == 8);
+}
+
+TEST_CASE("presentation: internal resolution can round down to a whole step") {
+    using dream::render::fit_presentation;
+    using dream::render::render_scale_steps;
+    CHECK(render_scale_steps(1152, 640, false) == 2);
+    CHECK(render_scale_steps(1600, 640, false) == 4);
+    CHECK(render_scale_steps(1919, 640, false) == 4);
+    CHECK(render_scale_steps(1920, 640, false) == 6);
+    CHECK(render_scale_steps(fit_presentation(1920, 1080, 640, 480).width, 640, false) == 4);
+    CHECK(render_scale_steps(320, 640, false) == 2);
+    CHECK(render_scale_steps(1152, 640, false, 3) == 2);
+    CHECK(render_scale_steps(1152, 640, true, 3) == 3);
+    CHECK(render_scale_steps(1152, 640, false, 6) == 6);
+}
