@@ -1,4 +1,4 @@
-#include "runtime/boot/rom_setup.h"
+#include "game/rom_setup.h"
 
 #include <algorithm>
 #include <array>
@@ -23,27 +23,13 @@
 
 #include "dream/runtime/i18n.h"
 
-#include "aw/aw_rom_board.h"
+#include "game/cart.h"
 #include <miniz.h>
 
-namespace dream::boot {
+namespace dream::mslug6 {
 namespace {
 
 namespace fs = std::filesystem;
-
-struct ChipSpec {
-    const char* name;
-    std::uint32_t expected_crc;
-    std::uint32_t expected_size;  // 0 = check non-empty only
-};
-
-constexpr std::array<ChipSpec, 5> kChips = {{
-    {"ax3001p01.fmem1", 0xAF67DBCEu, 0x800000u},
-    {"ax3001m01.mrom1", 0xE56417EEu, 0x2000000u},
-    {"ax3002m01.mrom2", 0x1BE3BBC1u, 0x2000000u},
-    {"ax3003m01.mrom3", 0x4FE37370u, 0x2000000u},
-    {"ax3004m01.mrom4", 0x2F4C4C6Fu, 0x2000000u},
-}};
 
 constexpr std::uint8_t kBoardKey = 0x82u;
 constexpr std::uint32_t kPayloadOffset = 0x100u;
@@ -145,34 +131,34 @@ bool is_already_prepared(const fs::path& data_dir) {
     if (!fs::is_regular_file(payload, ec) || fs::file_size(payload, ec) < 0x10000u)
         return false;
     const fs::path cart_dir = data_dir / "cart";
-    for (const auto& chip : kChips) {
-        const fs::path p = cart_dir / chip.name;
+    for (const auto& chip : kCartChips) {
+        const fs::path p = cart_dir / chip.filename;
         if (!fs::is_regular_file(p, ec))
             return false;
-        if (chip.expected_size != 0 && fs::file_size(p, ec) != chip.expected_size)
+        if (chip.size != 0 && fs::file_size(p, ec) != chip.size)
             return false;
     }
     return true;
 }
 
 bool verify_cart_chips(const fs::path& cart_dir, std::string& error) {
-    for (const auto& chip : kChips) {
-        const fs::path p = cart_dir / chip.name;
+    for (const auto& chip : kCartChips) {
+        const fs::path p = cart_dir / chip.filename;
         std::uint32_t crc = 0;
         std::uint64_t sz = 0;
         if (!compute_file_crc32(p, crc, sz)) {
-            error = dream::i18n::format("rom.err_missing_file", {chip.name});
+            error = dream::i18n::format("rom.err_missing_file", {chip.filename});
             return false;
         }
-        if (chip.expected_size != 0 && sz != chip.expected_size) {
-            error = dream::i18n::format("rom.err_bad_size", {chip.name, std::to_string(sz)});
+        if (chip.size != 0 && sz != chip.size) {
+            error = dream::i18n::format("rom.err_bad_size", {chip.filename, std::to_string(sz)});
             return false;
         }
         if (crc != chip.expected_crc) {
             char got_buf[16], exp_buf[16];
             std::snprintf(got_buf, sizeof got_buf, "%08X", crc);
             std::snprintf(exp_buf, sizeof exp_buf, "%08X", chip.expected_crc);
-            error = dream::i18n::format("rom.err_bad_crc", {chip.name, got_buf, exp_buf});
+            error = dream::i18n::format("rom.err_bad_crc", {chip.filename, got_buf, exp_buf});
             return false;
         }
     }
@@ -242,10 +228,10 @@ bool try_prepare_from_loose_chips(const fs::path& data_dir, std::string& error) 
 
     bool all_in_cart = true;
     bool all_in_root = true;
-    for (const auto& chip : kChips) {
-        if (!fs::is_regular_file(cart_dir / chip.name, ec))
+    for (const auto& chip : kCartChips) {
+        if (!fs::is_regular_file(cart_dir / chip.filename, ec))
             all_in_cart = false;
-        if (!fs::is_regular_file(data_dir / chip.name, ec))
+        if (!fs::is_regular_file(data_dir / chip.filename, ec))
             all_in_root = false;
     }
     if (!all_in_cart && !all_in_root)
@@ -253,9 +239,9 @@ bool try_prepare_from_loose_chips(const fs::path& data_dir, std::string& error) 
 
     if (!all_in_cart && all_in_root) {
         fs::create_directories(cart_dir, ec);
-        for (const auto& chip : kChips) {
-            const fs::path src = data_dir / chip.name;
-            const fs::path dst = cart_dir / chip.name;
+        for (const auto& chip : kCartChips) {
+            const fs::path src = data_dir / chip.filename;
+            const fs::path dst = cart_dir / chip.filename;
             fs::rename(src, dst, ec);
             if (ec) {
                 ec.clear();
@@ -268,8 +254,8 @@ bool try_prepare_from_loose_chips(const fs::path& data_dir, std::string& error) 
 
     if (!verify_cart_chips(cart_dir, error))
         return false;
-    return decrypt_payload_from_epr(cart_dir / kChips[0].name, data_dir / "mslug6_payload.bin",
-                                    error);
+    return decrypt_payload_from_epr(cart_dir / kCartChips[0].filename,
+                                    data_dir / "mslug6_payload.bin", error);
 }
 
 bool extract_zip_chips(const fs::path& zip_path, const fs::path& cart_dir, std::string& error) {
@@ -300,29 +286,29 @@ bool extract_zip_chips(const fs::path& zip_path, const fs::path& cart_dir, std::
         if (!mz_zip_reader_file_stat(&zip, i, &st) || st.m_is_directory)
             continue;
         const std::string base = basename_lower(st.m_filename);
-        for (std::size_t c = 0; c < kChips.size(); ++c) {
-            if (base == kChips[c].name)
+        for (std::size_t c = 0; c < kCartChips.size(); ++c) {
+            if (base == kCartChips[c].filename)
                 indices[c] = static_cast<int>(i);
         }
     }
 
-    for (std::size_t c = 0; c < kChips.size(); ++c) {
+    for (std::size_t c = 0; c < kCartChips.size(); ++c) {
         if (indices[c] < 0) {
             mz_zip_reader_end(&zip);
             std::fclose(fp);
-            error = dream::i18n::format("rom.err_zip_missing", {kChips[c].name});
+            error = dream::i18n::format("rom.err_zip_missing", {kCartChips[c].filename});
             return false;
         }
     }
 
     fs::create_directories(cart_dir, ec);
-    for (std::size_t c = 0; c < kChips.size(); ++c) {
-        const fs::path dst = cart_dir / kChips[c].name;
+    for (std::size_t c = 0; c < kCartChips.size(); ++c) {
+        const fs::path dst = cart_dir / kCartChips[c].filename;
         std::ofstream out(dst, std::ios::binary | std::ios::trunc);
         if (!out) {
             mz_zip_reader_end(&zip);
             std::fclose(fp);
-            error = dream::i18n::format("rom.err_create_out", {kChips[c].name});
+            error = dream::i18n::format("rom.err_create_out", {kCartChips[c].filename});
             return false;
         }
         auto write_cb = [](void* opaque, mz_uint64 /*file_ofs*/, const void* pBuf,
@@ -335,7 +321,7 @@ bool extract_zip_chips(const fs::path& zip_path, const fs::path& cart_dir, std::
                                                &out, 0)) {
             mz_zip_reader_end(&zip);
             std::fclose(fp);
-            error = dream::i18n::format("rom.err_extract_fail", {kChips[c].name});
+            error = dream::i18n::format("rom.err_extract_fail", {kCartChips[c].filename});
             return false;
         }
     }
@@ -371,8 +357,8 @@ bool try_prepare_from_zip(const fs::path& data_dir, std::string& error) {
             error = zip_err;
             continue;
         }
-        if (!decrypt_payload_from_epr(cart_dir / kChips[0].name, data_dir / "mslug6_payload.bin",
-                                      zip_err)) {
+        if (!decrypt_payload_from_epr(cart_dir / kCartChips[0].filename,
+                                      data_dir / "mslug6_payload.bin", zip_err)) {
             error = zip_err;
             continue;
         }
@@ -480,4 +466,4 @@ bool prepare_mslug6_rom(const char* argv0, dream::translator::GameConfig& cfg,
     return true;
 }
 
-}  // namespace dream::boot
+}  // namespace dream::mslug6

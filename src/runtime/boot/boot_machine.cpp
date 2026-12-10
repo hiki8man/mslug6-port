@@ -27,7 +27,8 @@ BootMachine::~BootMachine() {
 }
 
 bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConfig& cfg,
-                       Patches& patches, std::unique_ptr<dream::aw::Machine>& atomiswave,
+                       Patches& patches, std::span<const aw::CartChip> cart,
+                       std::unique_ptr<aw::Machine>& atomiswave,
                        std::optional<std::uint32_t> rtc_seconds, std::uint64_t prior_frames) {
     std::string err;
     if (cfg.disc_image) {
@@ -84,7 +85,9 @@ bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConf
             atomiswave->attach(sys);
         } else {
             std::string aw_error;
-            atomiswave = dream::aw::Machine::create(sys, *cfg.atomiswave, aw_error);
+            const auto& assets = *cfg.atomiswave;
+            atomiswave = aw::Machine::create(sys, assets.cart_dir, assets.flash_path, assets.key,
+                                             cart, aw_error);
             if (!atomiswave) {
                 std::fprintf(stderr, "%s\n", aw_error.c_str());
                 return false;

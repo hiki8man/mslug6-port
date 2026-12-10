@@ -4,7 +4,7 @@
 
 #include "dream/translator/config/game_config.h"
 
-namespace dream::boot {
+namespace dream::mslug6 {
 
 // Prepares Metal Slug 6 ROM assets inside <exe_dir>/data:
 //   1. Loads i18n locales and any saved language preference from data/config.toml (default: "en").
@@ -16,4 +16,4 @@ namespace dream::boot {
 bool prepare_mslug6_rom(const char* argv0, dream::translator::GameConfig& cfg,
                         std::string& virtual_config_path);
 
-}  // namespace dream::boot
+}  // namespace dream::mslug6

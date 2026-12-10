@@ -89,35 +89,13 @@ string(REPLACE "${_map_input}" "${_map_unit}" _boot_parts "${_part_units}")
 option(DREAM_WIN32_GUI "Build mslug6_boot as a Windows GUI executable without a console window" OFF)
 
 add_executable(mslug6_boot
-  ${DREAM_ROOT}/src/runtime/boot/boot_main.cpp
-  ${DREAM_ROOT}/src/runtime/boot/boot_cli.cpp
-  ${DREAM_ROOT}/src/runtime/boot/boot_debug.cpp
-  ${DREAM_ROOT}/src/runtime/boot/boot_diagnostics.cpp
-  ${DREAM_ROOT}/src/runtime/boot/boot_machine.cpp
-  ${DREAM_ROOT}/src/runtime/boot/boot_socd.cpp
-  ${DREAM_ROOT}/src/runtime/boot/boot_video.cpp
-  ${DREAM_ROOT}/src/runtime/boot/rom_setup.cpp
+  mslug6_main.cpp
+  rom_setup.cpp
   ${_boot_parts}
-  ${_reloc_units}
-  ${DREAM_ROOT}/src/aw/aw_rom_board.cpp
-  ${DREAM_ROOT}/src/aw/g1_dma.cpp
-  ${DREAM_ROOT}/src/aw/aw_flash.cpp
-  ${DREAM_ROOT}/src/aw/aw_board.cpp
-  ${DREAM_ROOT}/src/aw/aw_machine.cpp
-  ${DREAM_ROOT}/src/aw/aw_pad.cpp)
-target_include_directories(mslug6_boot PRIVATE ${DREAM_ROOT}/src)
+  ${_reloc_units})
 target_include_directories(mslug6_boot SYSTEM PRIVATE
   ${DREAM_ROOT}/third_party/libchdr/deps/miniz-3.1.2)
-target_compile_definitions(mslug6_boot PRIVATE DREAM_MSLUG6_ROM_SETUP DREAM_MSLUG6_NATIVE)
-target_link_libraries(mslug6_boot PRIVATE dream::runtime dream::translator dream_boot_patches mslug6_native miniz)
-if(TARGET dream_render_vk)
-  target_link_libraries(mslug6_boot PRIVATE dream::render_vk)
-  target_compile_definitions(mslug6_boot PRIVATE DREAM_WITH_RENDERER)
-endif()
-if(TARGET dream_audio)
-  target_link_libraries(mslug6_boot PRIVATE dream::audio)
-  target_compile_definitions(mslug6_boot PRIVATE DREAM_WITH_AUDIO)
-endif()
+target_link_libraries(mslug6_boot PRIVATE dream::boot dream::translator mslug6_native miniz)
 dream_target_defaults(mslug6_boot)
 if(WIN32 AND DREAM_WIN32_GUI)
   set_target_properties(mslug6_boot PROPERTIES WIN32_EXECUTABLE TRUE)

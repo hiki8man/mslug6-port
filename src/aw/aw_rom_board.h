@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -12,32 +13,31 @@
 
 namespace dream::aw {
 
-// The cart's ROM images at their board offsets (MAME dc_atomiswave.cpp ROM_LOAD addresses). Every
-// file is already decrypted by tools/prepare_ms6.py; the board cipher below is what the ROM board
-// applies on top of the raw chips, so the images kept here are the raw chip contents.
-class CartImage final {
-public:
-    static constexpr std::uint32_t kEprBase = 0x00000000u, kEprSize = 0x00800000u;
-    static constexpr std::uint32_t kBankBase[4] = {0x02000000u, 0x04000000u, 0x06000000u,
-                                                   0x0A000000u};
-    static constexpr std::uint32_t kBankSize = 0x02000000u;
-
-    // `dir` holds ax3001p01.fmem1.bin and ax3001m01.mrom1.bin .. mrom4.bin (raw chips, not the .dec
-    // form: the cipher runs at read time, exactly as on the board).
-    bool load(const std::filesystem::path& dir, std::string& error);
-    bool loaded() const noexcept { return !epr_.empty(); }
-
-    // Raw little-endian 16-bit word at a byte offset of the board address space; 0 outside the
-    // loaded images, which is what an unpopulated bank reads as.
-    std::uint16_t raw16(std::uint32_t byte_offset) const noexcept;
-    std::uint32_t extent() const noexcept;  // one past the highest loaded byte
-
-private:
-    std::vector<std::uint8_t> epr_, bank_[4];
+struct CartChip {
+    const char* filename;
+    std::uint32_t offset;
+    std::uint32_t size;
 };
 
-// The ROM board cipher. Address is the board word address, key the cartridge key (0x82 for
-// ax3001 / Metal Slug 6).
+// Holds the raw chips at their board offsets. Empty regions read as zero.
+class CartImage final {
+public:
+    bool load(const std::filesystem::path& dir, std::span<const CartChip> chips,
+              std::string& error);
+
+    std::uint16_t raw16(std::uint32_t byte_offset) const noexcept;
+    std::uint32_t extent() const noexcept { return extent_; }
+
+private:
+    struct Chip {
+        std::uint32_t offset;
+        std::vector<std::uint8_t> bytes;
+    };
+    std::vector<Chip> chips_;
+    std::uint32_t extent_ = 0;
+};
+
+// The ROM board cipher takes a board word address and the cartridge key.
 class BoardCipher final {
 public:
     static std::uint16_t decrypt(std::uint16_t cipher, std::uint32_t address,

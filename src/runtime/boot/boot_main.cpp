@@ -22,6 +22,7 @@
 #include "dream/runtime/sh4/abi.h"
 #include "dream/translator/config/game_config.h"
 
+#include "runtime/boot/boot.h"
 #include "runtime/boot/boot_cli.h"
 #include "runtime/boot/boot_debug.h"
 #include "runtime/boot/boot_diagnostics.h"
@@ -32,13 +33,6 @@
 #ifdef DREAM_DEV_INTERPRETER
 #include "dream/runtime/devinterp/interpreter.h"
 #endif
-#ifdef DREAM_MSLUG6_ROM_SETUP
-#include "runtime/boot/rom_setup.h"
-#endif
-#ifdef DREAM_MSLUG6_NATIVE
-#include "game/native/native.h"
-#endif
-
 #ifdef DREAM_WITH_RENDERER
 namespace dream::render::vk {
 void sleep_precise_ns(std::uint64_t ns) noexcept;
@@ -61,7 +55,7 @@ struct BootSession {
 #endif
 };
 
-int run_board(int argc, char** argv, BootSession& session) {
+int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootSession& session) {
     using namespace dream::boot;
 
     BootOptions opt;
@@ -76,19 +70,17 @@ int run_board(int argc, char** argv, BootSession& session) {
 
     dream::translator::GameConfig cfg;
     std::string err;
-    bool rom_setup_loaded = false;
-    if (opt.config.empty()) {
-#ifdef DREAM_MSLUG6_ROM_SETUP
+    const bool portable = opt.config.empty();
+    if (portable) {
+        if (!game.prepare_rom) {
+            std::fprintf(stderr, "--config is required\n");
+            return 2;
+        }
 #ifdef DREAM_WITH_RENDERER
         opt.window_mode = true;
 #endif
-        if (!prepare_mslug6_rom(argv[0], cfg, opt.config))
+        if (!game.prepare_rom(argv[0], cfg, opt.config))
             return 0;
-        rom_setup_loaded = true;
-#else
-        std::fprintf(stderr, "--config is required\n");
-        return 2;
-#endif
     }
     if (opt.scale < 1 || opt.scale > 4) {
         std::fprintf(stderr, "--scale must be 1 to 4\n");
@@ -102,23 +94,27 @@ int run_board(int argc, char** argv, BootSession& session) {
         return 2;
     }
 #endif
-    if (!rom_setup_loaded && !dream::translator::load_game_config(opt.config, cfg, err)) {
+    if (!portable && !dream::translator::load_game_config(opt.config, cfg, err)) {
         std::fprintf(stderr, "%s\n", err.c_str());
         return 2;
     }
 
+    const bool profile_matches = cfg.id == game.id;
+    if (cfg.atomiswave && (!profile_matches || game.cart.empty())) {
+        std::fprintf(stderr, "atomiswave: no cartridge layout for %s\n", cfg.id.c_str());
+        return 2;
+    }
     Patches patches;
     const PatchOptions patch_options{cfg.id, cfg.atomiswave.has_value(), opt.accurate_load};
     if (!patches.configure(opt.config, patch_options, err)) {
         std::fprintf(stderr, "%s\n", err.c_str());
         return 2;
     }
-#ifdef DREAM_MSLUG6_NATIVE
-    dream::mslug6::native::set_enabled(!opt.no_native);
-#endif
+    if (game.set_native)
+        game.set_native(!opt.no_native);
 
     BootMachine machine;
-    if (!machine.init(opt, cfg, patches, session.atomiswave, session.rtc_seconds,
+    if (!machine.init(opt, cfg, patches, game.cart, session.atomiswave, session.rtc_seconds,
                       session.prior_frames))
         return 2;
 
@@ -163,8 +159,7 @@ int run_board(int argc, char** argv, BootSession& session) {
         live->show_fps = session.show_fps.value_or(opt.start_with_fps);
         live->shot_presented = opt.shot_presented;
         live->window.set_present_mode(opt.present_mode);
-        if (!live->start(opt.scale, opt.validation,
-                         cfg.title.empty() ? std::string("Metal Slug 6") : cfg.title)) {
+        if (!live->start(opt.scale, opt.validation, cfg.title.empty() ? game.title : cfg.title)) {
             std::fprintf(stderr, "window: %s\n", live->error.c_str());
             return 2;
         }
@@ -655,11 +650,11 @@ int run_board(int argc, char** argv, BootSession& session) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int dream::boot::run_game(int argc, char** argv, const GameProfile& game) {
     BootSession session;
     for (;;) {
         session.restart = false;
-        const int rc = run_board(argc, argv, session);
+        const int rc = run_board(argc, argv, game, session);
         if (!session.restart || rc != 0)
             return rc;
     }

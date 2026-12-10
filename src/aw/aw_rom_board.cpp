@@ -8,18 +8,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
-#include <iterator>
+#include <limits>
+#include <utility>
 
 namespace dream::aw {
 namespace {
-
-std::vector<std::uint8_t> read_all(const std::filesystem::path& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f)
-        return {};
-    return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(f),
-                                     std::istreambuf_iterator<char>());
-}
 
 // MAME's bitswap<16>(value, msb_index, ..., lsb_index): result bit (15-i) = value bit index[i].
 std::uint16_t bitswap16(std::uint16_t value, const int* msb_to_lsb) noexcept {
@@ -44,23 +37,23 @@ struct Sboxes {
 };
 
 constexpr Sboxes kSboxes[4] = {
-    {{11, 8, 6, 25, 2, 7, 23, 28, 5, 10, 21, 20, 1, 26, 17, 19, 14, 27, 22, 30, 15, 4, 9, 24, 31,
-      3, 16, 12, 0, 18, 29, 13},
+    {{11, 8,  6,  25, 2,  7, 23, 28, 5,  10, 21, 20, 1, 26, 17, 19,
+      14, 27, 22, 30, 15, 4, 9,  24, 31, 3,  16, 12, 0, 18, 29, 13},
      {13, 5, 9, 6, 4, 2, 11, 10, 12, 0, 8, 1, 3, 14, 15, 7},
      {1, 13, 11, 3, 8, 7, 9, 10, 12, 15, 4, 14, 0, 5, 6, 2},
      {3, 0, 5, 6, 2, 4, 1, 7}},
-    {{9, 15, 28, 7, 13, 24, 2, 23, 21, 1, 22, 16, 18, 8, 17, 31, 27, 6, 30, 12, 4, 20, 5, 19, 0,
-      25, 3, 29, 10, 14, 11, 26},
+    {{9,  15, 28, 7,  13, 24, 2, 23, 21, 1,  22, 16, 18, 8,  17, 31,
+      27, 6,  30, 12, 4,  20, 5, 19, 0,  25, 3,  29, 10, 14, 11, 26},
      {5, 2, 13, 11, 8, 6, 12, 1, 4, 3, 0, 10, 14, 15, 7, 9},
      {11, 6, 10, 0, 12, 1, 8, 14, 2, 9, 13, 3, 7, 4, 15, 5},
      {1, 5, 6, 2, 4, 7, 3, 0}},
-    {{17, 25, 29, 27, 5, 11, 10, 21, 2, 8, 13, 0, 30, 3, 14, 16, 22, 1, 7, 15, 31, 18, 4, 20, 9,
-      19, 26, 24, 23, 28, 12, 6},
+    {{17, 25, 29, 27, 5,  11, 10, 21, 2, 8,  13, 0,  30, 3,  14, 16,
+      22, 1,  7,  15, 31, 18, 4,  20, 9, 19, 26, 24, 23, 28, 12, 6},
      {15, 3, 2, 11, 7, 14, 6, 12, 1, 13, 0, 8, 9, 4, 10, 5},
      {6, 12, 5, 7, 4, 8, 2, 3, 1, 14, 13, 11, 9, 10, 0, 15},
      {5, 1, 0, 3, 4, 6, 2, 7}},
-    {{7, 21, 9, 20, 10, 28, 31, 11, 16, 15, 14, 30, 27, 23, 5, 25, 0, 22, 24, 2, 6, 17, 3, 18, 4,
-      12, 13, 19, 26, 1, 29, 8},
+    {{7, 21, 9,  20, 10, 28, 31, 11, 16, 15, 14, 30, 27, 23, 5,  25,
+      0, 22, 24, 2,  6,  17, 3,  18, 4,  12, 13, 19, 26, 1,  29, 8},
      {10, 6, 5, 1, 13, 0, 9, 2, 15, 14, 7, 11, 8, 3, 12, 4},
      {8, 6, 15, 13, 2, 7, 1, 3, 11, 0, 14, 10, 4, 5, 12, 9},
      {6, 5, 4, 1, 0, 2, 3, 7}},
@@ -68,8 +61,8 @@ constexpr Sboxes kSboxes[4] = {
 
 // -1 marks the entries the published tables leave unknown; those keys never occur for a board the
 // game ships on, and 0 is what MAME's array holds for them.
-constexpr int kXor[16] = {0x0000, 0,      0x97CF, 0x4BE3, 0x2255, 0x8DD6, 0,      0xC6A2,
-                          0xA1E8, 0xB3BF, 0x3B1A, 0x547A, 0,      0x935F, 0,      0};
+constexpr int kXor[16] = {0x0000, 0,      0x97CF, 0x4BE3, 0x2255, 0x8DD6, 0, 0xC6A2,
+                          0xA1E8, 0xB3BF, 0x3B1A, 0x547A, 0,      0x935F, 0, 0};
 
 // The address scramble applied before the S-boxes (MAME's second bitswap<16>).
 constexpr int kAddressSwap[16] = {13, 5, 2, 14, 10, 9, 4, 15, 11, 6, 1, 12, 8, 7, 3, 0};
@@ -141,57 +134,56 @@ std::uint16_t BoardCipher::decrypt(std::uint16_t cipher, std::uint32_t address,
                                       static_cast<std::uint16_t>(kXor[key & 0xF]));
 }
 
-bool CartImage::load(const std::filesystem::path& dir, std::string& error) {
-    epr_ = read_all(dir / "ax3001p01.fmem1");
-    if (epr_.empty()) {
-        error = "cart: " + (dir / "ax3001p01.fmem1").string() + " is missing or empty";
+bool CartImage::load(const std::filesystem::path& dir, std::span<const CartChip> chips,
+                     std::string& error) {
+    if (chips.empty() || chips.front().offset != 0 || chips.front().size < 0x5Cu) {
+        error = "cart: the first ROM must contain the header at offset zero";
         return false;
     }
-    if (epr_.size() != kEprSize) {
-        error = "cart: EPR is " + std::to_string(epr_.size()) + " bytes, expected " +
-                std::to_string(kEprSize);
-        return false;
-    }
-    for (int i = 0; i < 4; ++i) {
-        // The chips are named per board slot, not per bank: ax3001/ax3002/ax3003/ax3004 each carry
-        // one mask ROM, and their MAME offsets are the kBankBase table above.
-        const std::string name = "ax300" + std::to_string(i + 1) + "m01.mrom" + std::to_string(i + 1);
-        bank_[i] = read_all(dir / name);
-        if (bank_[i].empty()) {
-            error = "cart: " + name + " is missing";
+
+    std::uint32_t end = 0;
+    for (const CartChip& chip : chips) {
+        if (chip.offset < end || chip.size == 0 || ((chip.offset | chip.size) & 1u) != 0 ||
+            chip.size > std::numeric_limits<std::uint32_t>::max() - chip.offset) {
+            error = std::string("cart: invalid ROM layout at ") + chip.filename;
             return false;
         }
-        if (bank_[i].size() != kBankSize) {
-            error = "cart: MPR bank " + std::to_string(i + 1) + " is " +
-                    std::to_string(bank_[i].size()) + " bytes, expected " +
-                    std::to_string(kBankSize);
+        end = chip.offset + chip.size;
+    }
+
+    std::vector<Chip> loaded;
+    loaded.reserve(chips.size());
+    for (const CartChip& chip : chips) {
+        const auto path = dir / chip.filename;
+        const auto utf8_path = path.u8string();
+        const std::string label(utf8_path.begin(), utf8_path.end());
+        std::ifstream file(path, std::ios::binary | std::ios::ate);
+        if (!file || file.tellg() != chip.size) {
+            error =
+                "cart: cannot open " + label + " as a " + std::to_string(chip.size) + "-byte ROM";
+            return false;
+        }
+        auto& rom = loaded.emplace_back(Chip{chip.offset, std::vector<std::uint8_t>(chip.size)});
+        file.seekg(0);
+        if (!file.read(reinterpret_cast<char*>(rom.bytes.data()), chip.size)) {
+            error = "cart: could not read " + label;
             return false;
         }
     }
+    chips_ = std::move(loaded);
+    extent_ = end;
     return true;
 }
 
-std::uint32_t CartImage::extent() const noexcept { return kBankBase[3] + kBankSize; }
-
 std::uint16_t CartImage::raw16(std::uint32_t byte_offset) const noexcept {
-    const std::uint8_t* base = nullptr;
-    std::uint32_t size = 0;
-    if (byte_offset < kEprSize) {
-        base = epr_.data();
-        size = kEprSize;
-    } else {
-        for (int i = 0; i < 4; ++i) {
-            if (byte_offset >= kBankBase[i] && byte_offset < kBankBase[i] + kBankSize) {
-                base = bank_[i].data();
-                size = kBankSize;
-                byte_offset -= kBankBase[i];
-                break;
-            }
-        }
+    for (const Chip& chip : chips_) {
+        if (byte_offset < chip.offset)
+            break;
+        const auto offset = byte_offset - chip.offset;
+        if (offset < chip.bytes.size() - 1)
+            return static_cast<std::uint16_t>(chip.bytes[offset] | (chip.bytes[offset + 1] << 8));
     }
-    if (!base || byte_offset + 1 >= size)
-        return 0;
-    return static_cast<std::uint16_t>(base[byte_offset] | (base[byte_offset + 1] << 8));
+    return 0;
 }
 
 RomBoard::RomBoard(const CartImage& cart, std::uint8_t key) : cart_(cart), key_(key) {
@@ -304,9 +296,11 @@ void RomBoard::recalc(Mode mode) {
     }
     dma_limit_ = std::max(dma_limit_, dma_offset_);
     if (std::getenv("DREAM_AW_BOARD_TRACE"))
-        std::fprintf(stderr, "board mode=%d epr=%06x rec=%u first=%u foff=%06x bank=%u -> off=%08x lim=%08x\n",
-                     static_cast<int>(mode), epr_offset_, mpr_record_index_,
-                     mpr_first_file_index_, mpr_file_offset_, mpr_bank_, dma_offset_, dma_limit_);
+        std::fprintf(
+            stderr,
+            "board mode=%d epr=%06x rec=%u first=%u foff=%06x bank=%u -> off=%08x lim=%08x\n",
+            static_cast<int>(mode), epr_offset_, mpr_record_index_, mpr_first_file_index_,
+            mpr_file_offset_, mpr_bank_, dma_offset_, dma_limit_);
 }
 
 bool RomBoard::block(const std::uint8_t*& base, std::uint32_t& limit) {
@@ -316,13 +310,14 @@ bool RomBoard::block(const std::uint8_t*& base, std::uint32_t& limit) {
         return false;
     }
     const std::uint32_t word = dma_offset_ / 2;
-    for (int i = 0; i < 16; ++i)
-        decrypted_[i] = decrypt16(word + static_cast<std::uint32_t>(i));
+    for (int i = 0; i < 16; ++i) decrypted_[i] = decrypt16(word + static_cast<std::uint32_t>(i));
     base = reinterpret_cast<const std::uint8_t*>(decrypted_);
     limit = 32;
     return true;
 }
 
-void RomBoard::advance(std::uint32_t bytes) { dma_offset_ += bytes; }
+void RomBoard::advance(std::uint32_t bytes) {
+    dma_offset_ += bytes;
+}
 
 }  // namespace dream::aw

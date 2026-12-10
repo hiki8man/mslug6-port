@@ -62,27 +62,29 @@ bool Sram::save(const std::filesystem::path& path) const {
     return false;
 }
 
-std::unique_ptr<Machine> Machine::create(System& sys, const translator::AtomiswaveConfig& cfg,
+std::unique_ptr<Machine> Machine::create(System& sys, const std::filesystem::path& cart_dir,
+                                         const std::optional<std::filesystem::path>& flash_path,
+                                         std::uint8_t key, std::span<const CartChip> chips,
                                          std::string& error) {
     std::unique_ptr<Machine> m(new Machine);
-    m->key_ = cfg.key;
+    m->key_ = key;
 
     m->cart_ = std::make_unique<CartImage>();
-    if (!m->cart_->load(cfg.cart_dir, error))
+    if (!m->cart_->load(cart_dir, chips, error))
         return nullptr;
 
     m->flash_ = std::make_unique<Flash>();
     m->sram_ = std::make_unique<Sram>();
-    if (cfg.flash_path) {
-        if (!m->flash_->load(*cfg.flash_path, error) ||
-            !m->sram_->load(sram_path(*cfg.flash_path), error))
+    if (flash_path) {
+        if (!m->flash_->load(*flash_path, error) ||
+            !m->sram_->load(sram_path(*flash_path), error))
             return nullptr;
-        m->flash_path_ = cfg.flash_path;
+        m->flash_path_ = flash_path;
     }
 
     m->attach(sys);
-    std::printf("atomiswave: cart %s (EPR %u KB + 4 MPR banks), board key 0x%02x, MPR offset 0x%08x\n",
-                cfg.cart_dir.string().c_str(), 8u * 1024u, cfg.key, m->rom_->mpr_offset());
+    std::printf("atomiswave: cart %s (%zu ROM chips), board key 0x%02x, MPR offset 0x%08x\n",
+                path_for_log(cart_dir).c_str(), chips.size(), key, m->rom_->mpr_offset());
     return m;
 }
 
