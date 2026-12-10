@@ -52,21 +52,8 @@ add_library(dream::toml ALIAS dream_toml)
 add_subdirectory(src/render)
 add_subdirectory(src/audio)
 add_subdirectory(src/translator)
+
 add_subdirectory(src/aw)
-
-add_library(dream_boot_patches STATIC
-  src/runtime/boot/patches/patches.cpp
-  src/runtime/boot/patches/blood_violence.cpp
-  src/runtime/boot/patches/debug_menu.cpp
-  src/runtime/boot/patches/fast_cart_dma.cpp
-  src/runtime/boot/patches/idle_skip.cpp
-  src/runtime/boot/patches/maximum_brightness.cpp
-  src/runtime/boot/patches/section_112.cpp
-)
-target_include_directories(dream_boot_patches PRIVATE ${DREAM_ROOT}/src)
-target_link_libraries(dream_boot_patches PRIVATE dream::runtime dream::toml dream::translator)
-dream_target_defaults(dream_boot_patches)
-
 add_subdirectory(src/runtime/boot)
 
 if(PROJECT_IS_TOP_LEVEL AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/game/CMakeLists.txt)

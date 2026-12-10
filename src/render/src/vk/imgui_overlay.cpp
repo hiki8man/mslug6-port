@@ -102,21 +102,6 @@ bool ImGuiOverlay::init(Window& window) {
     window_ = &window;
     auto& ctx = window.context();
 
-    patches_ = {
-        {"blood_violence", "patch.blood_violence",
-         "Synced live with the in-game Violence setting (0x8c2ef838).", false},
-        {"maximum_brightness", "patch.maximum_brightness",
-         "Force the game's hidden DIP 3 Maximum Brightness setting.", true},
-        {"debug_menu", "patch.debug_menu", "Enable the built-in debug menu (0x8c38693c = 0xFF).",
-         false},
-        {"fast_cart_dma", "patch.fast_cart_dma",
-         "Shorten cartridge DMA while keeping the asynchronous completion.", true},
-        {"idle_skip", "patch.idle_skip",
-         "Advance to the next event when the idle thread repeatedly yields to itself.", true},
-        {"fast_section_112", "patch.fast_section_112",
-         "Open the 1-1-2 map animation archive during 1-1-1.", true},
-    };
-
     VkDescriptorPoolSize pool_sizes[] = {
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16},
     };
@@ -290,10 +275,19 @@ void ImGuiOverlay::set_config_path(std::string path) {
     load_config_toml();
 }
 
-void ImGuiOverlay::sync_blood_violence(bool enabled) {
+void ImGuiOverlay::set_game_menu(std::string title, const std::vector<PatchMenuEntry>& entries) {
+    std::lock_guard lock(mutex_);
+    title_ = std::move(title);
+    patches_.clear();
+    patches_.reserve(entries.size());
+    for (const auto& entry : entries)
+        patches_.push_back({entry, !entry.live && entry.enabled_by_default});
+}
+
+void ImGuiOverlay::sync_patch_value(std::string_view key, bool enabled) {
     std::lock_guard lock(mutex_);
     for (auto& item : patches_) {
-        if (std::strcmp(item.key, "blood_violence") == 0) {
+        if (item.menu.key == key) {
             item.enabled = enabled;
             break;
         }
@@ -346,10 +340,8 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
             crop_448p_ = (v == "true");
             continue;
         }
-        if (k == "blood_violence")
-            continue;  // live-synced from in-game RAM (0x8c2ef838)
         for (auto& item : patches_) {
-            if (k == item.key)
+            if (!item.menu.live && k == item.menu.key)
                 item.enabled = (v == "true");
         }
     }
@@ -402,7 +394,7 @@ void ImGuiOverlay::save_config_toml() const {
     std::ofstream out(config_path_, std::ios::binary | std::ios::trunc);
     if (!out)
         return;
-    out << "# Metal Slug 6 configuration.\n\n";
+    out << "# Arcade configuration.\n\n";
     out << "[general]\n";
     out << "language = \"" << (arcade_map_.language.empty() ? "en" : arcade_map_.language)
         << "\"\n\n";
@@ -411,10 +403,10 @@ void ImGuiOverlay::save_config_toml() const {
         << "  # Crop top and bottom 16px overscan bars (640x448, 10:7 aspect ratio).\n\n";
     out << "[patches]\n";
     for (const auto& item : patches_) {
-        if (std::strcmp(item.key, "blood_violence") == 0)
-            continue;  // synced with in-game SRAM/TEST menu
-        out << item.key << " = " << (item.enabled ? "true" : "false") << "  # " << item.comment
-            << "\n";
+        if (item.menu.live)
+            continue;
+        out << item.menu.key << " = " << (item.enabled ? "true" : "false") << "  # "
+            << item.menu.description << "\n";
     }
     out << "\n" << arcade_map_.to_toml_input_section();
 }
@@ -902,7 +894,7 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
         if (ImGui::Begin("##MameMenu", nullptr, kFlags)) {
             std::lock_guard lock(mutex_);
             if (page_ == 0) {
-                draw_centered_text("Metal Slug 6", kTitleCol);
+                draw_centered_text(title_.c_str(), kTitleCol);
                 ImGui::Separator();
                 ImGui::Spacing();
 
@@ -970,15 +962,16 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
                     std::snprintf(id, sizeof id, "##patch_%zu", i);
                     bool foc = false;
                     const bool clicked = mame_row(
-                        id, dream::i18n::tr(patches_[i].i18n_key), scale,
+                        id, dream::i18n::tr(patches_[i].menu.label), scale,
                         patches_[i].enabled ? dream::i18n::tr("ui.on") : dream::i18n::tr("ui.off"),
                         patches_[i].enabled, &foc);
                     if (clicked || (foc && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
                                             ImGui::IsKeyPressed(ImGuiKey_RightArrow)))) {
-                        patches_[i].enabled = !patches_[i].enabled;
-                        if (std::strcmp(patches_[i].key, "blood_violence") == 0) {
-                            actions.blood_violence_req = patches_[i].enabled ? 1 : 0;
+                        const bool enabled = !patches_[i].enabled;
+                        if (patches_[i].menu.live) {
+                            actions.live_patch.emplace(patches_[i].menu.key, enabled);
                         } else {
+                            patches_[i].enabled = enabled;
                             save_config_toml();
                             patches_dirty_notice_ = true;
                         }

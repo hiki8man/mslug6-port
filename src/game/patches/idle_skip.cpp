@@ -1,4 +1,4 @@
-#include "patch.h"
+#include "runtime/boot/patches/patch.h"
 
 namespace dream::sh4 {
 void set_idle_skip(bool enabled) noexcept;
@@ -9,7 +9,10 @@ namespace {
 
 class IdleSkip final : public Patch {
 public:
-    IdleSkip() : Patch("idle_skip", true) {}
+    IdleSkip()
+        : Patch({"idle_skip", "patch.idle_skip",
+                 "Advance to the next event when the idle thread repeatedly yields to itself.",
+                 true}) {}
 
     bool configure(bool enabled, const PatchOptions& options) override {
         const bool skip = enabled && !options.accurate_load;

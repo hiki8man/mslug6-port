@@ -91,6 +91,12 @@ option(DREAM_WIN32_GUI "Build mslug6_boot as a Windows GUI executable without a 
 add_executable(mslug6_boot
   mslug6_main.cpp
   rom_setup.cpp
+  patches/blood_violence.cpp
+  patches/debug_menu.cpp
+  patches/fast_cart_dma.cpp
+  patches/idle_skip.cpp
+  patches/maximum_brightness.cpp
+  patches/section_112.cpp
   ${_boot_parts}
   ${_reloc_units})
 target_include_directories(mslug6_boot SYSTEM PRIVATE

@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <array>
 #include <cstdio>
 #include <fstream>
 #include <map>
@@ -10,19 +9,7 @@
 
 namespace dream::boot {
 
-std::unique_ptr<Patch> make_blood_violence_patch();
-std::unique_ptr<Patch> make_maximum_brightness_patch();
-std::unique_ptr<Patch> make_debug_menu_patch();
-std::unique_ptr<Patch> make_fast_cart_dma_patch();
-std::unique_ptr<Patch> make_idle_skip_patch();
-std::unique_ptr<Patch> make_section_112_patch();
-
 namespace {
-
-constexpr std::array kPatchFactories = {
-    make_blood_violence_patch, make_maximum_brightness_patch, make_debug_menu_patch,
-    make_fast_cart_dma_patch,  make_idle_skip_patch,          make_section_112_patch,
-};
 
 using PatchSettings = std::map<std::string, bool, std::less<>>;
 
@@ -77,52 +64,74 @@ bool read_config(const std::filesystem::path& path,
 
 }  // namespace
 
-Patches::Patches() {
-    patches_.reserve(kPatchFactories.size());
-    for (const auto create : kPatchFactories) patches_.push_back(create());
+Patches::Patches(std::span<const PatchFactory> factories) {
+    patches_.reserve(factories.size());
+    for (const auto create : factories) {
+        auto& patch = patches_.emplace_back(create());
+        if (patch->menu().live)
+            live_patches_.emplace_back(patch.get(), std::nullopt);
+    }
 }
 
 Patches::~Patches() = default;
 
 bool Patches::configure(const std::filesystem::path& game_config, const PatchOptions& options,
                         std::string& error) {
-    const bool has_patch_config = options.game_id == "mslug6" && options.atomiswave;
+    if (patches_.empty())
+        return true;
+
     PatchSettings settings;
-    if (has_patch_config) {
-        const auto dir = game_config.parent_path();
-        const auto unified = dir / "config.toml";
-        const auto legacy = dir / "patches.toml";
-        std::error_code ec;
-        if (std::filesystem::exists(unified, ec)) {
-            if (!read_config(unified, patches_, settings, error, false))
-                return false;
-        } else if (!read_config(legacy, patches_, settings, error, true)) {
+    const auto dir = game_config.parent_path();
+    const auto unified = dir / "config.toml";
+    const auto legacy = dir / "patches.toml";
+    std::error_code ec;
+    if (std::filesystem::exists(unified, ec)) {
+        if (!read_config(unified, patches_, settings, error, false))
             return false;
-        }
+    } else if (!read_config(legacy, patches_, settings, error, true)) {
+        return false;
     }
 
-    enabled_keys_.clear();
     std::string status;
     for (auto& patch : patches_) {
         const auto setting = settings.find(patch->key());
         const bool requested =
-            setting == settings.end() ? patch->enabled_by_default() : setting->second;
+            setting == settings.end() ? patch->menu().enabled_by_default : setting->second;
         const bool enabled = patch->configure(requested, options);
-        if (enabled)
-            enabled_keys_.emplace_back(patch->key());
-        if (has_patch_config) {
-            status += ' ';
-            status += patch->key();
-            status += enabled ? "=on" : "=off";
-        }
+        status += ' ';
+        status += patch->key();
+        status += enabled ? "=on" : "=off";
     }
-    if (has_patch_config)
-        std::printf("mslug6 patches:%s\n", status.c_str());
+    std::printf("%.*s patches:%s\n", static_cast<int>(options.game_id.size()),
+                options.game_id.data(), status.c_str());
     return true;
 }
 
-bool Patches::is_enabled(std::string_view key) const noexcept {
-    return std::ranges::any_of(enabled_keys_, [key](const std::string& k) { return k == key; });
+std::vector<PatchMenuEntry> Patches::menu_entries() const {
+    std::vector<PatchMenuEntry> entries;
+    entries.reserve(patches_.size());
+    for (const auto& patch : patches_) entries.push_back(patch->menu());
+    return entries;
+}
+
+void Patches::request_live_change(std::string_view key, bool enabled) {
+    for (const auto& [patch, last] : live_patches_) {
+        if (patch->key() == key) {
+            patch->request_live_change(enabled);
+            return;
+        }
+    }
+}
+
+void Patches::sync_live_values(System& sys,
+                               const std::function<void(std::string_view, bool)>& changed) {
+    for (auto& [patch, last] : live_patches_) {
+        const auto value = patch->live_value(sys);
+        if (value && value != last) {
+            last = value;
+            changed(patch->key(), *value);
+        }
+    }
 }
 
 void Patches::on_machine_ready(System& sys, aw::Machine* atomiswave) {

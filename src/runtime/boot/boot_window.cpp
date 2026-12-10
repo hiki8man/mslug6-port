@@ -5,11 +5,12 @@
 #include <thread>
 
 #include "runtime/boot/boot_video.h"
+#include "runtime/boot/patches/patches.h"
 
 namespace dream::boot {
 
-WindowExit run_window(Live& live, VideoQueue& video, std::atomic<int>& blood_violence_request,
-                      WindowRunState& state, const std::function<bool()>& run_guest) {
+WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, WindowRunState& state,
+                      const std::function<bool()>& run_guest) {
     using render::vk::ArcadeAction;
     using render::vk::Control;
     enum Action : unsigned {
@@ -47,8 +48,8 @@ WindowExit run_window(Live& live, VideoQueue& video, std::atomic<int>& blood_vio
     const auto post_actions = [&](const render::vk::ImGuiOverlay::Actions& act) {
         if (act.crop_448p_changed)
             live.set_crop_448p(act.crop_448p_value);
-        if (act.blood_violence_req >= 0)
-            blood_violence_request.store(act.blood_violence_req);
+        if (act.live_patch)
+            patches.request_live_change(act.live_patch->first, act.live_patch->second);
         unsigned pending = 0;
         if (act.request_capture)
             pending |= Capture;

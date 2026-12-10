@@ -8,11 +8,13 @@ class Patch {
 public:
     virtual ~Patch() = default;
 
-    std::string_view key() const noexcept { return key_; }
-    bool enabled_by_default() const noexcept { return enabled_by_default_; }
+    const PatchMenuEntry& menu() const noexcept { return menu_; }
+    std::string_view key() const noexcept { return menu_.key; }
 
     // Return the effective setting after applying the run options.
     virtual bool configure(bool enabled, const PatchOptions& options) = 0;
+    virtual void request_live_change(bool) {}
+    virtual std::optional<bool> live_value(System&) const { return std::nullopt; }
     virtual void on_machine_ready(System&, aw::Machine*) {}
     virtual void on_guest_vblank(System&) {}
     virtual void on_window_vblank(System&, const aica::Aica*) {}
@@ -20,12 +22,10 @@ public:
     virtual void on_run_stopped(std::uint64_t) {}
 
 protected:
-    Patch(std::string_view key, bool enabled_by_default)
-        : key_(key), enabled_by_default_(enabled_by_default) {}
+    explicit Patch(PatchMenuEntry menu) : menu_(menu) {}
 
 private:
-    std::string_view key_;
-    bool enabled_by_default_;
+    PatchMenuEntry menu_;
 };
 
 }  // namespace dream::boot

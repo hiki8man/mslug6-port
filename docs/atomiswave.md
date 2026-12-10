@@ -9,9 +9,9 @@ makes a cart title boot.
 - `dream::aw` supplies the board devices. The game provides the raw chip filenames, mapped
   offsets and sizes, plus the cartridge key and optional flash save path. List the chips in
   ascending address order, starting with the boot ROM at offset zero. Empty ranges read as zero.
-- `dream::boot` supplies the launcher and patch hooks. A game's `GameProfile` supplies the
-  cartridge layout and can provide portable ROM preparation and a native replacement switch.
-  Use `src/game/mslug6_main.cpp` and `src/game/cart.h` as examples.
+- `dream::boot` supplies the launcher, window loop and patch hooks. A game's `GameProfile` supplies
+  the cartridge layout and patch factories, and can provide portable ROM preparation and a native
+  replacement switch. Use `src/game/mslug6_main.cpp` and `src/game/cart.h` as examples.
 - Link the new game's statically translated program into its own executable and supply its own
   translation TOML and save directory. Title-specific ROM validation, native replacements and patches
   belong with that game. Additional board variants may need new device behavior in `src/aw/`.

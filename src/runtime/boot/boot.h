@@ -1,8 +1,8 @@
 #pragma once
 
 #include <span>
-#include <string>
-#include <string_view>
+
+#include "runtime/boot/patches/patches.h"
 
 namespace dream::aw {
 struct CartChip;
@@ -18,6 +18,7 @@ struct GameProfile {
     std::string_view id;
     const char* title;
     std::span<const aw::CartChip> cart;
+    std::span<const PatchFactory> patches;
     // A game may supply a portable boot path when the command line omits --config.
     bool (*prepare_rom)(const char*, translator::GameConfig&, std::string&) = nullptr;
     void (*set_native)(bool) = nullptr;

@@ -7,7 +7,7 @@
 #include "dream/runtime/sh4/ops.h"
 #include "dream/runtime/system.h"
 
-#include "patch.h"
+#include "runtime/boot/patches/patch.h"
 
 namespace dream::boot {
 namespace {
@@ -83,7 +83,9 @@ Section112Patch* active = nullptr;
 
 class Section112Patch final : public Patch {
 public:
-    Section112Patch() : Patch("fast_section_112", true) {}
+    Section112Patch()
+        : Patch({"fast_section_112", "patch.fast_section_112",
+                 "Open the 1-1-2 map animation archive during 1-1-1.", true}) {}
     ~Section112Patch() override {
         if (active == this)
             active = nullptr;

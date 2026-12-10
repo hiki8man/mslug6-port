@@ -3,7 +3,6 @@
 //
 // Exit code 0 when the run reached the requested stop, 1 on a fault, 2 on a setup error.
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -98,7 +97,8 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
         std::fprintf(stderr, "atomiswave: no cartridge layout for %s\n", cfg.id.c_str());
         return 2;
     }
-    Patches patches;
+    Patches patches(profile_matches && cfg.atomiswave ? game.patches
+                                                      : std::span<const PatchFactory>{});
     const PatchOptions patch_options{cfg.id, cfg.atomiswave.has_value(), opt.accurate_load};
     if (!patches.configure(opt.config, patch_options, err)) {
         std::fprintf(stderr, "%s\n", err.c_str());
@@ -117,7 +117,6 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
     VideoQueue video;
     VideoSnapshots snapshots;
     WindowRunState window_state;
-    std::atomic<int> ui_blood_req{-1};
     std::function<void(std::uint64_t)> measure_vblank;
 
     using HostClock = std::chrono::steady_clock;
@@ -148,6 +147,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
             std::fprintf(stderr, "window: %s\n", live->error.c_str());
             return 2;
         }
+        live->imgui.set_game_menu(game.title, patches.menu_entries());
         live->imgui.set_config_path(
             (std::filesystem::path(opt.config).parent_path() / "config.toml").string());
         live->set_crop_448p(live->imgui.crop_448p());
@@ -229,10 +229,8 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
         };
 
         auto paused_for = std::chrono::steady_clock::duration::zero();
-        int last_blood_state = -1;
         auto previous_vblank = std::move(machine.sys.spg.on_vblank_out);
-        machine.sys.spg.on_vblank_out = [&, previous_vblank, paused_for,
-                                         last_blood_state]() mutable {
+        machine.sys.spg.on_vblank_out = [&, previous_vblank, paused_for]() mutable {
             if (window_state.close_requested.load())
                 throw StopRun{"the window was closed"};
             if (window_state.paused.load()) {
@@ -252,16 +250,9 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
             if (previous_vblank)
                 previous_vblank();
             patches.on_window_vblank(machine.sys, &machine.aica);
-            if (cfg.id == "mslug6" && cfg.atomiswave.has_value()) {
-                constexpr std::uint32_t kViolenceFlag = 0x8c2ef838u;
-                if (const int req = ui_blood_req.exchange(-1); req >= 0)
-                    machine.sys.memory.write8(kViolenceFlag, static_cast<std::uint8_t>(req));
-                const int cur_blood = machine.sys.memory.read8(kViolenceFlag) != 0 ? 1 : 0;
-                if (cur_blood != last_blood_state) {
-                    last_blood_state = cur_blood;
-                    live->imgui.sync_blood_violence(cur_blood != 0);
-                }
-            }
+            patches.sync_live_values(machine.sys, [&](std::string_view key, bool enabled) {
+                live->imgui.sync_patch_value(key, enabled);
+            });
             video.guest_cycles.store(machine.sys.ctx.cycles);
             video.scan_out(snapshot());
 
@@ -364,7 +355,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
 
 #ifdef DREAM_WITH_RENDERER
     if (live) {
-        const auto result = run_window(*live, video, ui_blood_req, window_state, [&] {
+        const auto result = run_window(*live, video, patches, window_state, [&] {
             run_guest();
             return soft_reset;
         });

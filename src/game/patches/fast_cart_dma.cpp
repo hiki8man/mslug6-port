@@ -1,14 +1,16 @@
 #include <cstdio>
 
 #include "aw/aw_machine.h"
-#include "patch.h"
+#include "runtime/boot/patches/patch.h"
 
 namespace dream::boot {
 namespace {
 
 class FastCartDma final : public Patch {
 public:
-    FastCartDma() : Patch("fast_cart_dma", true) {}
+    FastCartDma()
+        : Patch({"fast_cart_dma", "patch.fast_cart_dma",
+                 "Shorten cartridge DMA while keeping the asynchronous completion.", true}) {}
 
     bool configure(bool enabled, const PatchOptions& options) override {
         enabled_ = enabled && !options.accurate_load;

@@ -2,11 +2,15 @@
 
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "dream/render/vk/arcade_input.h"
 #include "dream/render/vk/window.h"
+#include "dream/runtime/patch_menu.h"
 
 #include <vulkan/vulkan.h>
 
@@ -32,7 +36,7 @@ public:
         bool bindings_changed = false;
         bool crop_448p_changed = false;
         bool crop_448p_value = false;
-        int blood_violence_req = -1;  // -1 = unchanged, 0 = off, 1 = on
+        std::optional<std::pair<std::string_view, bool>> live_patch;
     };
 
     ImGuiOverlay() = default;
@@ -47,7 +51,8 @@ public:
     void enqueue_sdl_event(const void* sdl_event);
 
     void sync_arcade_input(const ArcadeInputMap& map);
-    void sync_blood_violence(bool enabled);
+    void set_game_menu(std::string title, const std::vector<PatchMenuEntry>& entries);
+    void sync_patch_value(std::string_view key, bool enabled);
     bool crop_448p() const;
     void set_config_path(std::string path);
     void save_config_toml() const;
@@ -89,9 +94,7 @@ private:
     void draw_combo_detail_page(Actions& actions, float scale);
 
     struct PatchItem {
-        const char* key;
-        const char* i18n_key;
-        const char* comment;
+        PatchMenuEntry menu;
         bool enabled;
     };
 
@@ -102,6 +105,7 @@ private:
     mutable std::mutex mutex_;
     std::vector<std::uint8_t> event_bytes_;
     ArcadeInputMap arcade_map_ = ArcadeInputMap::defaults();
+    std::string title_;
     std::string config_path_;
     std::vector<PatchItem> patches_;
     bool crop_448p_ = false;

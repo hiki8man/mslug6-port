@@ -1,13 +1,15 @@
 #include "dream/runtime/system.h"
 
-#include "patch.h"
+#include "runtime/boot/patches/patch.h"
 
 namespace dream::boot {
 namespace {
 
 class MaximumBrightness final : public Patch {
 public:
-    MaximumBrightness() : Patch("maximum_brightness", true) {}
+    MaximumBrightness()
+        : Patch({"maximum_brightness", "patch.maximum_brightness",
+                 "Force the game's hidden DIP 3 Maximum Brightness setting.", true}) {}
 
     bool configure(bool enabled, const PatchOptions& options) override {
         enabled_ = enabled && options.game_id == "mslug6" && options.atomiswave;

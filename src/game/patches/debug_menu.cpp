@@ -1,13 +1,15 @@
 #include "dream/runtime/system.h"
 
-#include "patch.h"
+#include "runtime/boot/patches/patch.h"
 
 namespace dream::boot {
 namespace {
 
 class DebugMenu final : public Patch {
 public:
-    DebugMenu() : Patch("debug_menu", false) {}
+    DebugMenu()
+        : Patch({"debug_menu", "patch.debug_menu",
+                 "Enable the built-in debug menu (0x8c38693c = 0xFF).", false}) {}
 
     bool configure(bool enabled, const PatchOptions& options) override {
         enabled_ = enabled && options.game_id == "mslug6" && options.atomiswave;
