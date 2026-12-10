@@ -17,9 +17,9 @@ The port already supports a full playthrough, and development is ongoing.
   - Full 1P & 2P keyboard/gamepad remapping (`System Input`, `Game Input`) and 2-level **Combo Key** mapping (`Combo Keys`, 4 slots per player).
   - Independent Pause toggle (`~`) with 50% dim overlay and audio pause.
   - Top-right ImGui window FPS / emulation speed HUD (`F10`, e.g. `59.94/60fps 100%`) and one-click soft restart (`Restart Game`).
+  - **Arcade Settings** groups game rules, including Blood & Violence, system settings, and Free Play on one page. Changes use the original TEST menu's NVRAM.
 - **Unified `config.toml` & runtime patches**:
   - Language, patches (`[patches]`), and input bindings (`[input]`) are all stored in a single `config.toml` (with automatic one-time migration from legacy `patches.toml` / `bindings.txt`).
-  - **Blood & Violence** (`blood_violence`): restores red blood and burning special death animations.
   - **Maximum Brightness** (`maximum_brightness`): reliably applies DIP 3 100% brightness while preserving fades.
   - **Crop to 448p** (`crop_448p`): optional 640×448 (10:7) overscan crop with automatic window aspect ratio adjustment.
   - **Loading Optimization** (`loading_optimization`) speeds up cartridge transfers and reduces idle-thread overhead during loading and the boot warning countdown.

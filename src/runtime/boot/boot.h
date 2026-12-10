@@ -2,6 +2,7 @@
 
 #include <span>
 
+#include "runtime/boot/arcade_settings.h"
 #include "runtime/boot/patches/patches.h"
 
 namespace dream::aw {
@@ -22,6 +23,7 @@ struct GameProfile {
     // A game may supply a portable boot path when the command line omits --config.
     bool (*prepare_rom)(const char*, translator::GameConfig&, std::string&) = nullptr;
     void (*set_native)(bool) = nullptr;
+    ArcadeSettingsFactory arcade_settings = nullptr;
 };
 
 int run_game(int argc, char** argv, const GameProfile& game);

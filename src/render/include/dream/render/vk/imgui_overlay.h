@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -10,6 +11,7 @@
 
 #include "dream/render/vk/arcade_input.h"
 #include "dream/render/vk/window.h"
+#include "dream/runtime/arcade_settings.h"
 #include "dream/runtime/patch_menu.h"
 
 #include <vulkan/vulkan.h>
@@ -37,6 +39,7 @@ public:
         bool crop_448p_changed = false;
         bool crop_448p_value = false;
         std::optional<std::pair<std::string_view, bool>> live_patch;
+        std::optional<ArcadeSettingChange> arcade_setting;
     };
 
     ImGuiOverlay() = default;
@@ -53,6 +56,8 @@ public:
     void sync_arcade_input(const ArcadeInputMap& map);
     void set_game_menu(std::string title, const std::vector<PatchMenuEntry>& entries);
     void sync_patch_value(std::string_view key, bool enabled);
+    void set_arcade_settings(std::span<const ArcadeSettingEntry> entries);
+    void sync_arcade_settings(std::span<const ArcadeSettingState> states);
     bool crop_448p() const;
     void set_config_path(std::string path);
     void save_config_toml() const;
@@ -92,10 +97,16 @@ private:
     void draw_game_input_page(Actions& actions, float scale);
     void draw_combo_list_page(Actions& actions, float scale);
     void draw_combo_detail_page(Actions& actions, float scale);
+    void draw_arcade_settings_page(Actions& actions, float scale);
 
     struct PatchItem {
         PatchMenuEntry menu;
         bool enabled;
+    };
+    struct ArcadeItem {
+        ArcadeSettingEntry menu;
+        ArcadeSettingState state;
+        std::optional<ArcadeSettingChange> pending;
     };
 
     Window* window_ = nullptr;
@@ -108,10 +119,13 @@ private:
     std::string title_;
     std::string config_path_;
     std::vector<PatchItem> patches_;
+    std::vector<ArcadeItem> arcade_settings_;
+    std::size_t arcade_selection_ = 0;
+    std::uint64_t arcade_revision_ = 0;
     bool crop_448p_ = false;
     bool patches_dirty_notice_ = false;
     int page_ = 0;  // 0=main, 1=sys input, 2=game input, 3=patches, 4=combo list, 5=combo detail,
-                    // 6=video settings
+                    // 6=video settings, 7=arcade settings
     int player_tab_ = 0;       // 0 = 1P, 1 = 2P
     int device_tab_ = 0;       // 0 = keyboard, 1 = gamepad
     int combo_edit_slot_ = 0;  // 0..3 when page_ == 5

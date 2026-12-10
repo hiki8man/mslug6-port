@@ -95,15 +95,26 @@ add_custom_command(
   DEPENDS ${_hook_preload} ${_hook_warning} ${_map_input}
   COMMENT "Adding the Metal Slug 6 map archive preload hooks"
   VERBATIM)
+
+set(_hook_arcade ${DREAM_ROOT}/tools/hook_mslug6_arcade_settings.py)
+set(_arcade_input ${_gen}/mslug6_part_04.cpp)
+set(_arcade_unit ${_gen}/mslug6_part_04_arcade.cpp)
+add_custom_command(
+  OUTPUT ${_arcade_unit}
+  COMMAND ${Python3_EXECUTABLE} ${_hook_arcade} ${_arcade_input} ${_arcade_unit}
+  DEPENDS ${_hook_arcade} ${_arcade_input}
+  COMMENT "Adding the Metal Slug 6 credit settings hook"
+  VERBATIM)
 string(REPLACE "${_idle_input}" "${_idle_unit}" _boot_parts "${_part_units}")
 string(REPLACE "${_map_input}" "${_map_unit}" _boot_parts "${_boot_parts}")
+string(REPLACE "${_arcade_input}" "${_arcade_unit}" _boot_parts "${_boot_parts}")
 
 option(DREAM_WIN32_GUI "Build mslug6_boot as a Windows GUI executable without a console window" OFF)
 
 add_executable(mslug6_boot
   mslug6_main.cpp
+  arcade_settings.cpp
   rom_setup.cpp
-  patches/blood_violence.cpp
   patches/debug_menu.cpp
   patches/loading_optimization.cpp
   patches/maximum_brightness.cpp

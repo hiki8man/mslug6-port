@@ -7,7 +7,7 @@
 
 namespace dream::boot {
 
-std::unique_ptr<Patch> make_blood_violence_patch();
+std::unique_ptr<ArcadeSettings> make_mslug6_arcade_settings();
 std::unique_ptr<Patch> make_maximum_brightness_patch();
 std::unique_ptr<Patch> make_debug_menu_patch();
 std::unique_ptr<Patch> make_loading_optimization_patch();
@@ -18,10 +18,13 @@ std::unique_ptr<Patch> make_section_112_patch();
 int main(int argc, char** argv) {
     using namespace dream::boot;
     constexpr std::array patches{
-        make_blood_violence_patch,       make_maximum_brightness_patch, make_debug_menu_patch,
-        make_loading_optimization_patch, make_section_112_patch,
+        make_maximum_brightness_patch,
+        make_debug_menu_patch,
+        make_loading_optimization_patch,
+        make_section_112_patch,
     };
     return run_game(argc, argv,
                     {"mslug6", "Metal Slug 6", dream::mslug6::kCartLayout, patches,
-                     dream::mslug6::prepare_mslug6_rom, dream::mslug6::native::set_enabled});
+                     dream::mslug6::prepare_mslug6_rom, dream::mslug6::native::set_enabled,
+                     make_mslug6_arcade_settings});
 }

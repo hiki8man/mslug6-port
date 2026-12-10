@@ -294,6 +294,26 @@ void ImGuiOverlay::sync_patch_value(std::string_view key, bool enabled) {
     }
 }
 
+void ImGuiOverlay::set_arcade_settings(std::span<const ArcadeSettingEntry> entries) {
+    std::lock_guard lock(mutex_);
+    arcade_settings_.clear();
+    arcade_settings_.reserve(entries.size());
+    for (const auto& entry : entries) arcade_settings_.push_back({entry, {}, std::nullopt});
+    arcade_selection_ = 0;
+}
+
+void ImGuiOverlay::sync_arcade_settings(std::span<const ArcadeSettingState> states) {
+    if (states.empty())
+        return;
+    std::lock_guard lock(mutex_);
+    for (std::size_t i = 0; i < std::min(states.size(), arcade_settings_.size()); ++i) {
+        auto& item = arcade_settings_[i];
+        item.state = states[i];
+        if (item.pending && item.pending->revision <= item.state.revision)
+            item.pending.reset();
+    }
+}
+
 bool ImGuiOverlay::capture_pending() const {
     std::lock_guard lock(mutex_);
     return is_capturing();
@@ -839,6 +859,70 @@ void ImGuiOverlay::draw_combo_detail_page(Actions& actions, float scale) {
         is_capturing() ? kTitleCol : kHintCol);
 }
 
+void ImGuiOverlay::draw_arcade_settings_page(Actions& actions, float scale) {
+    using dream::i18n::tr;
+    draw_centered_text(tr("menu.arcade_settings"), ImVec4(1.00f, 0.88f, 0.35f, 1.00f));
+    const float row_scale = scale * 0.88f;
+    const char* const headings[]{"arcade.game", "arcade.system", "arcade.coin"};
+    std::optional<ArcadeSettingGroup> group;
+    for (std::size_t i = 0; i < arcade_settings_.size(); ++i) {
+        auto& item = arcade_settings_[i];
+        const auto& menu = item.menu;
+        if (group != menu.group) {
+            group = menu.group;
+            ImGui::SeparatorText(tr(headings[static_cast<std::size_t>(*group)]));
+        }
+        const int value = item.pending ? item.pending->value : item.state.value;
+        const bool ready = value >= menu.first && value <= menu.last;
+        std::string display = "—";
+        if (ready) {
+            if (!menu.choices.empty())
+                display =
+                    tr(menu.choices[static_cast<std::size_t>((value - menu.first) / menu.step)]);
+            else if (menu.format)
+                display = dream::i18n::format(menu.format, {std::to_string(value)});
+            else
+                display = std::to_string(value);
+            display = i == arcade_selection_ ? "< " + display + " >" : display + "   ";
+        }
+
+        ImGui::PushID(static_cast<int>(i));
+        bool focus_or_hover = false;
+        const bool clicked = mame_row("##arcade", tr(menu.label), row_scale, display.c_str(),
+                                      i == arcade_selection_, &focus_or_hover);
+        const bool key_focus = ImGui::IsItemFocused();
+        ImGui::PopID();
+        if (focus_or_hover || clicked)
+            arcade_selection_ = i;
+        if (!ready || actions.arcade_setting)
+            continue;
+        const bool previous = key_focus && ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true);
+        const bool next_key = key_focus && ImGui::IsKeyPressed(ImGuiKey_RightArrow, true);
+        if (!clicked && !previous && !next_key)
+            continue;
+        int next = value + (previous ? -menu.step : menu.step);
+        if (next < menu.first)
+            next = menu.last;
+        else if (next > menu.last)
+            next = menu.first;
+        const ArcadeSettingChange change{i, next, ++arcade_revision_};
+        arcade_selection_ = i;
+        item.pending = change;
+        actions.arcade_setting = change;
+    }
+    ImGui::Separator();
+    if (mame_row("##arcade_back", tr("ui.back"), row_scale))
+        page_ = 0;
+    ImGui::Separator();
+    const auto& selected = arcade_settings_[arcade_selection_];
+    const char* status = selected.pending           ? "arcade.saving"
+                         : selected.state.failed    ? "arcade.save_failed"
+                         : selected.state.value < 0 ? "arcade.loading"
+                                                    : selected.menu.timing;
+    draw_centered_text(tr(status), ImVec4(0.68f, 0.76f, 0.90f, 0.92f));
+    draw_centered_text(tr("arcade.hint"), ImVec4(0.68f, 0.76f, 0.90f, 0.92f));
+}
+
 ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const OverlayState& state) {
     Actions actions{};
     if (!initialized_)
@@ -881,10 +965,14 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
         draw_fps_corner(scale, state.fps, state.speed);
 
     if (state.show_menu) {
+        std::lock_guard lock(mutex_);
         const float panel_w = std::min(400.0f * scale, io.DisplaySize.x * 0.94f);
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f),
                                 ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(panel_w, 0.0f), ImGuiCond_Always);
+        if (page_ == 7)
+            ImGui::SetNextWindowSizeConstraints(ImVec2(panel_w, 0.0f),
+                                                ImVec2(panel_w, io.DisplaySize.y * 0.96f));
 
         constexpr ImGuiWindowFlags kFlags =
             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
@@ -894,7 +982,6 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
         const ImVec4 kHintCol(0.68f, 0.76f, 0.90f, 0.92f);
 
         if (ImGui::Begin("##MameMenu", nullptr, kFlags)) {
-            std::lock_guard lock(mutex_);
             if (page_ == 0) {
                 draw_centered_text(title_.c_str(), kTitleCol);
                 ImGui::Separator();
@@ -914,6 +1001,12 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
                 }
                 if (mame_row("##video", dream::i18n::tr("menu.video"), scale, ">")) {
                     page_ = 6;
+                }
+                if (!arcade_settings_.empty() &&
+                    mame_row("##arcade_settings", dream::i18n::tr("menu.arcade_settings"), scale,
+                             ">")) {
+                    selected_ = {};
+                    page_ = 7;
                 }
                 if (mame_row("##patches", dream::i18n::tr("menu.patches"), scale, ">")) {
                     if (!config_path_.empty())
@@ -996,6 +1089,8 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
                 draw_combo_list_page(actions, scale);
             } else if (page_ == 5) {
                 draw_combo_detail_page(actions, scale);
+            } else if (page_ == 7) {
+                draw_arcade_settings_page(actions, scale);
             } else if (page_ == 6) {
                 draw_centered_text(dream::i18n::tr("menu.video"), kTitleCol);
                 ImGui::Separator();

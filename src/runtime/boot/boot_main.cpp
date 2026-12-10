@@ -112,6 +112,12 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
                       session.prior_frames))
         return 2;
 
+    std::unique_ptr<ArcadeSettings> arcade;
+    if (opt.window_mode && profile_matches && session.atomiswave && game.arcade_settings) {
+        arcade = game.arcade_settings();
+        arcade->on_machine_ready(*session.atomiswave);
+    }
+
 #ifdef DREAM_WITH_RENDERER
     std::unique_ptr<Live> live;
     VideoQueue video;
@@ -148,6 +154,8 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
             return 2;
         }
         live->imgui.set_game_menu(game.title, patches.menu_entries());
+        if (arcade)
+            live->imgui.set_arcade_settings(arcade->entries());
         live->imgui.set_config_path(
             (std::filesystem::path(opt.config).parent_path() / "config.toml").string());
         live->set_crop_448p(live->imgui.crop_448p());
@@ -253,6 +261,8 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
             patches.sync_live_values(machine.sys, [&](std::string_view key, bool enabled) {
                 live->imgui.sync_patch_value(key, enabled);
             });
+            if (arcade)
+                live->imgui.sync_arcade_settings(arcade->update(machine.sys));
             video.guest_cycles.store(machine.sys.ctx.cycles);
             video.scan_out(snapshot());
 
@@ -355,7 +365,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
 
 #ifdef DREAM_WITH_RENDERER
     if (live) {
-        const auto result = run_window(*live, video, patches, window_state, [&] {
+        const auto result = run_window(*live, video, patches, arcade.get(), window_state, [&] {
             run_guest();
             return soft_reset;
         });
@@ -373,6 +383,8 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
 #endif
         run_guest();
 
+    if (arcade)
+        arcade->update(machine.sys, true);
     patches.on_run_stopped(machine.sys);
     const double host_s = std::chrono::duration<double>(guest_stop - t0).count();
 

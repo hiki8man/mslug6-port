@@ -1,6 +1,5 @@
 # Runtime options for ax3001. Edits take effect the next time the game starts.
 [patches]
-# Blood & Violence is stored with the game's TEST settings in Atomiswave SRAM.
 maximum_brightness = true  # Enable the game's DIP 3 Maximum Brightness setting.
 crop_448p = false          # Crop top and bottom 16px overscan bars (640x448, 10:7 aspect ratio).
 debug_menu = false         # Enable the built-in debug menu (0x8c38693c = 0xFF).

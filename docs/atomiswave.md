@@ -67,6 +67,21 @@ in order. The top-row 1 starts P1, 5 inserts a coin, F2 sends Service, and F3 se
 controls the actions assigned to the numbered buttons. The launcher always installs the fixed
 keyboard layout from `Bindings::defaults()`.
 
+## Arcade settings
+
+**Tab → Arcade Settings** shows the game, system, and coin settings on one page. It uses the
+original TEST menu's records in Atomiswave SRAM. The selected row shows when a setting takes effect.
+
+| Group | Options | When the change takes effect |
+|---|---|---|
+| Game | Blood & Violence | Immediately for new effects. |
+| Game | Starting Lives, Difficulty, Play Time | When the game initializes a newly started player. |
+| Game | Allow Continue | At the next continue check. |
+| System | Sound Volume | Immediately. |
+| System | Advertise Sound | When the game checks whether to play sound in an attract demo. |
+| System | Area, Game Language | After restarting the game. |
+| Coin | Free Play | After restarting the game. |
+
 ## Metal Slug 6 patches
 
 The launcher reads `[patches]` in `config.toml` beside the game TOML at startup. If
@@ -82,7 +97,6 @@ The registry reads the configuration key and default declared by the patch.
 
 | Option | Shipped setting | Effect |
 |---|---|---|
-| Blood & Violence | Game TEST setting | Enables red blood and full special death animations. The game saves this setting in SRAM. |
 | `maximum_brightness` | `true` | Enables the game's DIP 3 Maximum Brightness setting. |
 | `loading_optimization` | `true` | Controls cartridge DMA, idle yields, and the boot warning return optimization together. The Simplified Chinese menu label is 加载优化. |
 | `fast_section_112` | `true` | Independently opens the 1-1-2 map animation archive during 1-1-1 and reuses its partition at the transition. |

@@ -4,13 +4,14 @@
 #include <exception>
 #include <thread>
 
+#include "runtime/boot/arcade_settings.h"
 #include "runtime/boot/boot_video.h"
 #include "runtime/boot/patches/patches.h"
 
 namespace dream::boot {
 
-WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, WindowRunState& state,
-                      const std::function<bool()>& run_guest) {
+WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSettings* arcade,
+                      WindowRunState& state, const std::function<bool()>& run_guest) {
     using render::vk::ArcadeAction;
     using render::vk::Control;
     enum Action : unsigned {
@@ -50,6 +51,8 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, WindowRun
             live.set_crop_448p(act.crop_448p_value);
         if (act.live_patch)
             patches.request_live_change(act.live_patch->first, act.live_patch->second);
+        if (arcade && act.arcade_setting)
+            arcade->request(*act.arcade_setting);
         unsigned pending = 0;
         if (act.request_capture)
             pending |= Capture;
