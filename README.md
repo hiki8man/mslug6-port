@@ -2,6 +2,8 @@
 
 A PC static recompilation port of **Metal Slug 6** (Atomiswave `ax3001`), built on **dream-recomp**, a Sega Dreamcast static recompilation framework. This port extends the framework to support Atomiswave cartridge hardware and includes Vulkan rendering, SDL3 audio and input, and a MAME-style Dear ImGui menu.
 
+**The current build is playable from start to finish.** The port is still in active development.
+
 > **AI-Assisted Development Notice:** This project was developed with extensive use of AI.
 >
 > **Legal Notice:** This repository contains **no copyrighted game assets, ROMs, BIOS, or decrypted game binaries**. You must supply your own legally obtained MAME `mslug6` Atomiswave ROM dump.
