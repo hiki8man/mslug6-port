@@ -1,6 +1,6 @@
 # Metal Slug 6 PC Port (Atomiswave Static Recompilation)
 
-A native PC static recompilation port of **Metal Slug 6** (Atomiswave `ax3001`), built on **dream-recomp**, a Sega Dreamcast static recompilation framework. This port extends the framework to support Atomiswave cartridge hardware and includes Vulkan rendering, SDL3 audio and input, and a MAME-style Dear ImGui menu.
+A PC static recompilation port of **Metal Slug 6** (Atomiswave `ax3001`), built on **dream-recomp**, a Sega Dreamcast static recompilation framework. This port extends the framework to support Atomiswave cartridge hardware and includes Vulkan rendering, SDL3 audio and input, and a MAME-style Dear ImGui menu.
 
 > **AI-Assisted Development Notice:** This project was developed with extensive use of AI.
 >
@@ -8,7 +8,7 @@ A native PC static recompilation port of **Metal Slug 6** (Atomiswave `ax3001`),
 
 ## Features
 
-- **Native PC execution** through static SH-4-to-C++20 recompilation and Vulkan PVR rendering.
+- **Static recompilation** of the game's SH-4 code to C++20 at build time, with Atomiswave hardware emulation and Vulkan PVR rendering.
 - **MAME-style Dear ImGui overlay (`Tab`) with i18n**:
   - Built-in **English** (default), **Simplified Chinese**, and **Traditional Chinese**, switchable live from the main menu, with optional external `locales/*.toml` overrides/extensions.
   - Live translucent menu (does not pause gameplay) with automatic window DPI/resolution scaling.
