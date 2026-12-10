@@ -235,10 +235,9 @@ float ImGuiOverlay::update_ui_scale() {
 
 void ImGuiOverlay::draw_fps_corner(float scale, double fps, double speed) {
     const ImGuiIO& io = ImGui::GetIO();
-    const int fps_i = static_cast<int>(std::lround(std::max(0.0, fps)));
     const int pct_i = static_cast<int>(std::lround(std::max(0.0, speed * 100.0)));
     char buf[32];
-    std::snprintf(buf, sizeof buf, "%dfps %d%%", fps_i, pct_i);
+    std::snprintf(buf, sizeof buf, "%.2f/60fps %d%%", std::max(0.0, fps), pct_i);
 
     const float margin = 8.0f * scale;
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - margin, margin), ImGuiCond_Always,

@@ -16,7 +16,7 @@ The port already supports a full playthrough, and development is ongoing.
   - Live translucent menu (does not pause gameplay) with automatic window DPI/resolution scaling.
   - Full 1P & 2P keyboard/gamepad remapping (`System Input`, `Game Input`) and 2-level **Combo Key** mapping (`Combo Keys`, 4 slots per player).
   - Independent Pause toggle (`~`) with 50% dim overlay and audio pause.
-  - Top-right ImGui FPS / speed HUD (`F10`, `nfps xxx%`) and one-click soft restart (`Restart Game`).
+  - Top-right ImGui window FPS / emulation speed HUD (`F10`, e.g. `59.94/60fps 100%`) and one-click soft restart (`Restart Game`).
 - **Unified `config.toml` & runtime patches**:
   - Language, patches (`[patches]`), and input bindings (`[input]`) are all stored in a single `config.toml` (with automatic one-time migration from legacy `patches.toml` / `bindings.txt`).
   - **Blood & Violence** (`blood_violence`): restores red blood and burning special death animations.
