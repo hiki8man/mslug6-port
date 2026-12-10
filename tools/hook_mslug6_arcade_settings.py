@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Apply saved round rules where the game initializes a newly started player."""
+"""Add the credit settings and Rush gauge hooks to the player code."""
 
 import argparse
 from pathlib import Path
+
+from hook_mslug6_maximum_brightness import hook_rush_gauge
 
 
 def main():
@@ -18,7 +20,7 @@ def main():
         raise ValueError("expected a single read of the starting lives at 0x8c07a96e")
     source = source.replace(include, include + declaration)
     source = source.replace(site, "    ::dream::boot::apply_mslug6_credit_rules(m);\n" + site)
-    args.output.write_text(source, encoding="utf-8", newline="\n")
+    args.output.write_text(hook_rush_gauge(source), encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

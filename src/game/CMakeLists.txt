@@ -96,18 +96,29 @@ add_custom_command(
   COMMENT "Adding the Metal Slug 6 map archive preload hooks"
   VERBATIM)
 
+set(_hook_brightness ${DREAM_ROOT}/tools/hook_mslug6_maximum_brightness.py)
 set(_hook_arcade ${DREAM_ROOT}/tools/hook_mslug6_arcade_settings.py)
 set(_arcade_input ${_gen}/mslug6_part_04.cpp)
 set(_arcade_unit ${_gen}/mslug6_part_04_arcade.cpp)
 add_custom_command(
   OUTPUT ${_arcade_unit}
   COMMAND ${Python3_EXECUTABLE} ${_hook_arcade} ${_arcade_input} ${_arcade_unit}
-  DEPENDS ${_hook_arcade} ${_arcade_input}
-  COMMENT "Adding the Metal Slug 6 credit settings hook"
+  DEPENDS ${_hook_arcade} ${_hook_brightness} ${_arcade_input}
+  COMMENT "Adding the Metal Slug 6 credit settings and Rush gauge hooks"
+  VERBATIM)
+
+set(_brightness_input ${_gen}/mslug6_part_14.cpp)
+set(_brightness_unit ${_gen}/mslug6_part_14_brightness.cpp)
+add_custom_command(
+  OUTPUT ${_brightness_unit}
+  COMMAND ${Python3_EXECUTABLE} ${_hook_brightness} ${_brightness_input} ${_brightness_unit}
+  DEPENDS ${_hook_brightness} ${_brightness_input}
+  COMMENT "Adding the Metal Slug 6 logo brightness hook"
   VERBATIM)
 string(REPLACE "${_idle_input}" "${_idle_unit}" _boot_parts "${_part_units}")
 string(REPLACE "${_map_input}" "${_map_unit}" _boot_parts "${_boot_parts}")
 string(REPLACE "${_arcade_input}" "${_arcade_unit}" _boot_parts "${_boot_parts}")
+string(REPLACE "${_brightness_input}" "${_brightness_unit}" _boot_parts "${_boot_parts}")
 
 option(DREAM_WIN32_GUI "Build mslug6_boot as a Windows GUI executable without a console window" OFF)
 

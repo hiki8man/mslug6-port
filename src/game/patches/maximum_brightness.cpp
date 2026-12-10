@@ -5,19 +5,34 @@
 namespace dream::boot {
 namespace {
 
+constexpr std::uint32_t kFullBright = 0xffffffffu;
+constexpr std::uint32_t kLogoFadeColour = 0xffc0c0bfu;
+
+class MaximumBrightness;
+MaximumBrightness* active_maximum_brightness = nullptr;
+
 class MaximumBrightness final : public Patch {
 public:
     MaximumBrightness()
         : Patch({"maximum_brightness", "patch.maximum_brightness",
-                 "Force the game's hidden DIP 3 Maximum Brightness setting.", true}) {}
+                 "Force maximum brightness for the scene, startup logo fade, and Rush gauge.",
+                 true}) {}
+
+    ~MaximumBrightness() override {
+        if (active_maximum_brightness == this)
+            active_maximum_brightness = nullptr;
+    }
 
     bool configure(bool enabled, const PatchOptions& options) override {
-        enabled_ = enabled && options.game_id == "mslug6" && options.atomiswave;
-        return enabled_;
+        if (enabled && options.game_id == "mslug6" && options.atomiswave)
+            active_maximum_brightness = this;
+        else if (active_maximum_brightness == this)
+            active_maximum_brightness = nullptr;
+        return active_maximum_brightness == this;
     }
 
     void on_guest_vblank(System& sys) override {
-        if (!enabled_)
+        if (active_maximum_brightness != this)
             return;
 
         // ax3001's DIP 3 Maximum Brightness bit (0x8c386938 bit 28) selects between
@@ -34,16 +49,30 @@ public:
 
         constexpr std::uint32_t kSceneModulation = 0x8c6e83e0u;
         constexpr std::uint32_t kDimDefault = 0xffc0c0c0u;
-        constexpr std::uint32_t kFullBright = 0xffffffffu;
         if (sys.memory.read32(kSceneModulation) == kDimDefault)
             sys.memory.write32(kSceneModulation, kFullBright);
     }
-
-private:
-    bool enabled_ = false;
 };
 
 }  // namespace
+
+std::uint32_t mslug6_logo_fade_colour() noexcept {
+    // The startup logo task sets FOG_COL_RAM separately from the scene modulation.
+    // Keep the guest's fade table, which controls the transition timing.
+    return active_maximum_brightness ? kFullBright : kLogoFadeColour;
+}
+
+std::uint32_t mslug6_rush_gauge_colour(std::uint32_t colour) noexcept {
+    if (!active_maximum_brightness)
+        return colour;
+
+    // The normal fill fixes red at 0xc0 and ramps green from 0 to 0xc0.
+    // Scale both channels together so the four segments keep their hue.
+    constexpr std::uint32_t kBaseRed = 0xc0u;
+    const auto green = (colour >> 8) & 0xffu;
+    const auto bright_green = (green * 0xffu + kBaseRed / 2) / kBaseRed;
+    return (colour & 0xff0000ffu) | 0x00ff0000u | (bright_green << 8);
+}
 
 std::unique_ptr<Patch> make_maximum_brightness_patch() {
     return std::make_unique<MaximumBrightness>();
