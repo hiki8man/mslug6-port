@@ -129,6 +129,7 @@ add_executable(mslug6_boot
   patches/debug_menu.cpp
   patches/loading_optimization.cpp
   patches/maximum_brightness.cpp
+  patches/stage_2_boss_sky.cpp
   patches/section_112.cpp
   ${_boot_parts}
   ${_reloc_units})

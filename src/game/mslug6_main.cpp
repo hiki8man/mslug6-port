@@ -9,6 +9,7 @@ namespace dream::boot {
 
 std::unique_ptr<ArcadeSettings> make_mslug6_arcade_settings();
 std::unique_ptr<Patch> make_maximum_brightness_patch();
+std::unique_ptr<Patch> make_stage_2_boss_sky_patch();
 std::unique_ptr<Patch> make_debug_menu_patch();
 std::unique_ptr<Patch> make_loading_optimization_patch();
 std::unique_ptr<Patch> make_section_112_patch();
@@ -19,6 +20,7 @@ int main(int argc, char** argv) {
     using namespace dream::boot;
     constexpr std::array patches{
         make_maximum_brightness_patch,
+        make_stage_2_boss_sky_patch,
         make_debug_menu_patch,
         make_loading_optimization_patch,
         make_section_112_patch,

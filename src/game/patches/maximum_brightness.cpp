@@ -1,5 +1,6 @@
 #include "dream/runtime/system.h"
 
+#include "display_dips.h"
 #include "runtime/boot/patches/patch.h"
 
 namespace dream::boot {
@@ -41,11 +42,9 @@ public:
         // Because fn_8c05add0 clears 0x8c386938 to 0 before calling scene init in the same
         // frame, also upgrade 0x8c6e83e0 whenever it sits at the exact 75% default value
         // (preserving all darker fade-in / fade-out transitions).
-        constexpr std::uint32_t kDisplayDips = 0x8c386938u;
-        constexpr std::uint32_t kMaximumBrightness = 0x10000000u;
-        const auto dips = sys.memory.read32(kDisplayDips);
-        if (!(dips & kMaximumBrightness))
-            sys.memory.write32(kDisplayDips, dips | kMaximumBrightness);
+        const auto dips = sys.memory.read32(mslug6::kDisplayDips);
+        if (!(dips & mslug6::kMaximumBrightnessDip))
+            sys.memory.write32(mslug6::kDisplayDips, dips | mslug6::kMaximumBrightnessDip);
 
         constexpr std::uint32_t kSceneModulation = 0x8c6e83e0u;
         constexpr std::uint32_t kDimDefault = 0xffc0c0c0u;

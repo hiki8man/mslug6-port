@@ -24,6 +24,7 @@
 #include "dream/render/vk/window.h"
 #include "dream/runtime/maple/maple.h"
 #include "dream/runtime/mem/dc_memory.h"
+#include "runtime/boot/patches/patches.h"
 
 namespace dream::boot {
 
@@ -54,6 +55,7 @@ struct VideoRender {
     std::uint32_t address = 0;
     dream::mem::DcMemory* writeback = nullptr;  // borrowed while the producer waits
     std::shared_ptr<std::promise<bool>> done;
+    std::vector<RenderBackgroundPatch> background_patches;
 };
 
 using VideoWork = std::variant<VideoRender, VideoState>;

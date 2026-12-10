@@ -21,6 +21,10 @@ class Aica;
 namespace aw {
 class Machine;
 }
+namespace render {
+struct Frame;
+struct Polygon;
+}
 }  // namespace dream
 
 namespace dream::boot {
@@ -33,6 +37,11 @@ struct PatchOptions {
 
 class Patch;
 using PatchFactory = std::unique_ptr<Patch> (*)();
+
+struct RenderBackgroundPatch {
+    const Patch* patch;  // owned by Patches until the video worker exits
+    std::uint32_t state;
+};
 
 class Patches {
 public:
@@ -48,6 +57,10 @@ public:
     void on_guest_vblank(System& sys);
     void on_window_vblank(System& sys, const aica::Aica* aica);
     void on_display_render(std::uint64_t frame);
+    std::vector<RenderBackgroundPatch> capture_render_background(System& sys) const;
+    static void on_render_background(std::span<const RenderBackgroundPatch> captured,
+                                     render::Frame& frame, const render::Polygon& background,
+                                     std::span<const std::uint8_t> vram);
     void on_run_stopped(System& sys);
 
 private:

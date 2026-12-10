@@ -213,7 +213,9 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
                 std::fprintf(stderr, "render f=%llu words=%zu\n",
                              (unsigned long long)machine.sys.spg.frames(), stream.size());
             const bool to_texture = (machine.pvr.reg(0x060) & 0x01000000u) != 0;
-            VideoRender job{snapshot(), stream, machine.pvr.reg(0x060) & 0x00FFFFFFu, nullptr, {}};
+            VideoRender job{snapshot(), stream, machine.pvr.reg(0x060) & 0x00FFFFFFu, nullptr, {}, {}};
+            if (!to_texture)
+                job.background_patches = patches.capture_render_background(machine.sys);
             std::future<bool> completed;
             if (to_texture || opt.writeback) {
                 job.writeback = &machine.sys.memory;

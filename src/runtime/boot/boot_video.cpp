@@ -263,9 +263,14 @@ bool Live::render(VideoRender& job) {
     const auto& stream = job.stream;
     decoder.reset();
     decoder.feed_stream(stream.data(), stream.size());
-    if (dream::render::add_background(decoder.frame(), regs, vram_.data(), vram_.size()))
+    auto& frame = decoder.frame();
+    if (dream::render::add_background(frame, regs, vram_.data(), vram_.size())) {
         ++backgrounds;
-    const dream::render::Frame& frame = decoder.frame();
+        if (!job.background_patches.empty()) {
+            const auto& opaque = frame.lists[static_cast<unsigned>(dream::render::ListType::Opaque)];
+            Patches::on_render_background(job.background_patches, frame, opaque.front(), vram_);
+        }
+    }
     if (std::getenv("DREAM_TA_SIZE_TRACE"))
         std::fprintf(stderr, "render f=%llu words=%zu polys=%zu verts=%zu first=%08x %08x %08x\n",
                      (unsigned long long)job.state.frame, stream.size(), frame.polygon_count(),

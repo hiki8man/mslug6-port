@@ -140,6 +140,22 @@ void Patches::on_display_render(std::uint64_t frame) {
     for (auto& patch : patches_) patch->on_display_render(frame);
 }
 
+std::vector<RenderBackgroundPatch> Patches::capture_render_background(System& sys) const {
+    std::vector<RenderBackgroundPatch> captured;
+    for (const auto& patch : patches_) {
+        if (const auto state = patch->capture_render_background(sys))
+            captured.push_back({patch.get(), *state});
+    }
+    return captured;
+}
+
+void Patches::on_render_background(std::span<const RenderBackgroundPatch> captured,
+                                   render::Frame& frame, const render::Polygon& background,
+                                   std::span<const std::uint8_t> vram) {
+    for (const auto& [patch, state] : captured)
+        patch->on_render_background(state, frame, background, vram);
+}
+
 void Patches::on_run_stopped(System& sys) {
     for (auto& patch : patches_) patch->on_run_stopped(sys);
 }

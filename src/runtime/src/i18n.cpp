@@ -161,6 +161,8 @@ constexpr BuiltinRow kBuiltin[] = {
     // Patches
     {"patch.maximum_brightness", "Force Maximum Brightness", "强制开启最大亮度",
      "強制開啟最大亮度"},
+    {"patch.stage_2_boss_sky", "Stage 2 Boss Sky Fix", "第二关 Boss 天空修复",
+     "第二關 Boss 天空修正"},
     {"patch.debug_menu", "Debug Menu", "调试菜单", "除錯選單"},
     {"patch.loading_optimization", "Loading Optimization", "加载优化", "載入最佳化"},
     {"patch.fast_section_112", "1-1-2 Map Preload", "1-1-2 地图预加载", "1-1-2 地圖預載"},
