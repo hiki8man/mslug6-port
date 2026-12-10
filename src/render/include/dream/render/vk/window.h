@@ -70,6 +70,7 @@ public:
     // error() set; a machine with no display is an ordinary failure, not an exception.
     bool create(const char* title, int width, int height, bool want_validation,
                 float aspect_ratio = 0.0f);
+    // Queue an aspect-ratio change for the SDL event thread.
     void set_aspect_ratio(std::uint32_t guest_w, std::uint32_t guest_h);
     void destroy();
 
@@ -156,6 +157,7 @@ public:
 private:
     bool create_swapchain();
     void destroy_swapchain();
+    void apply_window_aspect();
 
     SDL_Window* window_ = nullptr;
     Context ctx_;
@@ -181,6 +183,8 @@ private:
     // SDL publishes drawable size on the event thread. The Vulkan owner keeps its own copy.
     std::atomic<std::uint64_t> drawable_size_{0};
     std::uint64_t swapchain_size_ = 0;
+    std::atomic<std::uint64_t> requested_aspect_{0};
+    std::uint64_t applied_aspect_ = 0;
     std::string error_;
 
     // One binding resolved to the codes SDL actually compares against.

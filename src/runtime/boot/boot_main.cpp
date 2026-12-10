@@ -165,10 +165,13 @@ int run_board(int argc, char** argv, BootSession& session) {
         live->shot_presented = opt.shot_presented;
         live->window.set_present_mode(opt.present_mode);
         if (!live->start(opt.scale, opt.validation,
-                         cfg.title.empty() ? std::string("Metal Slug 6") : cfg.title, false)) {
+                         cfg.title.empty() ? std::string("Metal Slug 6") : cfg.title)) {
             std::fprintf(stderr, "window: %s\n", live->error.c_str());
             return 2;
         }
+        live->imgui.set_config_path(
+            (std::filesystem::path(opt.config).parent_path() / "config.toml").string());
+        live->set_crop_448p(live->imgui.crop_448p());
         if (session.rtc_seconds) {
             VideoState blank{};
             blank.regs[0x0E8 / 4] = 8;
@@ -181,9 +184,6 @@ int run_board(int argc, char** argv, BootSession& session) {
         live->screenshot_every = opt.screenshot_every;
         live->screenshots = session.screenshots;
         live->captures = session.captures;
-        live->imgui.set_config_path(
-            (std::filesystem::path(opt.config).parent_path() / "config.toml").string());
-        live->set_crop_448p(live->imgui.crop_448p());
         if (opt.bindings_file_set) {
             live->bindings_path = opt.bindings_file;
             live->load_arcade_input();

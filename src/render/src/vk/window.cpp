@@ -124,22 +124,34 @@ bool Window::create(const char* title, int width, int height, bool want_validati
 }
 
 void Window::set_aspect_ratio(std::uint32_t guest_w, std::uint32_t guest_h) {
-    if (!window_ || guest_w == 0 || guest_h == 0)
+    if (guest_w != 0 && guest_h != 0)
+        requested_aspect_.store((std::uint64_t{guest_w} << 32) | guest_h);
+}
+
+void Window::apply_window_aspect() {
+    const auto requested = requested_aspect_.load();
+    if (!window_ || requested == applied_aspect_)
         return;
+    // Let SDL keep the windowed size while maximized, minimized or fullscreen.
+    if (SDL_GetWindowFlags(window_) &
+        (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED))
+        return;
+
+    int width = 0;
+    if (!SDL_GetWindowSize(window_, &width, nullptr) || width <= 0)
+        return;
+    const auto guest_w = static_cast<std::uint32_t>(requested >> 32);
+    const auto guest_h = static_cast<std::uint32_t>(requested);
     const float aspect = static_cast<float>(guest_w) / static_cast<float>(guest_h);
-    SDL_SetWindowAspectRatio(window_, aspect, aspect);
-    const SDL_WindowFlags flags = SDL_GetWindowFlags(window_);
-    if (!(flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED))) {
-        int cur_w = 0, cur_h = 0;
-        SDL_GetWindowSize(window_, &cur_w, &cur_h);
-        if (cur_w > 0) {
-            const int new_h = static_cast<int>(
-                std::lround(static_cast<double>(cur_w) * static_cast<double>(guest_h) /
-                            static_cast<double>(guest_w)));
-            if (new_h > 0 && new_h != cur_h)
-                SDL_SetWindowSize(window_, cur_w, new_h);
-        }
-    }
+    const int height =
+        static_cast<int>(std::lround(static_cast<double>(width) * guest_h / guest_w));
+
+    // SDL may resize the window when setting the constraint. Use the width from before that call.
+    if (!SDL_SetWindowAspectRatio(window_, aspect, aspect))
+        std::fprintf(stderr, "SDL_SetWindowAspectRatio: %s\n", SDL_GetError());
+    if (height > 0)
+        SDL_SetWindowSize(window_, width, height);
+    applied_aspect_ = requested;
 }
 
 // FIFO is the only mode the specification requires a surface to support, so everything else is
@@ -491,6 +503,9 @@ bool Window::poll() {
                 break;
         }
     }
+
+    if (running_)
+        apply_window_aspect();
 
     // Read the whole keyboard rather than tracking key events: a frame wants the state as it is
     // now, and a key pressed and released between two polls should not be missed or repeated.
@@ -857,6 +872,7 @@ void Window::destroy() {
     if (window_) {
         SDL_DestroyWindow(window_);
         window_ = nullptr;
+        applied_aspect_ = 0;
         SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
         // Only the subsystem this class started. SDL_Quit() shuts down every subsystem in the
         // process, including the audio one the launcher's sink is still holding a stream from,

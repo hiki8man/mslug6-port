@@ -119,7 +119,7 @@ struct Live {
     explicit Live(dream::render::vk::Window& host_window);
     ~Live();
 
-    bool start(unsigned scale, bool validation, const std::string& title, bool want_crop_448p);
+    bool start(unsigned scale, bool validation, const std::string& title);
     void set_crop_448p(bool enabled);
     void select_vram(const std::shared_ptr<const VideoPages>& pages);
     bool render(VideoRender& job);

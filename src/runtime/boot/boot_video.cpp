@@ -200,17 +200,12 @@ Live::~Live() {
         vkDeviceWaitIdle(window.context().device());
 }
 
-bool Live::start(unsigned scale, bool validation, const std::string& title, bool want_crop_448p) {
-    crop_448p = want_crop_448p;
+bool Live::start(unsigned scale, bool validation, const std::string& title) {
     const std::uint32_t w = kGuestWidth * scale, h = kGuestHeight * scale;
-    const std::uint32_t guest_h = crop_448p ? 448u : kGuestHeight;
-    const float aspect = static_cast<float>(kGuestWidth) / static_cast<float>(guest_h);
-    if (!window.context().device() &&
-        !window.create(title.c_str(), 960, crop_448p ? 672 : 720, validation, aspect)) {
+    if (!window.context().device() && !window.create(title.c_str(), 960, 720, validation)) {
         error = window.error();
         return false;
     }
-    window.set_aspect_ratio(kGuestWidth, guest_h);
     auto& first = targets_.front().image;
     if (!first.create(window.context(), w, h)) {
         error = first.error();
@@ -224,7 +219,6 @@ bool Live::start(unsigned scale, bool validation, const std::string& title, bool
         error = presenter.error();
         return false;
     }
-    presenter.crop_448p = crop_448p;
     imgui.init(window);
     renderer.set_memory(vram_.data(), vram_.size(), nullptr,
                         dream::render::PaletteFormat::Argb1555);
