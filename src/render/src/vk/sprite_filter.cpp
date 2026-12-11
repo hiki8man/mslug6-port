@@ -2,6 +2,8 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <optional>
+#include <utility>
 
 #include "dream/render/tsp.h"
 #include "dream/render/vk/renderer.h"
@@ -15,6 +17,8 @@ constexpr int kMaxTilesPerSide = 32;
 struct XY {
     float x, y;
     XY operator-(XY other) const { return {x - other.x, y - other.y}; }
+    XY operator+(XY other) const { return {x + other.x, y + other.y}; }
+    XY operator*(float scale) const { return {x * scale, y * scale}; }
 };
 
 float cross(XY a, XY b) {
@@ -40,10 +44,28 @@ struct Part {
     bool opaque;
     std::vector<Tile> tiles;
     int left = 0, top = 0, right = 0, bottom = 0;
+    std::vector<std::uint32_t> pixels{};
+    bool joined = false;
+
+    int width() const { return (right - left + 1) * kTile; }
+    int height() const { return (bottom - top + 1) * kTile; }
+
+    bool same_basis(XY vx, XY vy) const {
+        return near(x.x, vx.x) && near(x.y, vx.y) && near(y.x, vy.x) && near(y.y, vy.y);
+    }
+
+    XY top_left() const {
+        return origin + x * static_cast<float>(left) + y * static_cast<float>(top);
+    }
+
+    std::uint32_t pixel(int col, int row) const {
+        if (col < 0 || row < 0 || col >= width() || row >= height())
+            return 0;
+        return pixels[static_cast<std::size_t>(row * width() + col)];
+    }
 
     bool append(Tile tile, XY at, XY vx, XY vy, bool force_opaque) {
-        if (opaque != force_opaque || !near(x.x, vx.x) || !near(x.y, vx.y) || !near(y.x, vy.x) ||
-            !near(y.y, vy.y))
+        if (opaque != force_opaque || !same_basis(vx, vy))
             return false;
         const float area = cross(x, y);
         const float col = cross(at - origin, y) / area;
@@ -69,6 +91,119 @@ struct Part {
         return true;
     }
 };
+
+struct Bounds {
+    float left, top, right, bottom;
+
+    bool overlaps(Bounds other) const {
+        return left < other.right && top < other.bottom && right > other.left && bottom > other.top;
+    }
+};
+
+Bounds screen_bounds(std::span<const Vertex> vertices) {
+    Bounds bounds{vertices[0].x, vertices[0].y, vertices[0].x, vertices[0].y};
+    for (const auto& v : vertices) {
+        bounds.left = std::min(bounds.left, v.x);
+        bounds.top = std::min(bounds.top, v.y);
+        bounds.right = std::max(bounds.right, v.x);
+        bounds.bottom = std::max(bounds.bottom, v.y);
+    }
+    return bounds;
+}
+
+struct JoinCandidate {
+    Part* part;
+    Bounds bounds;
+};
+
+std::optional<JoinCandidate> join_candidate(Part& part, const Frame& frame) {
+    const auto& state = *part.tiles.front().poly;
+    // The shared image represents one straight-alpha surface. Vertex tint, fog
+    // and non-binary sources can depend on which original draw supplies a pixel.
+    if (part.opaque || tsp_src_instr(state.tsp) != 4 || tsp_dst_instr(state.tsp) != 5 ||
+        tsp_shading_instruction(state.tsp) != 3 || tsp_fog_control(state.tsp) != 2 ||
+        (state.pcw & 4u) != 0)
+        return {};
+
+    JoinCandidate candidate{&part,
+                            screen_bounds(std::span(frame.vertices).subspan(state.first, 4))};
+    for (const auto& tile : part.tiles) {
+        const auto& poly = *tile.poly;
+        if (poly.pcw != state.pcw || poly.isp != state.isp || poly.tile_clip >= 2 ||
+            (poly.tsp & ~63u) != (state.tsp & ~63u) ||
+            tile.texture.palette_base != part.tiles.front().texture.palette_base)
+            return {};
+        const auto vertices = std::span(frame.vertices).subspan(poly.first, 4);
+        const float depth = vertices.front().z;
+        if (std::ranges::any_of(
+                vertices, [=](const Vertex& v) { return v.base != 0xffffffffu || v.z != depth; }))
+            return {};
+        const auto bounds = screen_bounds(vertices);
+        candidate.bounds = {std::min(candidate.bounds.left, bounds.left),
+                            std::min(candidate.bounds.top, bounds.top),
+                            std::max(candidate.bounds.right, bounds.right),
+                            std::max(candidate.bounds.bottom, bounds.bottom)};
+    }
+    if (std::ranges::any_of(part.pixels, [](std::uint32_t rgba) {
+            const auto alpha = rgba >> 24;
+            return alpha != 0 && alpha != 255;
+        }))
+        return {};
+    return candidate;
+}
+
+std::optional<std::pair<int, int>> find_join(const Part& first, const Part& second) {
+    if (!first.same_basis(second.x, second.y) ||
+        first.tiles.front().texture.palette_base != second.tiles.front().texture.palette_base)
+        return {};
+    const auto& a = *first.tiles.front().poly;
+    const auto& b = *second.tiles.front().poly;
+    if (a.pcw != b.pcw || a.isp != b.isp || (a.tsp & ~63u) != (b.tsp & ~63u))
+        return {};
+
+    const XY delta = second.top_left() - first.top_left();
+    const float texels = kTile / cross(first.x, first.y);
+    const float x = cross(delta, first.y) * texels;
+    const float y = cross(first.x, delta) * texels;
+    if (!(x > -static_cast<float>(second.width()) && x < static_cast<float>(first.width()) &&
+          y > -static_cast<float>(second.height()) && y < static_cast<float>(first.height())))
+        return {};
+    const int dx = static_cast<int>(std::round(x)), dy = static_cast<int>(std::round(y));
+    constexpr int half = kTile / 2;
+    // Limit joins to the game's whole-tile and single-axis half-tile layout.
+    if (!near(x, static_cast<float>(dx)) || !near(y, static_cast<float>(dy)))
+        return {};
+    if (dx % half || dy % half || (dx % kTile && dy % kTile))
+        return {};
+    const int right = std::min(first.width(), dx + second.width());
+    const int bottom = std::min(first.height(), dy + second.height());
+    const auto second_pixel = [&](int col, int row) { return second.pixel(col - dx, row - dy); };
+    const auto interior = [&](int col, int row) {
+        for (int neighbor_row = row - 1; neighbor_row <= row + 1; ++neighbor_row)
+            for (int neighbor_col = col - 1; neighbor_col <= col + 1; ++neighbor_col)
+                if (!first.pixel(neighbor_col, neighbor_row) &&
+                    !second_pixel(neighbor_col, neighbor_row))
+                    return false;
+        return true;
+    };
+    bool joins = false;
+    for (int row = std::max(0, dy); row < bottom; ++row) {
+        for (int col = std::max(0, dx); col < right; ++col) {
+            const auto p = first.pixel(col, row), q = second_pixel(col, row);
+            if (p && q)
+                return {};
+            // Look for continuous colour across a covered join, so two independent
+            // silhouettes that merely touch don't get treated as one surface.
+            if (p && !joins)
+                joins = (p == second_pixel(col - 1, row) || p == second_pixel(col + 1, row) ||
+                         p == second_pixel(col, row - 1) || p == second_pixel(col, row + 1)) &&
+                        interior(col, row);
+        }
+    }
+    if (!joins)
+        return {};
+    return std::pair{dx, dy};
+}
 
 // The game's quads either span a standalone 16x16 texture or fetch a 16x16
 // tile of a palette atlas. The atlas UVs are inset by a quarter texel at each end.
@@ -139,16 +274,14 @@ void Renderer::prepare_sprites(VkCommandBuffer upload, const Frame& frame) {
         parts.push_back({origin, x, y, opaque, {tile}});
     }
 
-    std::vector<std::uint32_t> pixels;
+    std::vector<Part*> decoded_parts;
+    std::vector<JoinCandidate> candidates;
     std::array<std::uint32_t, kTile * kTile> decoded{};
-    for (const auto& [id, parts] : groups)
-        for (const auto& part : parts) {
-            const auto width = static_cast<unsigned>(part.right - part.left + 1) * kTile;
-            const auto height = static_cast<unsigned>(part.bottom - part.top + 1) * kTile;
-            pixels.assign(static_cast<std::size_t>(width) * height, 0);
+    for (auto& [id, parts] : groups)
+        for (auto& part : parts) {
+            const auto width = static_cast<unsigned>(part.width());
+            part.pixels.resize(static_cast<std::size_t>(width) * part.height());
             bool valid = true;
-            const float inv_width = 1.0f / static_cast<float>(width);
-            const float inv_height = 1.0f / static_cast<float>(height);
             for (const auto& tile : part.tiles) {
                 if (!textures_.read_sprite_tile(tile.texture, tile.source_x, tile.source_y,
                                                 decoded)) {
@@ -164,7 +297,7 @@ void Renderer::prepare_sprites(VkCommandBuffer upload, const Frame& frame) {
                         const auto v =
                             static_cast<int>(tile.origin_v) + x * tile.step_vx + y * tile.step_vy;
                         const auto rgba = decoded[v * kTile + u];
-                        pixels[offset + y * width + x] =
+                        part.pixels[offset + y * width + x] =
                             part.opaque ? rgba | 0xff000000u : (rgba >> 24 ? rgba : 0u);
                     }
             }
@@ -172,33 +305,143 @@ void Renderer::prepare_sprites(VkCommandBuffer upload, const Frame& frame) {
                 for (const auto& tile : part.tiles) record_fallback(*tile.poly, Fallback::TileRead);
                 continue;
             }
-            // Hash source pixels, including the decoded palette. Object positions, camera
-            // zoom and temporary VRAM addresses do not invalidate a filtered sprite.
-            std::uint64_t key = (std::uint64_t{width} << 32) | height;
-            for (std::size_t i = 0; i < pixels.size(); i += 2) {
-                std::uint64_t pair;
-                std::memcpy(&pair, pixels.data() + i, sizeof pair);
-                key = (key ^ pair) * 1099511628211ull;
-            }
-            auto set = textures_.find_scaled_sprite(key);
-            if (!set) {
-                const auto result = textures_.scale_sprite(upload, key, width, height, pixels);
-                if (!result.set) {
-                    for (const auto& tile : part.tiles)
-                        record_fallback(*tile.poly, result.fallback, result.requested_bytes);
-                    continue;
-                }
-                set = result.set;
-            }
-            for (const auto& tile : part.tiles) {
-                const float x = static_cast<float>((tile.column - part.left) * kTile);
-                const float y = static_cast<float>((tile.row - part.top) * kTile);
-                frame_sprites_.emplace(
-                    tile.poly->first,
-                    SpriteBinding{set, x * inv_width, y * inv_height, (x + kTile) * inv_width,
-                                  (y + kTile) * inv_height});
-            }
+            decoded_parts.push_back(&part);
+            if (auto candidate = join_candidate(part, frame))
+                candidates.push_back(*candidate);
         }
+
+    const auto scaled = [&](int width, int height, std::span<const std::uint32_t> pixels) {
+        // Source colours and dimensions describe the scaled image independently of screen
+        // position and of which original tiles draw each region.
+        std::uint64_t key =
+            (static_cast<std::uint64_t>(width) << 32) | static_cast<std::uint64_t>(height);
+        for (std::size_t i = 0; i < pixels.size(); i += 2) {
+            std::uint64_t pair;
+            std::memcpy(&pair, pixels.data() + i, sizeof pair);
+            key = (key ^ pair) * 1099511628211ull;
+        }
+        if (const auto set = textures_.find_scaled_sprite(key))
+            return TextureCache::SpriteScaleResult{set};
+        return textures_.scale_sprite(upload, key, static_cast<unsigned>(width),
+                                      static_cast<unsigned>(height), pixels);
+    };
+    const auto bind_tile = [&](const Tile& tile, VkDescriptorSet set, int x, int y, int width,
+                               int height, const SpriteMask& skip = {}) {
+        const float inv_width = 1.0f / static_cast<float>(width);
+        const float inv_height = 1.0f / static_cast<float>(height);
+        frame_sprites_.emplace(tile.poly->first,
+                               SpriteBinding{set, static_cast<float>(x) * inv_width,
+                                             static_cast<float>(y) * inv_height,
+                                             static_cast<float>(x + kTile) * inv_width,
+                                             static_cast<float>(y + kTile) * inv_height, skip});
+    };
+
+    std::ranges::stable_sort(candidates, {}, [](const JoinCandidate& candidate) {
+        return std::pair{candidate.bounds.left, candidate.bounds.top};
+    });
+    for (auto it = candidates.begin(); it != candidates.end(); ++it) {
+        auto& first = *it->part;
+        if (first.joined)
+            continue;
+        for (auto next = it + 1; next != candidates.end(); ++next) {
+            auto& second = *next->part;
+            if (second.joined || !it->bounds.overlaps(next->bounds))
+                continue;
+            const auto delta = find_join(first, second);
+            if (!delta)
+                continue;
+            const auto [dx, dy] = *delta;
+            const int left = std::min(0, dx), top = std::min(0, dy);
+            const int width = std::max(first.width(), dx + second.width()) - left;
+            const int height = std::max(first.height(), dy + second.height()) - top;
+            if (width > kTile * kMaxTilesPerSide || height > kTile * kMaxTilesPerSide)
+                continue;
+
+            // Each occupied texel belongs to just one of the two pieces. Scale their
+            // combined colour and alpha in one pass across the join and its outline.
+            std::vector<std::uint32_t> pixels(static_cast<std::size_t>(width) * height);
+            const auto copy_part = [&](const Part& part, int x, int y) {
+                for (int row = 0; row < part.height(); ++row)
+                    for (int col = 0; col < part.width(); ++col)
+                        if (const auto rgba = part.pixel(col, row))
+                            pixels[static_cast<std::size_t>((y + row) * width + x + col)] = rgba;
+            };
+            copy_part(first, -left, -top);
+            copy_part(second, dx - left, dy - top);
+            const auto set = scaled(width, height, pixels).set;
+            if (!set)
+                continue;
+
+            // Keep each occupied texel at its original draw depth even if a third
+            // sprite is drawn between the two pieces.
+            const auto tile_grid = [](const Part& part) {
+                std::array<std::size_t, kMaxTilesPerSide * kMaxTilesPerSide> grid{};
+                for (std::size_t i = 0; i < part.tiles.size(); ++i) {
+                    const auto& tile = part.tiles[i];
+                    grid[(tile.row - part.top) * kMaxTilesPerSide + tile.column - part.left] =
+                        i + 1;
+                }
+                return grid;
+            };
+            const auto first_grid = tile_grid(first);
+            const auto second_grid = tile_grid(second);
+            std::vector<SpriteMask> first_masks(first.tiles.size()),
+                second_masks(second.tiles.size());
+            const int right = std::min(first.width(), dx + second.width());
+            const int bottom = std::min(first.height(), dy + second.height());
+            for (int y = std::max(0, dy); y < bottom; ++y) {
+                for (int x = std::max(0, dx); x < right; ++x) {
+                    const int bx = x - dx, by = y - dy;
+                    const auto a = first_grid[(y / kTile) * kMaxTilesPerSide + x / kTile];
+                    const auto b = second_grid[(by / kTile) * kMaxTilesPerSide + bx / kTile];
+                    if (!a || !b)
+                        continue;
+                    bool first_owns = first.pixel(x, y) != 0;
+                    if (!first_owns && !second.pixel(bx, by)) {
+                        // Filter coverage extending into transparency follows the
+                        // neighboring opaque texels on the same source grid.
+                        int support = 0;
+                        for (int oy = -1; oy <= 1; ++oy)
+                            for (int ox = -1; ox <= 1; ++ox)
+                                support += (first.pixel(x + ox, y + oy) != 0) -
+                                           (second.pixel(bx + ox, by + oy) != 0);
+                        first_owns = support >= 0;
+                    }
+                    auto& skip = first_owns ? second_masks[b - 1] : first_masks[a - 1];
+                    const int texel = first_owns ? (by % kTile) * kTile + bx % kTile
+                                                 : (y % kTile) * kTile + x % kTile;
+                    skip[texel / 32] |= 1u << (texel % 32);
+                }
+            }
+            const auto bind_part = [&](const Part& part, int offset_x, int offset_y,
+                                       const std::vector<SpriteMask>& masks) {
+                for (std::size_t index = 0; index < part.tiles.size(); ++index) {
+                    const auto& tile = part.tiles[index];
+                    bind_tile(tile, set, offset_x + (tile.column - part.left) * kTile,
+                              offset_y + (tile.row - part.top) * kTile, width, height,
+                              masks[index]);
+                }
+            };
+            bind_part(first, -left, -top, first_masks);
+            bind_part(second, dx - left, dy - top, second_masks);
+            first.joined = second.joined = true;
+            break;
+        }
+    }
+
+    for (const auto* decoded_part : decoded_parts) {
+        const auto& part = *decoded_part;
+        if (part.joined)
+            continue;
+        const auto result = scaled(part.width(), part.height(), part.pixels);
+        for (const auto& tile : part.tiles) {
+            if (result.set)
+                bind_tile(tile, result.set, (tile.column - part.left) * kTile,
+                          (tile.row - part.top) * kTile, part.width(), part.height());
+            else
+                record_fallback(*tile.poly, result.fallback, result.requested_bytes);
+        }
+    }
 }
 
 }  // namespace dream::render::vk

@@ -19,12 +19,13 @@ layout(push_constant) uniform Push {
     vec2 offset;
     int mode;         // bit 0-1 shading instruction, 2 textured, 3 ignore texture alpha,
                       // 4 offset colour, 5 alpha test, 6 use alpha, 7-8 fog control,
-                      // 9 colour clamp, 10 premultiplied sprite sampler
+                      // 9 colour clamp, 10 premultiplied sprite sampler, 11 sprite ownership mask
     float alpha_ref;  // punch-through threshold, from the hardware's own register
     float texture_step;  // target pixels between integer-grid texture samples
     vec4 clip;        // user clip rectangle in guest pixels: x0, y0, x1, y1
     int clip_mode;    // 2: draw only inside it, 3: only outside, otherwise ignored
-    vec4 texture_uv_bounds;  // limit the extra taps to this polygon's texture region
+    vec4 texture_uv_bounds;  // polygon's texture region for extra taps or sprite ownership
+    uvec4 sprite_skip[2];
 }
 push;
 
@@ -114,6 +115,17 @@ void main() {
             discard;
     }
     const float inv_w = v_uv.z;
+    const vec2 uv = v_uv.xy / inv_w;
+    if ((push.mode & 2048) != 0) {
+        // Select the owner on the original texel grid, independently of the
+        // continuous UVs used for filtering the shared texture.
+        const vec2 local = (uv - push.texture_uv_bounds.xy) /
+                           (push.texture_uv_bounds.zw - push.texture_uv_bounds.xy);
+        const uvec2 texel = uvec2(clamp(floor(local * 16.0 + 0.0001), 0.0, 15.0));
+        const uint index = texel.y * 16u + texel.x;
+        if ((push.sprite_skip[index / 128u][(index / 32u) % 4u] & (1u << (index % 32u))) != 0u)
+            discard;
+    }
     vec4 base = v_base / inv_w;
     vec4 offset_colour = v_offset / inv_w;
     // "Use alpha" clear means the surface is opaque however its colours are encoded: the vertex
@@ -127,7 +139,7 @@ void main() {
     if ((push.mode & 4) != 0) {
         vec4 texel = push.texture_step > 0.0
                          ? integer_grid_texel
-                         : texture(tex, v_uv.xy / inv_w);
+                         : texture(tex, uv);
         if ((push.mode & 1024) != 0)
             texel.rgb = texel.a > 0.0 ? texel.rgb / texel.a : vec3(0.0);
         if ((push.mode & 8) != 0)

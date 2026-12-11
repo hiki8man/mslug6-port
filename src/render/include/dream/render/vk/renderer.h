@@ -4,6 +4,7 @@
 // are cached on exactly the bits that matter.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <unordered_map>
@@ -110,9 +111,11 @@ private:
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     TextureCache textures_;
     std::unordered_map<std::uint64_t, TextureCache::Binding> frame_textures_;
+    using SpriteMask = std::array<std::uint32_t, 8>;  // One bit per source texel in a 16x16 tile.
     struct SpriteBinding {
         VkDescriptorSet set;
         float u0, v0, u1, v1;
+        SpriteMask skip_texels{};
     };
     std::unordered_map<std::uint32_t, SpriteBinding> frame_sprites_;
     std::vector<SpriteFallbackDraw> sprite_fallbacks_;

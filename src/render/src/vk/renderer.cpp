@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -95,8 +96,13 @@ struct PushConstants {
     float padding;  // the shaders' vec4 starts on a 16-byte boundary
     float clip[4];  // the user clip rectangle in guest pixels: x0, y0, x1, y1
     std::int32_t clip_mode;
-    alignas(16) float texture_uv_bounds[4];
+    std::uint32_t clip_padding[3];
+    float texture_uv_bounds[4];
+    std::array<std::uint32_t, 8> sprite_skip;
 };
+static_assert(offsetof(PushConstants, texture_uv_bounds) == 64);
+static_assert(offsetof(PushConstants, sprite_skip) == 80);
+static_assert(sizeof(PushConstants) == 112);
 
 // The fog uniform block, std140. Each table entry is the factor where its stretch of depth starts
 // and where it ends; the end equals the next entry's start, and the shader interpolates between
@@ -531,6 +537,7 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
     VkPipeline bound = VK_NULL_HANDLE;
     for (const Item& item : items) {
         const Polygon& p = *item.poly;
+        const auto sprite = frame_sprites_.find(p.first);
         PipelineKey key{};
         key.depth_mode = isp_depth_mode(p.isp) & 7u;
         // A translucent surface tests depth but does not write it: writing would hide surfaces
@@ -557,7 +564,6 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         // A polygon whose texture could not be decoded draws untextured rather than not at all:
         // a flat shape in the right place says more during bring-up than a hole.
         VkDescriptorSet set = VK_NULL_HANDLE;
-        const auto sprite = frame_sprites_.find(p.first);
         if (sprite != frame_sprites_.end()) {
             set = sprite->second.set;
         } else if (pcw_texture(p.pcw)) {
@@ -584,8 +590,19 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         }
         if (set) {
             push.mode = static_cast<std::int32_t>(tsp_shading_instruction(p.tsp)) | 4;
-            if (sprite != frame_sprites_.end() && textures_.scaled_sprites_are_premultiplied())
-                push.mode |= 1024;
+            if (sprite != frame_sprites_.end()) {
+                if (textures_.scaled_sprites_are_premultiplied())
+                    push.mode |= 1024;
+                const auto& binding = sprite->second;
+                if (std::ranges::any_of(binding.skip_texels, [](auto bits) { return bits != 0; })) {
+                    push.mode |= 2048;
+                    push.texture_uv_bounds[0] = binding.u0;
+                    push.texture_uv_bounds[1] = binding.v0;
+                    push.texture_uv_bounds[2] = binding.u1;
+                    push.texture_uv_bounds[3] = binding.v1;
+                    push.sprite_skip = binding.skip_texels;
+                }
+            }
             if (tsp_ignore_texture_alpha(p.tsp))
                 push.mode |= 8;
             ++textured_polygons;
