@@ -506,7 +506,8 @@ void TextureCache::clear_scaled_sprites() {
 }
 
 bool TextureCache::bind_image(Entry& entry) {
-    VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    VkDescriptorSetAllocateInfo allocate{};
+    allocate.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
     allocate.descriptorPool = pool_;
     allocate.descriptorSetCount = 1;
     allocate.pSetLayouts = &layout_;
@@ -514,7 +515,8 @@ bool TextureCache::bind_image(Entry& entry) {
         return false;
     VkDescriptorImageInfo image{entry.sampler, entry.view,
                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    VkWriteDescriptorSet write{};
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     write.dstSet = entry.set;
     write.descriptorCount = 1;
     write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -570,7 +572,8 @@ bool TextureCache::create_sprite_filter_resources() {
         {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
     };
-    VkDescriptorSetLayoutCreateInfo layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    VkDescriptorSetLayoutCreateInfo layout{};
+    layout.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     layout.bindingCount = 2;
     layout.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(dev, &layout, nullptr, &sprite_layout_) != VK_SUCCESS)
@@ -579,14 +582,16 @@ bool TextureCache::create_sprite_filter_resources() {
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSpriteImages},
         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kMaxSpriteImages},
     };
-    VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    VkDescriptorPoolCreateInfo pool{};
+    pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pool.maxSets = kMaxSpriteImages;
     pool.poolSizeCount = 2;
     pool.pPoolSizes = sizes;
     if (vkCreateDescriptorPool(dev, &pool, nullptr, &sprite_pool_) != VK_SUCCESS)
         return false;
     const VkPushConstantRange constants{VK_SHADER_STAGE_COMPUTE_BIT, 0, 3 * sizeof(std::uint32_t)};
-    VkPipelineLayoutCreateInfo pipeline_layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    VkPipelineLayoutCreateInfo pipeline_layout{};
+    pipeline_layout.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     pipeline_layout.setLayoutCount = 1;
     pipeline_layout.pSetLayouts = &sprite_layout_;
     pipeline_layout.pushConstantRangeCount = 1;
@@ -597,13 +602,15 @@ bool TextureCache::create_sprite_filter_resources() {
 
 VkPipeline TextureCache::create_sprite_pipeline(std::uint32_t scale) const {
     const auto dev = ctx_->device();
-    VkShaderModuleCreateInfo code{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    VkShaderModuleCreateInfo code{};
+    code.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     code.codeSize = sizeof sprite_xbrz_comp;
     code.pCode = sprite_xbrz_comp;
     VkShaderModule module = VK_NULL_HANDLE;
     if (vkCreateShaderModule(dev, &code, nullptr, &module) != VK_SUCCESS)
         return VK_NULL_HANDLE;
-    VkComputePipelineCreateInfo pipeline{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    VkComputePipelineCreateInfo pipeline{};
+    pipeline.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
     const VkSpecializationMapEntry factor_entry{0, 0, sizeof scale};
     const VkSpecializationInfo specialization{1, &factor_entry, sizeof scale, &scale};
     pipeline.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -659,7 +666,8 @@ TextureCache::SpriteScaleResult TextureCache::scale_sprite(VkCommandBuffer cmd, 
         return {VK_NULL_HANDLE, SpriteFallback::StagingAllocation, bytes};
     std::memcpy(mapped, pixels.data(), pixels.size_bytes());
 
-    VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    VkDescriptorSetAllocateInfo allocate{};
+    allocate.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
     allocate.descriptorPool = sprite_pool_;
     allocate.descriptorSetCount = 1;
     allocate.pSetLayouts = &sprite_layout_;
@@ -698,7 +706,8 @@ TextureCache::SpriteScaleResult TextureCache::scale_sprite(VkCommandBuffer cmd, 
     writes[1].pImageInfo = &dst;
     vkUpdateDescriptorSets(dev, 2, writes, 0, nullptr);
 
-    VkImageMemoryBarrier image{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    VkImageMemoryBarrier image{};
+    image.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     image.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     image.newLayout = VK_IMAGE_LAYOUT_GENERAL;
     image.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
