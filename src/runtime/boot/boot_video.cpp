@@ -261,8 +261,8 @@ bool Live::start(unsigned scale_steps, bool validation, const std::string& title
     imgui.init(window);
     renderer.textures().set_texture_transform([&patches](const render::TextureInfo& texture,
                                                          std::uint64_t content_hash,
-                                                         std::span<std::uint32_t> pixels) {
-        patches.on_texture_decoded(texture, content_hash, pixels);
+                                                         std::span<std::uint32_t> texels) {
+        patches.on_texture_decoded(texture, content_hash, texels);
     });
     renderer.set_memory(vram_.data(), vram_.size(), nullptr,
                         dream::render::PaletteFormat::Argb1555);
@@ -393,7 +393,8 @@ bool Live::render(VideoRender& job) {
             const auto actual_width = draw_image->width();
             const auto integer_width = actual_width - actual_width % kGuestWidth;
             if (actual_width != integer_width)
-                geometry.integer_texture_step = static_cast<float>(actual_width) / integer_width;
+                geometry.integer_texture_step =
+                    static_cast<float>(actual_width) / static_cast<float>(integer_width);
         }
     }
     auto& image = *draw_image;
