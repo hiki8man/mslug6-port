@@ -12,7 +12,7 @@ The port already supports a full playthrough, and development is ongoing.
 
 - **Static recompilation** of the game's SH-4 code to C++20 at build time, with Atomiswave hardware emulation and Vulkan PVR rendering.
 - **MAME-style settings menu (`Tab`)** for input, video, arcade settings, and patches, with English, Simplified Chinese, and Traditional Chinese interfaces. [Arcade settings guide](docs/atomiswave.md#arcade-settings)
-- **Video settings** include Original, ScaleNxPlus 3×, xBrz, and optional 448p overscan cropping. ScaleNxPlus 3× is a fixed GPU sprite filter with integer internal rendering and linear window scaling. xBrz automatically selects a GPU sprite scaling factor from 2× to 6× based on the viewport and internal resolution. [Sprite filter details](docs/runtime-render.md#metal-slug-6-sprite-filters)
+- **Video settings** include Original, ScaleNxPlus, xBrz, and optional 448p overscan cropping. ScaleNxPlus scales sprites on the GPU at 2× for 1× internal rendering and at 4× for higher integer internal resolutions. The finished frame is scaled linearly to the window. xBrz automatically selects a GPU sprite scaling factor from 2× to 6× based on the viewport and internal resolution. [Sprite filter details](docs/runtime-render.md#metal-slug-6-sprite-filters)
 - **Window shortcuts** include Pause (`~`) and the frame-rate and emulation-speed display (`F10`).
 - **`config.toml`** stores interface language, video settings, input bindings, and patch preferences. It automatically imports legacy `patches.toml` and `bindings.txt` when needed.
 - **Runtime patches**
@@ -123,6 +123,6 @@ Licensed under **GPL-2.0** (see [LICENSE](LICENSE)). See [docs/THIRD-PARTY.md](d
 - **[DEmul](https://www.emulation64.com/files/info/835/k/)** — A Dreamcast and Atomiswave emulator used as a reference for comparing Metal Slug 6 audio playback.
 - **[nullDC](https://github.com/skmp/nullDC-v1)** — An early Dreamcast emulator used as a reference for AICA audio emulation.
 - **[kofxi-port](https://github.com/LetramChi/kofxi-port) (LetramChi)** — An independent Atomiswave static recompilation port of The King of Fighters XI.
-- **Andrea Mazzoleni** for the Scale3x rules and **Hawkynt** for the ScaleNxPlus reference implementation. [Scale3x](https://www.scale2x.it/algorithm) · [ScaleNxPlus](https://github.com/Hawkynt/C--FrameworkExtensions/blob/89c3f77fb80bef1b0b5c37e44e638816a03d6541/System.Drawing.Extensions/ColorProcessing/Resizing/Rescalers/ScaleNxPlus.cs)
+- **Andrea Mazzoleni** for the Scale2x rules and **Hawkynt** for the ScaleNxPlus reference implementation. [Scale2x](https://www.scale2x.it/algorithm) · [ScaleNxPlus](https://github.com/Hawkynt/C--FrameworkExtensions/blob/89c3f77fb80bef1b0b5c37e44e638816a03d6541/System.Drawing.Extensions/ColorProcessing/Resizing/Rescalers/ScaleNxPlus.cs)
 - **The DeSmuME team and Hyllian** for the xBRZ texture shaders adapted from PPSSPP, and **Zenju** for the xBRZ algorithm and corner coverage weights. [Shader and scaler attribution](docs/THIRD-PARTY.md#vendored-dependencies)
 - **GSC2007** — For the [Rev. 3 SOCD handling](src/runtime/boot/boot_socd.h) for simultaneous opposite cardinal directions. It gives the last direction priority and inserts one neutral frame when reversing directions.

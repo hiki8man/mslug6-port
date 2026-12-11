@@ -18,7 +18,7 @@
 
 namespace dream::render::vk {
 
-enum class VideoFilter { Original, ScaleNxPlus3x, SpriteXbrzAuto };
+enum class VideoFilter { Original, ScaleNxPlus, SpriteXbrzAuto };
 
 constexpr bool uses_sprite_tags(VideoFilter filter) noexcept {
     return filter != VideoFilter::Original;

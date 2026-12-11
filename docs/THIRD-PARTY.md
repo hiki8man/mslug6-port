@@ -43,9 +43,10 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Vendored dependencies
 
-- `src/render/shaders/sprite_scale_nx_plus.comp` implements the Scale3x pixel selection rules with
-  ScaleNxPlus subpixel interpolation. It blends premultiplied RGBA and stores straight RGBA
-  for point sampling during sprite draws. [Scale3x algorithm](https://www.scale2x.it/algorithm) · [ScaleNxPlus reference](https://github.com/Hawkynt/C--FrameworkExtensions/blob/89c3f77fb80bef1b0b5c37e44e638816a03d6541/System.Drawing.Extensions/ColorProcessing/Resizing/Rescalers/ScaleNxPlus.cs)
+- `src/render/shaders/sprite_scale_nx_plus.comp` implements the Scale2x pixel selection rules with
+  ScaleNxPlus subpixel interpolation. Its 4× path adds a classic Scale2x step before Plus.
+  It blends premultiplied RGBA and stores straight RGBA for point sampling during sprite draws.
+  [Scale2x algorithm](https://www.scale2x.it/algorithm) · [ScaleNxPlus reference](https://github.com/Hawkynt/C--FrameworkExtensions/blob/89c3f77fb80bef1b0b5c37e44e638816a03d6541/System.Drawing.Extensions/ColorProcessing/Resizing/Rescalers/ScaleNxPlus.cs)
 - `src/render/shaders/sprite_xbrz.comp` uses the GPL-2.0-or-later
   [PPSSPP 2×](https://github.com/hrydgard/ppsspp/blob/master/assets/shaders/tex_2xbrz.csh) and
   [4× texture shaders](https://github.com/hrydgard/ppsspp/blob/master/assets/shaders/tex_4xbrz.csh)

@@ -527,11 +527,8 @@ bool TextureCache::bind_image(Entry& entry) {
 }
 
 bool TextureCache::prepare_sprite_filter(SpriteFilter filter, unsigned scale) {
-    const bool scale_nx_plus = filter == SpriteFilter::ScaleNxPlus3x;
-    const unsigned min_scale = scale_nx_plus ? kScaleNxPlusScale : 2u;
-    if (scale_nx_plus)
-        scale = kScaleNxPlusScale;
-    if (!ctx_ || scale < 2 || scale > 6)
+    const bool scale_nx_plus = filter == SpriteFilter::ScaleNxPlus;
+    if (!ctx_ || scale < 2 || scale > 6 || (scale_nx_plus && scale != 2 && scale != 4))
         return false;
     if (!sprite_resources_attempted_) {
         sprite_resources_attempted_ = true;
@@ -541,8 +538,9 @@ bool TextureCache::prepare_sprite_filter(SpriteFilter filter, unsigned scale) {
     if (!sprite_pipeline_layout_)
         return false;
 
+    const unsigned min_scale = scale_nx_plus ? scale : 2u;
     for (; scale >= min_scale; --scale) {
-        auto& pipeline = scale_nx_plus ? sprite_pipelines_.front() : sprite_pipelines_[scale - 1];
+        auto& pipeline = sprite_pipelines_[scale_nx_plus ? scale / 2 - 1 : scale];
         if (!pipeline.attempted) {
             pipeline.attempted = true;
             pipeline.handle = create_sprite_pipeline(filter, scale);
@@ -609,7 +607,7 @@ VkPipeline TextureCache::create_sprite_pipeline(SpriteFilter filter, std::uint32
     const auto dev = ctx_->device();
     VkShaderModuleCreateInfo code{};
     code.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    const bool scale_nx_plus = filter == SpriteFilter::ScaleNxPlus3x;
+    const bool scale_nx_plus = filter == SpriteFilter::ScaleNxPlus;
     code.codeSize = scale_nx_plus ? sizeof sprite_scale_nx_plus_comp : sizeof sprite_xbrz_comp;
     code.pCode = scale_nx_plus ? sprite_scale_nx_plus_comp : sprite_xbrz_comp;
     VkShaderModule module = VK_NULL_HANDLE;
@@ -623,7 +621,7 @@ VkPipeline TextureCache::create_sprite_pipeline(SpriteFilter filter, std::uint32
     pipeline.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     pipeline.stage.module = module;
     pipeline.stage.pName = "main";
-    pipeline.stage.pSpecializationInfo = scale_nx_plus ? nullptr : &specialization;
+    pipeline.stage.pSpecializationInfo = &specialization;
     pipeline.layout = sprite_pipeline_layout_;
     VkPipeline handle = VK_NULL_HANDLE;
     const auto result =

@@ -29,7 +29,7 @@ struct VideoFilterOption {
 
 constexpr std::array kVideoFilters{
     VideoFilterOption{VideoFilter::Original, "original", "video.filter_original"},
-    VideoFilterOption{VideoFilter::ScaleNxPlus3x, "scale_nx_plus_3x", "video.filter_scale_nx_plus"},
+    VideoFilterOption{VideoFilter::ScaleNxPlus, "scale_nx_plus", "video.filter_scale_nx_plus"},
     VideoFilterOption{VideoFilter::SpriteXbrzAuto, "sprite_xbrz_auto", "video.filter_sprite_xbrz"},
 };
 
@@ -408,8 +408,8 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
                 const auto found = std::ranges::find(kVideoFilters, key, &VideoFilterOption::key);
                 if (found != kVideoFilters.end())
                     saved_filter = found->mode;
-                else if (key == "scale2x" || key == "scale_hq_2x")
-                    saved_filter = VideoFilter::ScaleNxPlus3x;
+                else if (key == "scale_nx_plus_3x" || key == "scale2x" || key == "scale_hq_2x")
+                    saved_filter = VideoFilter::ScaleNxPlus;
                 else if (key == "sprite_linear")
                     saved_filter = VideoFilter::Original;
             } else if (k == "sprite_xbrz_auto") {
@@ -434,7 +434,7 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
     else if (legacy_xbrz.value_or(legacy_xbrz_2x))
         video_filter_ = VideoFilter::SpriteXbrzAuto;
     else
-        video_filter_ = legacy_scale_hq ? VideoFilter::ScaleNxPlus3x : VideoFilter::Original;
+        video_filter_ = legacy_scale_hq ? VideoFilter::ScaleNxPlus : VideoFilter::Original;
     for (auto& item : patches_) {
         if (!item.menu.live)
             item.enabled = item.menu.configured_value(settings).value_or(item.enabled);

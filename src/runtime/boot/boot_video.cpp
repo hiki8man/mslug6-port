@@ -378,14 +378,13 @@ bool Live::render(VideoRender& job) {
             }
         }
         if (uses_sprite_tags(requested_filter) && !job.sprite_groups.empty()) {
-            using render::vk::TextureCache;
-            using SpriteFilter = TextureCache::SpriteFilter;
+            using SpriteFilter = render::vk::TextureCache::SpriteFilter;
+            const auto plus_scale = draw_image->width() >= 2 * kGuestWidth ? 4u : 2u;
             requested_sprite_level =
                 xbrz_requested
                     ? render::sprite_xbrz_scale(viewport, draw_image->width(), kGuestWidth)
-                    : TextureCache::kScaleNxPlusScale;
-            const auto algorithm =
-                xbrz_requested ? SpriteFilter::Xbrz : SpriteFilter::ScaleNxPlus3x;
+                    : plus_scale;
+            const auto algorithm = xbrz_requested ? SpriteFilter::Xbrz : SpriteFilter::ScaleNxPlus;
             renderer.filter_sprites =
                 renderer.textures().prepare_sprite_filter(algorithm, requested_sprite_level);
             if (!renderer.filter_sprites)
@@ -820,8 +819,8 @@ void Live::capture(const VideoState& display) {
                 status = target.requested_sprite_level ? "pipeline_unavailable" : "no_tagged_draws";
             using render::vk::VideoFilter;
             const char* filter_name = "Sprite filter";
-            if (target.sprite_filter == VideoFilter::ScaleNxPlus3x)
-                filter_name = "ScaleNxPlus 3x";
+            if (target.sprite_filter == VideoFilter::ScaleNxPlus)
+                filter_name = "ScaleNxPlus";
             else if (target.sprite_filter == VideoFilter::SpriteXbrzAuto)
                 filter_name = "xBRZ";
             std::fprintf(f,
