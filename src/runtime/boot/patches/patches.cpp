@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -104,6 +105,11 @@ std::vector<PatchMenuEntry> Patches::menu_entries() const {
     return entries;
 }
 
+bool Patches::requires_full_height() const {
+    return std::ranges::any_of(patches_,
+                               [](const auto& patch) { return patch->requires_full_height(); });
+}
+
 void Patches::request_live_change(std::string_view key, bool enabled) {
     for (const auto& [patch, last] : live_patches_) {
         if (patch->key() == key) {
@@ -156,9 +162,9 @@ std::vector<RenderBackgroundPatch> Patches::capture_render_background(System& sy
 
 void Patches::on_render_background(std::span<const RenderBackgroundPatch> captured,
                                    render::Frame& frame, const render::Polygon& background,
-                                   const render::vk::Renderer& renderer) {
+                                   const render::vk::Renderer& renderer, bool show_overscan) {
     for (const auto& [patch, state] : captured)
-        patch->on_render_background(state, frame, background, renderer);
+        patch->on_render_background(state, frame, background, renderer, show_overscan);
 }
 
 void Patches::on_run_stopped(System& sys) {

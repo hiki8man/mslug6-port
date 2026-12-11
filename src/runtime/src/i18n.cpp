@@ -129,6 +129,7 @@ constexpr BuiltinRow kBuiltin[] = {
     {"video.filter_scale_nx_plus", "ScaleNxPlus", "ScaleNxPlus", "ScaleNxPlus"},
     {"video.filter_sprite_xbrz", "xBrz", "xBrz", "xBrz"},
     {"video.crop_448p", "Crop to 448p", "裁剪画面为448p", "裁剪畫面為448p"},
+    {"video.crop_448p_locked", "Locked to 480p", "锁定为 480p", "鎖定為 480p"},
     {"video.hint", "←/→/Enter Toggle   Esc Back", "←/→/Enter 开关   Esc 返回上一级",
      "←/→/Enter 開關   Esc 返回上一層"},
 
@@ -172,6 +173,7 @@ constexpr BuiltinRow kBuiltin[] = {
      "強制開啟最大亮度"},
     {"patch.stage_2_boss_sky", "Stage 2 Boss Sky Fix", "第二关 Boss 天空修复",
      "第二關 Boss 天空修正"},
+    {"patch.remove_overscan_bars", "Remove Black Borders", "去除黑边", "去除黑邊"},
     {"patch.debug_menu", "Debug Menu", "调试菜单", "除錯選單"},
     {"patch.loading_optimization", "Loading Optimization", "加载优化", "載入最佳化"},
     {"patch.fast_section_112", "1-1-2 Map Preload", "1-1-2 地图预加载", "1-1-2 地圖預載"},

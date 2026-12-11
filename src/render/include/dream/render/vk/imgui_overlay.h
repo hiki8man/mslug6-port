@@ -66,6 +66,7 @@ public:
     void set_arcade_settings(std::span<const ArcadeSettingEntry> entries);
     void sync_arcade_settings(std::span<const ArcadeSettingState> states);
     bool crop_448p() const;
+    void set_crop_448p_locked(bool locked);
     VideoFilter video_filter() const;
     void set_sprite_filters_available(bool available);
     void set_config_path(std::string path);
@@ -132,6 +133,7 @@ private:
     std::size_t arcade_selection_ = 0;
     std::uint64_t arcade_revision_ = 0;
     bool crop_448p_ = false;
+    bool crop_448p_locked_ = false;
     VideoFilter video_filter_ = VideoFilter::Original;
     bool sprite_filters_available_ = false;
     bool patches_dirty_notice_ = false;

@@ -197,6 +197,7 @@ private:
     std::shared_ptr<const VideoPages> vram_pages_;
     unsigned pending_requests_ = 0;
     unsigned fixed_scale_steps_ = 0;
+    bool force_full_height_ = false;
     dream::render::vk::VideoFilter video_filter_ = dream::render::vk::VideoFilter::Original;
     std::array<RenderedTarget, dream::render::vk::Presenter::kMaxExternalViews> targets_;
     dream::render::vk::Offscreen scratch_;

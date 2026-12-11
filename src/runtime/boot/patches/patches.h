@@ -37,6 +37,7 @@ struct PatchOptions {
     std::string_view game_id;
     bool atomiswave;
     bool accurate_load;
+    bool window_presentation = false;
 };
 
 class Patch;
@@ -55,6 +56,7 @@ public:
     bool configure(const std::filesystem::path& game_config, const PatchOptions& options,
                    std::string& error);
     std::vector<PatchMenuEntry> menu_entries() const;
+    bool requires_full_height() const;
     void request_live_change(std::string_view key, bool enabled);
     void sync_live_values(System& sys, const std::function<void(std::string_view, bool)>& changed);
     void on_machine_ready(System& sys, aw::Machine* atomiswave);
@@ -66,7 +68,7 @@ public:
     std::vector<RenderBackgroundPatch> capture_render_background(System& sys) const;
     static void on_render_background(std::span<const RenderBackgroundPatch> captured,
                                      render::Frame& frame, const render::Polygon& background,
-                                     const render::vk::Renderer& renderer);
+                                     const render::vk::Renderer& renderer, bool show_overscan);
     void on_run_stopped(System& sys);
 
 private:

@@ -108,7 +108,7 @@ public:
 
     void on_render_background(std::uint32_t brightness, render::Frame& frame,
                               const render::Polygon& background,
-                              const render::vk::Renderer& renderer) const override {
+                              const render::vk::Renderer& renderer, bool) const override {
         if (background.pcw != 2 || background.tsp != 0x208004c0)
             return;
 

@@ -95,7 +95,8 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
     }
     Patches patches(profile_matches && cfg.atomiswave ? game.patches
                                                       : std::span<const PatchFactory>{});
-    const PatchOptions patch_options{cfg.id, cfg.atomiswave.has_value(), opt.accurate_load};
+    const PatchOptions patch_options{cfg.id, cfg.atomiswave.has_value(), opt.accurate_load,
+                                     opt.window_mode && !opt.writeback};
     if (!patches.configure(opt.config, patch_options, err)) {
         std::fprintf(stderr, "%s\n", err.c_str());
         return 2;

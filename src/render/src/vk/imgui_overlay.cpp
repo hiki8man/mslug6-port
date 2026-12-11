@@ -358,7 +358,12 @@ bool ImGuiOverlay::capture_pending() const {
 
 bool ImGuiOverlay::crop_448p() const {
     std::lock_guard lock(mutex_);
-    return crop_448p_;
+    return crop_448p_ && !crop_448p_locked_;
+}
+
+void ImGuiOverlay::set_crop_448p_locked(bool locked) {
+    std::lock_guard lock(mutex_);
+    crop_448p_locked_ = locked;
 }
 
 VideoFilter ImGuiOverlay::video_filter() const {
@@ -1192,12 +1197,17 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
                 }
 
                 bool foc_crop = false;
+                ImGui::BeginDisabled(crop_448p_locked_);
                 const bool click_crop =
                     mame_row("##video_crop_448p", dream::i18n::tr("video.crop_448p"), scale,
-                             crop_448p_ ? dream::i18n::tr("ui.on") : dream::i18n::tr("ui.off"),
-                             crop_448p_, &foc_crop);
-                if (click_crop || (foc_crop && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
-                                                ImGui::IsKeyPressed(ImGuiKey_RightArrow)))) {
+                             crop_448p_locked_ ? dream::i18n::tr("video.crop_448p_locked")
+                             : crop_448p_      ? dream::i18n::tr("ui.on")
+                                               : dream::i18n::tr("ui.off"),
+                             crop_448p_ && !crop_448p_locked_, &foc_crop);
+                ImGui::EndDisabled();
+                if (!crop_448p_locked_ &&
+                    (click_crop || (foc_crop && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
+                                                 ImGui::IsKeyPressed(ImGuiKey_RightArrow))))) {
                     crop_448p_ = !crop_448p_;
                     save_config_toml();
                     actions.crop_448p_changed = true;

@@ -259,6 +259,8 @@ bool Live::start(unsigned scale_steps, bool validation, const std::string& title
         return false;
     }
     imgui.init(window);
+    force_full_height_ = patches.requires_full_height();
+    imgui.set_crop_448p_locked(force_full_height_);
     renderer.textures().set_texture_transform([&patches](const render::TextureInfo& texture,
                                                          std::uint64_t content_hash,
                                                          std::span<std::uint32_t> texels) {
@@ -271,9 +273,9 @@ bool Live::start(unsigned scale_steps, bool validation, const std::string& title
 }
 
 void Live::set_crop_448p(bool enabled) {
-    crop_448p = enabled;
-    presenter.crop_448p = enabled;
-    window.set_aspect_ratio(kGuestWidth, enabled ? 448u : kGuestHeight);
+    crop_448p = enabled && !force_full_height_;
+    presenter.crop_448p = crop_448p;
+    window.set_aspect_ratio(kGuestWidth, crop_448p ? 448u : kGuestHeight);
 }
 
 void Live::select_vram(const std::shared_ptr<const VideoPages>& pages) {
@@ -320,14 +322,6 @@ bool Live::render(VideoRender& job) {
     if (has_background)
         ++backgrounds;
 
-    std::function<void()> textures_ready;
-    if (has_background && !job.background_patches.empty()) {
-        textures_ready = [&] {
-            const auto& opaque =
-                frame.lists[static_cast<unsigned>(dream::render::ListType::Opaque)];
-            Patches::on_render_background(job.background_patches, frame, opaque.front(), renderer);
-        };
-    }
     if (std::getenv("DREAM_TA_SIZE_TRACE"))
         std::fprintf(stderr, "render f=%llu words=%zu polys=%zu verts=%zu first=%08x %08x %08x\n",
                      (unsigned long long)job.state.frame, stream.size(), frame.polygon_count(),
@@ -346,6 +340,17 @@ bool Live::render(VideoRender& job) {
     const bool to_texture = (regs[0x060 / 4] & 0x01000000u) != 0;
     RenderedTarget* slot =
         valid_target && !to_texture ? &target_for_write(target.address, display.address) : nullptr;
+    std::function<void()> textures_ready;
+    if (has_background && !job.background_patches.empty()) {
+        const bool show_overscan = slot && target.width == kGuestWidth &&
+                                   target.height == kGuestHeight && !crop_448p && !job.writeback;
+        textures_ready = [&, show_overscan] {
+            const auto& opaque =
+                frame.lists[static_cast<unsigned>(dream::render::ListType::Opaque)];
+            Patches::on_render_background(job.background_patches, frame, opaque.front(), renderer,
+                                          show_overscan);
+        };
+    }
     using render::vk::VideoFilter;
     const auto requested_filter = video_filter_;
     const bool xbrz_requested = requested_filter == VideoFilter::SpriteXbrzAuto;

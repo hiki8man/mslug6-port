@@ -13,6 +13,7 @@ public:
 
     // Return the effective setting after applying the run options.
     virtual bool configure(bool enabled, const PatchOptions& options) = 0;
+    virtual bool requires_full_height() const { return false; }
     virtual void request_live_change(bool) {}
     virtual std::optional<bool> live_value(System&) const { return std::nullopt; }
     virtual void on_machine_ready(System&, aw::Machine*) {}
@@ -27,7 +28,7 @@ public:
         return std::nullopt;
     }
     virtual void on_render_background(std::uint32_t, render::Frame&, const render::Polygon&,
-                                      const render::vk::Renderer&) const {}
+                                      const render::vk::Renderer&, bool) const {}
     virtual void on_run_stopped(System&) {}
 
 protected:
