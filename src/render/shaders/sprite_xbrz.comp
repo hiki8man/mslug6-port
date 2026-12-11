@@ -1,6 +1,6 @@
 #version 450
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Adapted from PPSSPP assets/shaders/tex_2xbrz.csh and tex_4xbrz.csh. See THIRD-PARTY.md.
+// Edge classification adapted from PPSSPP's GPU xBRZ shaders. See THIRD-PARTY.md.
 
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(constant_id = 0) const uint output_scale = 2u;
@@ -56,8 +56,8 @@ vec4 readInput(uvec2 coord) {
 	return readColorf(uvec2(clamp(ivec2(coord), ivec2(0), ivec2(params.width, params.height) - 1)));
 }
 
-// xBRZ coverage in a canonical bottom-right corner. Other corners rotate
-// the same neighbour tests and coverage into place.
+// Zenju's xBRZ Scaler2x through Scaler6x use these coverage masks for the bottom-right
+// corner. The other corners use rotations of the same masks.
 const int COVERAGE_NONE = 0;
 const int COVERAGE_ROUND = 1;
 const int COVERAGE_DIAGONAL = 2;
@@ -70,34 +70,36 @@ float coverageShallow(ivec2 p, int last) {
 }
 
 float cornerCoverage(int mode, ivec2 p, int last) {
-    int sum = p.x + p.y;
+    const int size = int(output_scale);
+    const int sum = p.x + p.y;
     switch (mode) {
-    case COVERAGE_ROUND:
-        if (output_scale == 3u) return sum == 4 ? 0.45 : 0.0;
-        if (output_scale == 5u) {
-            if (sum == 8) return 0.86;
-            return sum == 7 ? 0.23 : 0.0;
-        }
-        if (sum == 10) return 0.97;
-        if (sum == 9) return 0.42;
-        if (sum == 8 && max(p.x, p.y) == 5) return 0.06;
+    case COVERAGE_ROUND: {
+        const float tip[5] = float[](0.21, 0.45, 0.68, 0.86, 0.97);
+        const float adjacent[5] = float[](0.0, 0.0, 0.09, 0.23, 0.42);
+        if (sum == 2 * last) return tip[size - 2];
+        if (sum == 2 * last - 1) return adjacent[size - 2];
+        if (size == 6 && sum == 2 * last - 2 && max(p.x, p.y) == last) return 0.06;
         return 0.0;
-    case COVERAGE_DIAGONAL:
-        if (output_scale != 6u) {
-            // Odd output sizes have two partially covered diagonals.
-            int first = last + last / 2;
-            if (sum < first) return 0.0;
-            if (sum == first) return 0.125;
-            if (sum == first + 1) return 0.875;
-            return 1.0;
-        }
-        return clamp(0.5 * float(sum - 7), 0.0, 1.0);
+    }
+    case COVERAGE_DIAGONAL: {
+        const int distance = sum - (last + size / 2);
+        if ((size & 1) == 0)
+            return clamp(0.5 * float(distance + 1), 0.0, 1.0);
+        // Odd sizes have two partially covered diagonals.
+        if (distance < 0) return 0.0;
+        if (distance == 0) return 0.125;
+        if (distance == 1) return 0.875;
+        return 1.0;
+    }
     case COVERAGE_SHALLOW:
         return coverageShallow(p, last);
     case COVERAGE_STEEP:
         return coverageShallow(p.yx, last);
     case COVERAGE_BOTH:
-        if (output_scale == 5u && p == ivec2(3, 3)) return 2.0 / 3.0;
+        // These junction texels have their own weights in the combined masks.
+        if (size == 2 && p == ivec2(1)) return 5.0 / 6.0;
+        if (size == 4 && p == ivec2(2)) return 1.0 / 3.0;
+        if (size == 5 && p == ivec2(3)) return 2.0 / 3.0;
         return max(coverageShallow(p, last), coverageShallow(p.yx, last));
     default:
         return 0.0;
@@ -286,133 +288,7 @@ void applyScaling(uvec2 origxy) {
 		blendResult[0] = ((dist_05_07 < dist_06_00) && (v[0] != v[5]) && (v[0] != v[7])) ? ((dominantGradient) ? BLEND_DOMINANT : BLEND_NORMAL) : BLEND_NONE;
 	}
 
-    if (output_scale == 3u || output_scale >= 5u) {
-        writeScaledPixel(origxy, src, v, blendResult);
-        return;
-    }
-
-	vec4 dst[16];
-	dst[ 0] = premultiply(src[0]);
-	dst[ 1] = premultiply(src[0]);
-	dst[ 2] = premultiply(src[0]);
-	dst[ 3] = premultiply(src[0]);
-	dst[ 4] = premultiply(src[0]);
-	dst[ 5] = premultiply(src[0]);
-	dst[ 6] = premultiply(src[0]);
-	dst[ 7] = premultiply(src[0]);
-	dst[ 8] = premultiply(src[0]);
-	dst[ 9] = premultiply(src[0]);
-	dst[10] = premultiply(src[0]);
-	dst[11] = premultiply(src[0]);
-	dst[12] = premultiply(src[0]);
-	dst[13] = premultiply(src[0]);
-	dst[14] = premultiply(src[0]);
-	dst[15] = premultiply(src[0]);
-
-	// Scale pixel
-	if (IsBlendingNeeded(blendResult) == true) {
-		float dist_01_04 = DistYCbCr(src[1], src[4]);
-		float dist_03_08 = DistYCbCr(src[3], src[8]);
-		bool haveShallowLine = (STEEP_DIRECTION_THRESHOLD * dist_01_04 <= dist_03_08) && (v[0] != v[4]) && (v[5] != v[4]);
-		bool haveSteepLine   = (STEEP_DIRECTION_THRESHOLD * dist_03_08 <= dist_01_04) && (v[0] != v[8]) && (v[7] != v[8]);
-		bool needBlend = (blendResult[2] != BLEND_NONE);
-		bool doLineBlend = (  blendResult[2] >= BLEND_DOMINANT ||
-			((blendResult[1] != BLEND_NONE && !IsPixEqual(src[0], src[4])) ||
-			(blendResult[3] != BLEND_NONE && !IsPixEqual(src[0], src[8])) ||
-			(IsPixEqual(src[4], src[3]) && IsPixEqual(src[3], src[2]) && IsPixEqual(src[2], src[1]) && IsPixEqual(src[1], src[8]) && IsPixEqual(src[0], src[2]) == false) ) == false );
-
-		vec4 blendPix = premultiply(( DistYCbCr(src[0], src[1]) <= DistYCbCr(src[0], src[3]) ) ? src[1] : src[3]);
-		dst[ 2] = mix(dst[ 2], blendPix, (needBlend && doLineBlend) ? ((haveShallowLine) ? ((haveSteepLine) ? 1.0/3.0 : 0.25) : ((haveSteepLine) ? 0.25 : 0.00)) : 0.00);
-		dst[ 9] = mix(dst[ 9], blendPix, (needBlend && doLineBlend && haveSteepLine) ? 0.25 : 0.00);
-		dst[10] = mix(dst[10], blendPix, (needBlend && doLineBlend && haveSteepLine) ? 0.75 : 0.00);
-		dst[11] = mix(dst[11], blendPix, (needBlend) ? ((doLineBlend) ? ((haveSteepLine) ? 1.00 : ((haveShallowLine) ? 0.75 : 0.50)) : 0.08677704501) : 0.00);
-		dst[12] = mix(dst[12], blendPix, (needBlend) ? ((doLineBlend) ? 1.00 : 0.6848532563) : 0.00);
-		dst[13] = mix(dst[13], blendPix, (needBlend) ? ((doLineBlend) ? ((haveShallowLine) ? 1.00 : ((haveSteepLine) ? 0.75 : 0.50)) : 0.08677704501) : 0.00);
-		dst[14] = mix(dst[14], blendPix, (needBlend && doLineBlend && haveShallowLine) ? 0.75 : 0.00);
-		dst[15] = mix(dst[15], blendPix, (needBlend && doLineBlend && haveShallowLine) ? 0.25 : 0.00);
-
-		dist_01_04 = DistYCbCr(src[7], src[2]);
-		dist_03_08 = DistYCbCr(src[1], src[6]);
-		haveShallowLine = (STEEP_DIRECTION_THRESHOLD * dist_01_04 <= dist_03_08) && (v[0] != v[2]) && (v[3] != v[2]);
-		haveSteepLine   = (STEEP_DIRECTION_THRESHOLD * dist_03_08 <= dist_01_04) && (v[0] != v[6]) && (v[5] != v[6]);
-		needBlend = (blendResult[1] != BLEND_NONE);
-		doLineBlend = (  blendResult[1] >= BLEND_DOMINANT ||
-			!((blendResult[0] != BLEND_NONE && !IsPixEqual(src[0], src[2])) ||
-			(blendResult[2] != BLEND_NONE && !IsPixEqual(src[0], src[6])) ||
-			(IsPixEqual(src[2], src[1]) && IsPixEqual(src[1], src[8]) && IsPixEqual(src[8], src[7]) && IsPixEqual(src[7], src[6]) && !IsPixEqual(src[0], src[8])) ) );
-
-		blendPix = premultiply(( DistYCbCr(src[0], src[7]) <= DistYCbCr(src[0], src[1]) ) ? src[7] : src[1]);
-		dst[ 1] = mix(dst[ 1], blendPix, (needBlend && doLineBlend) ? ((haveShallowLine) ? ((haveSteepLine) ? 1.0/3.0 : 0.25) : ((haveSteepLine) ? 0.25 : 0.00)) : 0.00);
-		dst[ 6] = mix(dst[ 6], blendPix, (needBlend && doLineBlend && haveSteepLine) ? 0.25 : 0.00);
-		dst[ 7] = mix(dst[ 7], blendPix, (needBlend && doLineBlend && haveSteepLine) ? 0.75 : 0.00);
-		dst[ 8] = mix(dst[ 8], blendPix, (needBlend) ? ((doLineBlend) ? ((haveSteepLine) ? 1.00 : ((haveShallowLine) ? 0.75 : 0.50)) : 0.08677704501) : 0.00);
-		dst[ 9] = mix(dst[ 9], blendPix, (needBlend) ? ((doLineBlend) ? 1.00 : 0.6848532563) : 0.00);
-		dst[10] = mix(dst[10], blendPix, (needBlend) ? ((doLineBlend) ? ((haveShallowLine) ? 1.00 : ((haveSteepLine) ? 0.75 : 0.50)) : 0.08677704501) : 0.00);
-		dst[11] = mix(dst[11], blendPix, (needBlend && doLineBlend && haveShallowLine) ? 0.75 : 0.00);
-		dst[12] = mix(dst[12], blendPix, (needBlend && doLineBlend && haveShallowLine) ? 0.25 : 0.00);
-
-		dist_01_04 = DistYCbCr(src[5], src[8]);
-		dist_03_08 = DistYCbCr(src[7], src[4]);
-		haveShallowLine = (STEEP_DIRECTION_THRESHOLD * dist_01_04 <= dist_03_08) && (v[0] != v[8]) && (v[1] != v[8]);
-		haveSteepLine   = (STEEP_DIRECTION_THRESHOLD * dist_03_08 <= dist_01_04) && (v[0] != v[4]) && (v[3] != v[4]);
-		needBlend = (blendResult[0] != BLEND_NONE);
-		doLineBlend = (  blendResult[0] >= BLEND_DOMINANT ||
-			!((blendResult[3] != BLEND_NONE && !IsPixEqual(src[0], src[8])) ||
-			(blendResult[1] != BLEND_NONE && !IsPixEqual(src[0], src[4])) ||
-			(IsPixEqual(src[8], src[7]) && IsPixEqual(src[7], src[6]) && IsPixEqual(src[6], src[5]) && IsPixEqual(src[5], src[4]) && !IsPixEqual(src[0], src[6])) ) );
-
-		blendPix = premultiply(( DistYCbCr(src[0], src[5]) <= DistYCbCr(src[0], src[7]) ) ? src[5] : src[7]);
-		dst[ 0] = mix(dst[ 0], blendPix, (needBlend && doLineBlend) ? ((haveShallowLine) ? ((haveSteepLine) ? 1.0/3.0 : 0.25) : ((haveSteepLine) ? 0.25 : 0.00)) : 0.00);
-		dst[15] = mix(dst[15], blendPix, (needBlend && doLineBlend && haveSteepLine) ? 0.25 : 0.00);
-		dst[ 4] = mix(dst[ 4], blendPix, (needBlend && doLineBlend && haveSteepLine) ? 0.75 : 0.00);
-		dst[ 5] = mix(dst[ 5], blendPix, (needBlend) ? ((doLineBlend) ? ((haveSteepLine) ? 1.00 : ((haveShallowLine) ? 0.75 : 0.50)) : 0.08677704501) : 0.00);
-		dst[ 6] = mix(dst[ 6], blendPix, (needBlend) ? ((doLineBlend) ? 1.00 : 0.6848532563) : 0.00);
-		dst[ 7] = mix(dst[ 7], blendPix, (needBlend) ? ((doLineBlend) ? ((haveShallowLine) ? 1.00 : ((haveSteepLine) ? 0.75 : 0.50)) : 0.08677704501) : 0.00);
-		dst[ 8] = mix(dst[ 8], blendPix, (needBlend && doLineBlend && haveShallowLine) ? 0.75 : 0.00);
-		dst[ 9] = mix(dst[ 9], blendPix, (needBlend && doLineBlend && haveShallowLine) ? 0.25 : 0.00);
-
-		dist_01_04 = DistYCbCr(src[3], src[6]);
-		dist_03_08 = DistYCbCr(src[5], src[2]);
-		haveShallowLine = (STEEP_DIRECTION_THRESHOLD * dist_01_04 <= dist_03_08) && (v[0] != v[6]) && (v[7] != v[6]);
-		haveSteepLine   = (STEEP_DIRECTION_THRESHOLD * dist_03_08 <= dist_01_04) && (v[0] != v[2]) && (v[1] != v[2]);
-		needBlend = (blendResult[3] != BLEND_NONE);
-		doLineBlend = (  blendResult[3] >= BLEND_DOMINANT ||
-			!((blendResult[2] != BLEND_NONE && !IsPixEqual(src[0], src[6])) ||
-			(blendResult[0] != BLEND_NONE && !IsPixEqual(src[0], src[2])) ||
-			(IsPixEqual(src[6], src[5]) && IsPixEqual(src[5], src[4]) && IsPixEqual(src[4], src[3]) && IsPixEqual(src[3], src[2]) && !IsPixEqual(src[0], src[4])) ) );
-
-		blendPix = premultiply(( DistYCbCr(src[0], src[3]) <= DistYCbCr(src[0], src[5]) ) ? src[3] : src[5]);
-		dst[ 3] = mix(dst[ 3], blendPix, (needBlend && doLineBlend) ? ((haveShallowLine) ? ((haveSteepLine) ? 1.0/3.0 : 0.25) : ((haveSteepLine) ? 0.25 : 0.00)) : 0.00);
-		dst[12] = mix(dst[12], blendPix, (needBlend && doLineBlend && haveSteepLine) ? 0.25 : 0.00);
-		dst[13] = mix(dst[13], blendPix, (needBlend && doLineBlend && haveSteepLine) ? 0.75 : 0.00);
-		dst[14] = mix(dst[14], blendPix, (needBlend) ? ((doLineBlend) ? ((haveSteepLine) ? 1.00 : ((haveShallowLine) ? 0.75 : 0.50)) : 0.08677704501) : 0.00);
-		dst[15] = mix(dst[15], blendPix, (needBlend) ? ((doLineBlend) ? 1.00 : 0.6848532563) : 0.00);
-		dst[ 4] = mix(dst[ 4], blendPix, (needBlend) ? ((doLineBlend) ? ((haveShallowLine) ? 1.00 : ((haveSteepLine) ? 0.75 : 0.50)) : 0.08677704501) : 0.00);
-		dst[ 5] = mix(dst[ 5], blendPix, (needBlend && doLineBlend && haveShallowLine) ? 0.75 : 0.00);
-		dst[ 6] = mix(dst[ 6], blendPix, (needBlend && doLineBlend && haveShallowLine) ? 0.25 : 0.00);
-	}
-
-	// Output Pixel Mapping:
-	//   06|07|08|09
-	//   05|00|01|10
-	//   04|03|02|11
-	//   15|14|13|12
-	ivec2 destXY = ivec2(origxy * output_scale);
-	if (output_scale == 4u) {
-		const int order[16] = int[](6, 7, 8, 9, 5, 0, 1, 10, 4, 3, 2, 11, 15, 14, 13, 12);
-		for (int i = 0; i < 16; ++i)
-			writeColorf(destXY + ivec2(i % 4, i / 4), dst[order[i]]);
-		return;
-	}
-
-	vec4 topLeft = dst[6] + dst[7] + dst[5] + dst[0];
-	vec4 topRight = dst[8] + dst[9] + dst[1] + dst[10];
-	vec4 bottomLeft = dst[4] + dst[3] + dst[15] + dst[14];
-	vec4 bottomRight = dst[2] + dst[11] + dst[13] + dst[12];
-	writeColorf(destXY, topLeft * 0.25);
-	writeColorf(destXY + ivec2(1, 0), topRight * 0.25);
-	writeColorf(destXY + ivec2(0, 1), bottomLeft * 0.25);
-	writeColorf(destXY + ivec2(1, 1), bottomRight * 0.25);
+    writeScaledPixel(origxy, src, v, blendResult);
 }
 
 void main() {
