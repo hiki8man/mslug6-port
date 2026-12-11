@@ -126,6 +126,7 @@ constexpr BuiltinRow kBuiltin[] = {
     // Video settings
     {"video.filter", "Filter", "滤镜", "濾鏡"},
     {"video.filter_original", "Original", "原始", "原始"},
+    {"video.filter_linear_softening", "Linear Softening", "线性柔化", "線性柔化"},
     {"video.filter_scale_nx_plus", "ScaleNxPlus", "ScaleNxPlus", "ScaleNxPlus"},
     {"video.filter_sprite_xbrz", "xBrz", "xBrz", "xBrz"},
     {"video.crop_448p", "Crop to 448p", "裁剪画面为448p", "裁剪畫面為448p"},

@@ -384,12 +384,16 @@ bool Live::render(VideoRender& job) {
         }
         if (uses_sprite_tags(requested_filter) && !job.sprite_groups.empty()) {
             using SpriteFilter = render::vk::TextureCache::SpriteFilter;
-            const auto plus_scale = draw_image->width() >= 2 * kGuestWidth ? 4u : 2u;
+            const auto integer_filter_scale = draw_image->width() >= 2 * kGuestWidth ? 4u : 2u;
             requested_sprite_level =
                 xbrz_requested
                     ? render::sprite_xbrz_scale(viewport, draw_image->width(), kGuestWidth)
-                    : plus_scale;
-            const auto algorithm = xbrz_requested ? SpriteFilter::Xbrz : SpriteFilter::ScaleNxPlus;
+                    : integer_filter_scale;
+            auto algorithm = SpriteFilter::ScaleNxPlus;
+            if (xbrz_requested)
+                algorithm = SpriteFilter::Xbrz;
+            else if (requested_filter == VideoFilter::LinearSoftening)
+                algorithm = SpriteFilter::LinearSoftening;
             renderer.filter_sprites =
                 renderer.textures().prepare_sprite_filter(algorithm, requested_sprite_level);
             if (!renderer.filter_sprites)
@@ -828,6 +832,8 @@ void Live::capture(const VideoState& display) {
                 filter_name = "ScaleNxPlus";
             else if (target.sprite_filter == VideoFilter::SpriteXbrzAuto)
                 filter_name = "xBRZ";
+            else if (target.sprite_filter == VideoFilter::LinearSoftening)
+                filter_name = "Linear Softening";
             std::fprintf(f,
                          "%s: %s, render guest frame %llu, requested LV%u, active LV%u, "
                          "%zu tagged packets, %zu filtered quads, %zu fallback quads\n",

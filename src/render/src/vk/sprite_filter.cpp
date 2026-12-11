@@ -249,6 +249,8 @@ void Renderer::prepare_sprites(VkCommandBuffer upload, const Frame& frame) {
     };
     std::unordered_map<std::uint32_t, std::vector<Part>> groups;
     const auto& translucent = frame.lists[static_cast<unsigned>(ListType::Translucent)];
+    const bool linear_softening =
+        textures_.sprite_filter() == TextureCache::SpriteFilter::LinearSoftening;
     for (const Polygon& p : translucent) {
         if (!p.sprite_group)
             continue;
@@ -258,6 +260,9 @@ void Renderer::prepare_sprites(VkCommandBuffer upload, const Frame& frame) {
             continue;
         }
         const auto* v = frame.vertices.data() + p.first;
+        // The reserve-weapon HUD uses sprite tiles at the fixed screen-space depth.
+        if (linear_softening && v[0].z == 1.0f)
+            continue;
         const XY origin{v[0].x, v[0].y};
         const XY x = XY{v[2].x, v[2].y} - origin;
         const XY y = XY{v[1].x, v[1].y} - origin;

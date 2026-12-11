@@ -29,6 +29,8 @@ struct VideoFilterOption {
 
 constexpr std::array kVideoFilters{
     VideoFilterOption{VideoFilter::Original, "original", "video.filter_original"},
+    VideoFilterOption{VideoFilter::LinearSoftening, "linear_softening",
+                      "video.filter_linear_softening"},
     VideoFilterOption{VideoFilter::ScaleNxPlus, "scale_nx_plus", "video.filter_scale_nx_plus"},
     VideoFilterOption{VideoFilter::SpriteXbrzAuto, "sprite_xbrz_auto", "video.filter_sprite_xbrz"},
 };

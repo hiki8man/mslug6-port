@@ -9,6 +9,7 @@
 
 #include "dream/render/tsp.h"
 
+#include "sprite_linear_softening_comp.h"
 #include "sprite_scale_nx_plus_comp.h"
 #include "sprite_xbrz_comp.h"
 
@@ -527,8 +528,8 @@ bool TextureCache::bind_image(Entry& entry) {
 }
 
 bool TextureCache::prepare_sprite_filter(SpriteFilter filter, unsigned scale) {
-    const bool scale_nx_plus = filter == SpriteFilter::ScaleNxPlus;
-    if (!ctx_ || scale < 2 || scale > 6 || (scale_nx_plus && scale != 2 && scale != 4))
+    const bool xbrz = filter == SpriteFilter::Xbrz;
+    if (!ctx_ || scale < 2 || scale > 6 || (!xbrz && scale != 2 && scale != 4))
         return false;
     if (!sprite_resources_attempted_) {
         sprite_resources_attempted_ = true;
@@ -538,9 +539,10 @@ bool TextureCache::prepare_sprite_filter(SpriteFilter filter, unsigned scale) {
     if (!sprite_pipeline_layout_)
         return false;
 
-    const unsigned min_scale = scale_nx_plus ? scale : 2u;
+    const unsigned min_scale = xbrz ? 2u : scale;
+    auto& pipelines = sprite_pipelines_[static_cast<unsigned>(filter)];
     for (; scale >= min_scale; --scale) {
-        auto& pipeline = sprite_pipelines_[scale_nx_plus ? scale / 2 - 1 : scale];
+        auto& pipeline = pipelines[scale - 2];
         if (!pipeline.attempted) {
             pipeline.attempted = true;
             pipeline.handle = create_sprite_pipeline(filter, scale);
@@ -550,6 +552,7 @@ bool TextureCache::prepare_sprite_filter(SpriteFilter filter, unsigned scale) {
                 // A change in factor or algorithm invalidates the filtered images.
                 clear_scaled_sprites();
                 sprite_pipeline_ = pipeline.handle;
+                sprite_filter_ = filter;
                 sprite_scale_ = scale;
             }
             return true;
@@ -604,12 +607,23 @@ bool TextureCache::create_sprite_filter_resources() {
 }
 
 VkPipeline TextureCache::create_sprite_pipeline(SpriteFilter filter, std::uint32_t scale) const {
+    std::span<const std::uint32_t> shader;
+    switch (filter) {
+        case SpriteFilter::ScaleNxPlus:
+            shader = sprite_scale_nx_plus_comp;
+            break;
+        case SpriteFilter::Xbrz:
+            shader = sprite_xbrz_comp;
+            break;
+        case SpriteFilter::LinearSoftening:
+            shader = sprite_linear_softening_comp;
+            break;
+    }
     const auto dev = ctx_->device();
     VkShaderModuleCreateInfo code{};
     code.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    const bool scale_nx_plus = filter == SpriteFilter::ScaleNxPlus;
-    code.codeSize = scale_nx_plus ? sizeof sprite_scale_nx_plus_comp : sizeof sprite_xbrz_comp;
-    code.pCode = scale_nx_plus ? sprite_scale_nx_plus_comp : sprite_xbrz_comp;
+    code.codeSize = shader.size_bytes();
+    code.pCode = shader.data();
     VkShaderModule module = VK_NULL_HANDLE;
     if (vkCreateShaderModule(dev, &code, nullptr, &module) != VK_SUCCESS)
         return VK_NULL_HANDLE;
@@ -922,11 +936,12 @@ void TextureCache::destroy() {
     g_staging_pool.destroy();
     g_vram_pool.destroy(ctx_->device());
     g_sprite_pool.destroy(ctx_->device());
-    for (auto& pipeline : sprite_pipelines_) {
-        if (pipeline.handle)
-            vkDestroyPipeline(ctx_->device(), pipeline.handle, nullptr);
-        pipeline = {};
-    }
+    for (auto& pipelines : sprite_pipelines_)
+        for (auto& pipeline : pipelines) {
+            if (pipeline.handle)
+                vkDestroyPipeline(ctx_->device(), pipeline.handle, nullptr);
+            pipeline = {};
+        }
     if (sprite_pipeline_layout_)
         vkDestroyPipelineLayout(ctx_->device(), sprite_pipeline_layout_, nullptr);
     if (sprite_pool_)
@@ -934,6 +949,7 @@ void TextureCache::destroy() {
     if (sprite_layout_)
         vkDestroyDescriptorSetLayout(ctx_->device(), sprite_layout_, nullptr);
     sprite_pipeline_ = VK_NULL_HANDLE;
+    sprite_filter_ = SpriteFilter::ScaleNxPlus;
     sprite_pipeline_layout_ = VK_NULL_HANDLE;
     sprite_pool_ = VK_NULL_HANDLE;
     sprite_layout_ = VK_NULL_HANDLE;

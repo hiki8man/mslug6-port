@@ -1,0 +1,38 @@
+#version 450
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const uint output_scale = 2u;
+layout(set = 0, binding = 0, std430) readonly buffer SourcePixels { uint pixels[]; } source;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D scaled;
+layout(push_constant) uniform Sprite { uint width, height, offset; } params;
+
+vec4 read_pixel(ivec2 position) {
+    const uvec2 p = uvec2(clamp(position, ivec2(0), ivec2(params.width, params.height) - 1));
+    const vec4 rgba = unpackUnorm4x8(source.pixels[params.offset + p.y * params.width + p.x]);
+    return vec4(rgba.rgb * rgba.a, rgba.a);
+}
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(params.width) || p.y >= int(params.height))
+        return;
+
+    const int scale = int(output_scale);
+    for (int y = 0; y < scale; ++y) {
+        for (int x = 0; x < scale; ++x) {
+            const ivec2 dst = p * scale + ivec2(x, y);
+            const vec2 src = (vec2(dst) + 0.5) / float(scale) - 0.5;
+            const ivec2 origin = ivec2(floor(src));
+            // Blend across two pixels of the expanded image at each source texel boundary.
+            const vec2 weight = clamp((fract(src) - 0.5) * (float(scale) / 2.0) + 0.5, 0.0, 1.0);
+            const vec4 top = mix(read_pixel(origin), read_pixel(origin + ivec2(1, 0)), weight.x);
+            const vec4 bottom =
+                mix(read_pixel(origin + ivec2(0, 1)), read_pixel(origin + ivec2(1, 1)), weight.x);
+            const vec4 rgba = mix(top, bottom, weight.y);
+            // The sprite sampler expects straight RGBA. Premultiplication during interpolation
+            // keeps fully transparent texels from tinting the contour.
+            imageStore(scaled, dst, rgba.a > 0.0 ? vec4(rgba.rgb / rgba.a, rgba.a) : vec4(0.0));
+        }
+    }
+}

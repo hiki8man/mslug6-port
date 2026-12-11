@@ -50,7 +50,7 @@ public:
         SpriteFallback fallback = SpriteFallback::None;
         std::size_t requested_bytes = 0;
     };
-    enum class SpriteFilter { ScaleNxPlus, Xbrz };
+    enum class SpriteFilter { ScaleNxPlus, Xbrz, LinearSoftening };
     struct SpriteCacheStats {
         unsigned level = 0;
         std::size_t start_bytes = 0, bytes = 0, byte_limit = 0;
@@ -104,13 +104,13 @@ public:
     Binding get(VkCommandBuffer cmd, std::uint32_t tcw, std::uint32_t tsp, bool tiled);
     bool read_sprite_tile(const TextureInfo& info, unsigned x, unsigned y,
                           std::span<std::uint32_t, 256> pixels) const noexcept;
-    // Selects a ScaleNxPlus 2x or 4x pipeline, or an xBRZ pipeline from 2x through 6x.
+    // Selects a 2x or 4x integer filter, or an xBRZ pipeline from 2x through 6x.
     // Call after the last draw using the sprite cache has completed.
     bool prepare_sprite_filter(SpriteFilter filter, unsigned scale);
-    // xBRZ stores premultiplied RGBA. ScaleNxPlus stores straight RGBA for point sampling.
+    SpriteFilter sprite_filter() const noexcept { return sprite_filter_; }
+    // xBRZ stores premultiplied RGBA for sampling. The integer filters store straight RGBA.
     bool scaled_sprites_are_premultiplied() const noexcept {
-        return sprite_pipeline_ != sprite_pipelines_[0].handle &&
-               sprite_pipeline_ != sprite_pipelines_[1].handle;
+        return sprite_filter_ == SpriteFilter::Xbrz;
     }
     VkDescriptorSet find_scaled_sprite(std::uint64_t key) const noexcept;
     SpriteScaleResult scale_sprite(VkCommandBuffer cmd, std::uint64_t key, unsigned width,
@@ -171,9 +171,10 @@ private:
         VkPipeline handle = VK_NULL_HANDLE;
         bool attempted = false;
     };
-    // ScaleNxPlus 2x and 4x, followed by xBRZ 2x through 6x at their factor indices.
-    std::array<SpritePipeline, 7> sprite_pipelines_{};
+    // One row per SpriteFilter, with columns for 2x through 6x.
+    std::array<std::array<SpritePipeline, 5>, 3> sprite_pipelines_{};
     VkPipeline sprite_pipeline_ = VK_NULL_HANDLE;
+    SpriteFilter sprite_filter_ = SpriteFilter::ScaleNxPlus;
     std::uint32_t sprite_scale_ = 0;
     std::size_t scaled_sprite_bytes_ = 0;
     std::size_t sprite_start_bytes_ = 0;
