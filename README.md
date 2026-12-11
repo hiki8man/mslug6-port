@@ -6,25 +6,22 @@ The port already supports a full playthrough, and development is ongoing.
 
 > **AI-Assisted Development Notice:** This project was developed with extensive use of AI.
 >
-> **Legal Notice:** This repository contains **no copyrighted game assets, ROMs, BIOS, or decrypted game binaries**. You must supply your own legally obtained MAME `mslug6` Atomiswave ROM dump.
+> **Legal Notice:** This repository contains **no copyrighted game assets, ROMs, BIOS images, or decrypted game binaries**. You must supply a lawful dump of your own Atomiswave cartridge.
 
 ## Features
 
 - **Static recompilation** of the game's SH-4 code to C++20 at build time, with Atomiswave hardware emulation and Vulkan PVR rendering.
-- **MAME-style Dear ImGui overlay (`Tab`) with i18n**:
-  - Built-in **English** (default), **Simplified Chinese**, and **Traditional Chinese**, switchable live from the main menu, with optional external `locales/*.toml` overrides/extensions.
-  - Live translucent menu (does not pause gameplay) with automatic window DPI/resolution scaling.
-  - Full 1P & 2P keyboard/gamepad remapping (`System Input`, `Game Input`) and 2-level **Combo Key** mapping (`Combo Keys`, 4 slots per player).
-  - Independent Pause toggle (`~`) with 50% dim overlay and audio pause.
-  - Top-right ImGui window FPS / emulation speed HUD (`F10`, e.g. `59.94/60fps 100%`) and one-click soft restart (`Restart Game`).
-  - **Arcade Settings** groups game rules, including Blood & Violence, system settings, and Free Play on one page. Changes use the original TEST menu's NVRAM.
-- **Unified `config.toml` & runtime patches**:
-  - Language, patches (`[patches]`), and input bindings (`[input]`) are all stored in a single `config.toml` (with automatic one-time migration from legacy `patches.toml` / `bindings.txt`).
-  - **Maximum Brightness** (`maximum_brightness`): reliably applies DIP 3 100% brightness while preserving fades.
-  - **Crop to 448p** (`crop_448p`): optional 640×448 (10:7) overscan crop with automatic window aspect ratio adjustment.
-  - **Loading Optimization** (`loading_optimization`) speeds up cartridge transfers and reduces idle-thread overhead during loading and the boot warning countdown.
-  - **1-1-2 Map Preload** (`fast_section_112`) independently opens the 1-1-2 map animation archive during 1-1-1 and reuses it at the transition.
-- **Automatic ROM extraction & decryption**: drop `mslug6.zip` (or the 5 raw chips) into `data/` next to `MetalSlug6.exe` — on first launch it verifies CRC32, extracts & decrypts the payload automatically, cleans up the source archive, and boots directly.
+- **MAME-style settings menu (`Tab`)** for input, video, arcade settings, and patches, with English, Simplified Chinese, and Traditional Chinese interfaces. [Arcade settings guide](docs/atomiswave.md#arcade-settings)
+- **Video settings** include Original, Scale2X, xBrz for game sprites, and optional 448p overscan cropping.
+- **Window shortcuts** include Pause (`~`) and the frame-rate and emulation-speed display (`F10`).
+- **`config.toml`** stores interface language, video settings, input bindings, and patch preferences. It automatically imports legacy `patches.toml` and `bindings.txt` when needed.
+- **Runtime patches**
+  - **Force Maximum Brightness** (`maximum_brightness`) applies the game's maximum-brightness setting, including startup logos, the opening animation, and the Rush gauge.
+  - **Stage 2 Boss Sky Fix** (`stage_2_boss_sky`) matches the backdrop to the sky tiles on the boss slope and repairs visible tile seams.
+  - **Debug Menu** (`debug_menu`) unlocks the game's built-in debug menu.
+  - **Loading Optimization** (`loading_optimization`) speeds up cartridge transfers and reduces idle-thread overhead while preserving the boot warning countdown.
+  - **1-1-2 Map Preload** (`fast_section_112`) opens the 1-1-2 map animation archive during 1-1-1 and reuses it at the transition.
+- **Automatic cartridge preparation** verifies the files in `data/` and prepares them for play on first launch. If you supply a ZIP archive, the launcher removes it after successful preparation.
 
 ## Repository Layout
 
@@ -47,24 +44,58 @@ mslug6-port/
 
 ## Building from Source
 
-1. Prepare the ROM payload for translation:
-   ```bash
-   python tools/prepare_ms6.py --roms <path-to-mslug6-chips>
-   ```
-   Place the 5 raw chips (`ax3001p01.fmem1`, `ax3001m01.mrom1`–`mrom4`) in `src/game/cart/`.
-2. Configure & build with CMake (C++20, Vulkan SDK, SDL3, `glslc`):
-   ```bash
-   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-   cmake --build build --target mslug6_boot --parallel
-   ```
-3. Run:
-   ```bash
-   ./build/src/game/mslug6_boot --config src/game/mslug6.toml --window
-   ```
-4. Package a Windows release (`dist/MetalSlug6/`):
-   ```powershell
-   pwsh -File tools/package_release.ps1 -BuildDir build-win
-   ```
+Use CMake 3.24 or newer, Python 3.10 or newer, and a C++20 toolchain. Windowed builds also need the
+Vulkan development files, `glslc`, and the SDL3 development package.
+
+### Prepare the ROM data
+
+Place the individual chip files from your own lawful cartridge dump in `src/game/cart/`. The
+preparation tool reports any missing files.
+
+The preparation tool uses NumPy. From the repository root, install NumPy in your Python environment
+and generate the local translation payload in `src/game/extracted/` before configuring CMake. CMake
+needs the payload to add the `mslug6_boot` target.
+
+```sh
+python -m pip install numpy
+python tools/prepare_ms6.py --roms src/game/cart
+```
+
+### Linux
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDREAM_RENDERER=ON
+cmake --build build --target mslug6_boot --parallel
+./build/src/game/mslug6_boot --config src/game/mslug6.toml --window
+```
+
+### Windows
+
+Use an x64 Developer PowerShell for Visual Studio with Ninja and the Vulkan SDK available. Set
+`$SDL3Root` to the root of the SDL3 development package for Visual C++. Check that CMake reports
+`Vulkan backend enabled` before building the windowed executable.
+
+```powershell
+$SDL3Root = 'C:\SDK\SDL3'
+cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DDREAM_RENDERER=ON `
+  -DDREAM_WIN32_GUI=ON "-DSDL3_DIR=$SDL3Root/cmake"
+cmake --build build-win --target mslug6_boot --parallel
+Copy-Item -LiteralPath (Join-Path $SDL3Root 'lib/x64/SDL3.dll') -Destination 'build-win/src/game/SDL3.dll'
+.\build-win\src\game\mslug6_boot.exe --config src/game/mslug6.toml --window
+```
+
+### Package the Windows build
+
+After building `mslug6_boot`, run the packager. It defaults to `dist/MetalSlug6/` and recreates the
+selected output directory. Use a fresh `-OutDir` to preserve an existing package and its `data/`
+directory, including NVRAM.
+
+```powershell
+pwsh -File tools/package_release.ps1 -BuildDir build-win -OutDir dist/MetalSlug6-release
+```
+
+Place a ZIP archive of your own lawful cartridge dump or the individual chip files in the package's
+`data/` folder, then start `MetalSlug6.exe`.
 
 The packaged game stores its BIOS flash and TEST settings in `data/nvram/`. A source build
 stores them in `src/game/nvram/`. The launcher can import images from an existing `save/` directory
@@ -82,4 +113,6 @@ Licensed under **GPL-2.0** (see [LICENSE](LICENSE)). See [docs/THIRD-PARTY.md](d
 - **[DEmul](https://www.emulation64.com/files/info/835/k/)** — A Dreamcast and Atomiswave emulator used as a reference for comparing Metal Slug 6 audio playback.
 - **[nullDC](https://github.com/skmp/nullDC-v1)** — An early Dreamcast emulator used as a reference for AICA audio emulation.
 - **[kofxi-port](https://github.com/LetramChi/kofxi-port) (LetramChi)** — An independent Atomiswave static recompilation port of The King of Fighters XI.
+- **guest(r)** for the shader adapted for the Scale2X filter. [2xScaleHQ shader](https://github.com/libretro/glsl-shaders/blob/master/scalehq/shaders/2xScaleHQ.glsl)
+- **The DeSmuME team and Hyllian** for the xBRZ texture shaders adapted from PPSSPP, and **Zenju** for the xBRZ scaler that provided the corner weights for the 3×, 5×, and 6× variants. [Shader and scaler attribution](docs/THIRD-PARTY.md#vendored-dependencies)
 - **GSC2007** — For the [Rev. 3 SOCD handling](src/runtime/boot/boot_socd.h) for simultaneous opposite cardinal directions. It gives the last direction priority and inserts one neutral frame when reversing directions.

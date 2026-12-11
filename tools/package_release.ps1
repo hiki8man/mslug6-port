@@ -34,13 +34,12 @@ Metal Slug 6 (Atomiswave)
 =========================
 
 How to Run:
-1. Place your legally obtained MAME mslug6.zip (or the 5 raw ROM chip files:
-   ax3001p01.fmem1, ax3001m01.mrom1 - ax3004m01.mrom4) into the "data" folder
-   next to MetalSlug6.exe.
+1. Place a ZIP archive of your own lawful cartridge dump or the individual
+   chip files into the "data" folder next to MetalSlug6.exe.
 2. Launch MetalSlug6.exe.
-   - On first launch, it automatically verifies CRC32, extracts and decrypts
-     the ROM payload, and removes the source mslug6.zip archive.
-   - If no ROM is found, a prompt will appear; place the ROM and click Confirm.
+   - On first launch, it verifies the files and prepares them for play. If you
+     supply a ZIP archive, the launcher removes it after successful preparation.
+   - If the files are missing, place your dump in "data" and click Confirm.
 
 BIOS flash and TEST settings are stored in data/nvram/. Existing images in
 data/save/ are read when their counterparts in data/nvram/ are missing.
