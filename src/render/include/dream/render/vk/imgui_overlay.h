@@ -18,10 +18,10 @@
 
 namespace dream::render::vk {
 
-enum class VideoFilter { Original, ScaleHq2x, SpriteXbrzAuto };
+enum class VideoFilter { Original, ScaleNxPlus3x, SpriteXbrzAuto };
 
 constexpr bool uses_sprite_tags(VideoFilter filter) noexcept {
-    return filter == VideoFilter::SpriteXbrzAuto;
+    return filter != VideoFilter::Original;
 }
 
 // MAME-style overlay menu, visual fightstick input panel, MAME combo menu, pause dim & FPS HUD.

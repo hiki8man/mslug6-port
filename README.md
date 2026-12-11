@@ -12,7 +12,7 @@ The port already supports a full playthrough, and development is ongoing.
 
 - **Static recompilation** of the game's SH-4 code to C++20 at build time, with Atomiswave hardware emulation and Vulkan PVR rendering.
 - **MAME-style settings menu (`Tab`)** for input, video, arcade settings, and patches, with English, Simplified Chinese, and Traditional Chinese interfaces. [Arcade settings guide](docs/atomiswave.md#arcade-settings)
-- **Video settings** include Original, Scale2X, xBrz for game sprites, and optional 448p overscan cropping.
+- **Video settings** include Original, ScaleNxPlus 3×, xBrz, and optional 448p overscan cropping. ScaleNxPlus 3× is a fixed GPU sprite filter with integer internal rendering and linear window scaling. xBrz automatically selects a GPU sprite scaling factor from 2× to 6× based on the viewport and internal resolution. [Sprite filter details](docs/runtime-render.md#metal-slug-6-sprite-filters)
 - **Window shortcuts** include Pause (`~`) and the frame-rate and emulation-speed display (`F10`).
 - **`config.toml`** stores interface language, video settings, input bindings, and patch preferences. It automatically imports legacy `patches.toml` and `bindings.txt` when needed.
 - **Runtime patches**
@@ -21,7 +21,17 @@ The port already supports a full playthrough, and development is ongoing.
   - **Debug Menu** (`debug_menu`) unlocks the game's built-in debug menu.
   - **Loading Optimization** (`loading_optimization`) speeds up cartridge transfers and reduces idle-thread overhead while preserving the boot warning countdown.
   - **1-1-2 Map Preload** (`fast_section_112`) opens the 1-1-2 map animation archive during 1-1-1 and reuses it at the transition.
-- **Automatic cartridge preparation** verifies the files in `data/` and prepares them for play on first launch. If you supply a ZIP archive, the launcher removes it after successful preparation.
+- **Automatic cartridge preparation** verifies and prepares your cartridge dump on first launch. [Running the Windows package](#running-the-windows-package)
+
+## Running the Windows Package
+
+1. Extract the Windows package to a folder and find `data/` next to `MetalSlug6.exe`.
+2. Copy a `.zip` containing all chip files from your own lawful cartridge dump into `data/`.
+   Keep the chip filenames inside the ZIP. You can use any ZIP filename, and the chip files may
+   be at the root of the ZIP or inside a folder. You can also place the loose chip files directly
+   in `data/`.
+3. Start `MetalSlug6.exe`. On first launch, it extracts and verifies the chip files and prepares
+   them for play. After successful preparation, it removes the copy of the ZIP from `data/`.
 
 ## Repository Layout
 
@@ -49,8 +59,9 @@ Vulkan development files, `glslc`, and the SDL3 development package.
 
 ### Prepare the ROM data
 
-Place the individual chip files from your own lawful cartridge dump in `src/game/cart/`. The
-preparation tool reports any missing files.
+Place the individual chip files from your own lawful cartridge dump in `src/game/cart/`. If your
+dump is in a ZIP, extract the chip files into that directory before running the preparation tool.
+The tool reports any missing files.
 
 The preparation tool uses NumPy. From the repository root, install NumPy in your Python environment
 and generate the local translation payload in `src/game/extracted/` before configuring CMake. CMake
@@ -94,8 +105,7 @@ directory, including NVRAM.
 pwsh -File tools/package_release.ps1 -BuildDir build-win -OutDir dist/MetalSlug6-release
 ```
 
-Place a ZIP archive of your own lawful cartridge dump or the individual chip files in the package's
-`data/` folder, then start `MetalSlug6.exe`.
+Run the resulting `MetalSlug6.exe` with your cartridge dump in its `data/` folder. [Package setup](#running-the-windows-package)
 
 The packaged game stores its BIOS flash and TEST settings in `data/nvram/`. A source build
 stores them in `src/game/nvram/`. The launcher can import images from an existing `save/` directory
@@ -113,6 +123,6 @@ Licensed under **GPL-2.0** (see [LICENSE](LICENSE)). See [docs/THIRD-PARTY.md](d
 - **[DEmul](https://www.emulation64.com/files/info/835/k/)** — A Dreamcast and Atomiswave emulator used as a reference for comparing Metal Slug 6 audio playback.
 - **[nullDC](https://github.com/skmp/nullDC-v1)** — An early Dreamcast emulator used as a reference for AICA audio emulation.
 - **[kofxi-port](https://github.com/LetramChi/kofxi-port) (LetramChi)** — An independent Atomiswave static recompilation port of The King of Fighters XI.
-- **guest(r)** for the shader adapted for the Scale2X filter. [2xScaleHQ shader](https://github.com/libretro/glsl-shaders/blob/master/scalehq/shaders/2xScaleHQ.glsl)
-- **The DeSmuME team and Hyllian** for the xBRZ texture shaders adapted from PPSSPP, and **Zenju** for the xBRZ scaler that provided the corner weights for the 3×, 5×, and 6× variants. [Shader and scaler attribution](docs/THIRD-PARTY.md#vendored-dependencies)
+- **Andrea Mazzoleni** for the Scale3x rules and **Hawkynt** for the ScaleNxPlus reference implementation. [Scale3x](https://www.scale2x.it/algorithm) · [ScaleNxPlus](https://github.com/Hawkynt/C--FrameworkExtensions/blob/89c3f77fb80bef1b0b5c37e44e638816a03d6541/System.Drawing.Extensions/ColorProcessing/Resizing/Rescalers/ScaleNxPlus.cs)
+- **The DeSmuME team and Hyllian** for the xBRZ texture shaders adapted from PPSSPP, and **Zenju** for the xBRZ algorithm and corner coverage weights. [Shader and scaler attribution](docs/THIRD-PARTY.md#vendored-dependencies)
 - **GSC2007** — For the [Rev. 3 SOCD handling](src/runtime/boot/boot_socd.h) for simultaneous opposite cardinal directions. It gives the last direction priority and inserts one neutral frame when reversing directions.

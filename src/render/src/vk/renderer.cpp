@@ -416,7 +416,7 @@ void Renderer::prepare(VkCommandBuffer upload, const Frame& frame) {
         bool tiled = false;
     };
     std::unordered_map<std::uint64_t, Use> used;
-    if (sprite_xbrz)
+    if (filter_sprites)
         prepare_sprites(upload, frame);
     for (const auto& list : frame.lists)
         for (const Polygon& p : list) {
@@ -584,7 +584,7 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         }
         if (set) {
             push.mode = static_cast<std::int32_t>(tsp_shading_instruction(p.tsp)) | 4;
-            if (sprite != frame_sprites_.end())
+            if (sprite != frame_sprites_.end() && textures_.scaled_sprites_are_premultiplied())
                 push.mode |= 1024;
             if (tsp_ignore_texture_alpha(p.tsp))
                 push.mode |= 8;

@@ -68,7 +68,7 @@ public:
     // Bring-up aid: draw every list with blending off, to see the geometry a frame contains
     // without transparency hiding any of it.
     bool draw_all_lists = false;
-    bool sprite_xbrz = false;
+    bool filter_sprites = false;
     std::size_t filtered_sprite_quads() const noexcept { return frame_sprites_.size(); }
     std::span<const SpriteFallbackDraw> sprite_fallbacks() const noexcept {
         return sprite_fallbacks_;

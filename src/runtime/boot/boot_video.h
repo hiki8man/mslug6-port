@@ -122,7 +122,7 @@ struct Live {
         std::size_t filtered_sprite_quads = 0;
         unsigned requested_sprite_level = 0;
         unsigned active_sprite_level = 0;
-        bool xbrz_requested = false;
+        render::vk::VideoFilter sprite_filter = render::vk::VideoFilter::Original;
         std::uint32_t address = 0;
         std::uint64_t last_render = 0;
         std::uint64_t guest_frame = 0;

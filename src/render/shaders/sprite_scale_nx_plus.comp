@@ -1,0 +1,73 @@
+#version 450
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Scale3x pixel selection rules: https://www.scale2x.it/algorithm
+// ScaleNxPlus subpixel sampling: see docs/THIRD-PARTY.md.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, std430) readonly buffer SourcePixels { uint pixels[]; } source;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D scaled;
+layout(push_constant) uniform Sprite { uint width, height, offset; } params;
+
+uint read_pixel(ivec2 p) {
+    const uvec2 pixel = uvec2(clamp(p, ivec2(0), ivec2(params.width, params.height) - 1));
+    return source.pixels[params.offset + pixel.y * params.width + pixel.x];
+}
+
+vec4 premultiply(uint p) {
+    const vec4 rgba = unpackUnorm4x8(p);
+    return vec4(rgba.rgb * rgba.a, rgba.a);
+}
+
+vec4 subpixel_color(uint candidates[9], ivec2 p) {
+    if (p == ivec2(1))
+        return unpackUnorm4x8(candidates[4]);
+
+    // For each axis, select the two samples around the output cell. Edge midpoints
+    // span the two outer samples along that edge. The weights use 8-bit precision.
+    const ivec3 lower = ivec3(0, 0, 1);
+    const ivec3 upper = ivec3(1, 2, 2);
+    const vec3 fraction = vec3(42.0, 128.0, 213.0) / 256.0;
+    const int left = lower[p.x], right = upper[p.x];
+    const int top = 3 * lower[p.y], bottom = 3 * upper[p.y];
+    const vec4 top_color = mix(premultiply(candidates[top + left]),
+                               premultiply(candidates[top + right]), fraction[p.x]);
+    const vec4 bottom_color = mix(premultiply(candidates[bottom + left]),
+                                  premultiply(candidates[bottom + right]), fraction[p.x]);
+    const vec4 rgba = mix(top_color, bottom_color, fraction[p.y]);
+    return rgba.a > 0.0 ? vec4(rgba.rgb / rgba.a, rgba.a) : vec4(0.0);
+}
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(params.width) || p.y >= int(params.height))
+        return;
+
+    const uint center = read_pixel(p);
+    const uint north = read_pixel(p + ivec2(0, -1));
+    const uint south = read_pixel(p + ivec2(0, 1));
+    const uint west = read_pixel(p + ivec2(-1, 0));
+    const uint east = read_pixel(p + ivec2(1, 0));
+    uint candidates[9] = uint[9](center, center, center, center, center, center, center, center,
+                                  center);
+    if (north != south && west != east) {
+        const bool nw = north == west, ne = north == east;
+        const bool sw = south == west, se = south == east;
+        const uint top_left = read_pixel(p + ivec2(-1, -1));
+        const uint top_right = read_pixel(p + ivec2(1, -1));
+        const uint bottom_left = read_pixel(p + ivec2(-1, 1));
+        const uint bottom_right = read_pixel(p + ivec2(1, 1));
+        candidates[0] = nw ? west : center;
+        candidates[1] = (nw && center != top_right) || (ne && center != top_left) ? north : center;
+        candidates[2] = ne ? east : center;
+        candidates[3] = (nw && center != bottom_left) || (sw && center != top_left) ? west : center;
+        candidates[5] = (ne && center != bottom_right) || (se && center != top_right) ? east : center;
+        candidates[6] = sw ? west : center;
+        candidates[7] = (sw && center != bottom_right) || (se && center != bottom_left) ? south : center;
+        candidates[8] = se ? east : center;
+    }
+
+    for (int i = 0; i < 9; ++i) {
+        const ivec2 subpixel = ivec2(i % 3, i / 3);
+        imageStore(scaled, p * 3 + subpixel, subpixel_color(candidates, subpixel));
+    }
+}

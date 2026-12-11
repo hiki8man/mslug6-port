@@ -299,7 +299,6 @@ void Live::select_vram(const std::shared_ptr<const VideoPages>& pages) {
 void Live::set_video_filter(render::vk::VideoFilter filter) {
     using render::vk::VideoFilter;
     video_filter_ = filter;
-    presenter.scale_hq_2x = filter == VideoFilter::ScaleHq2x;
     presenter.smooth = filter != VideoFilter::SpriteXbrzAuto;
     if (enable_sprite_tags)
         enable_sprite_tags(uses_sprite_tags(filter));
@@ -348,9 +347,10 @@ bool Live::render(VideoRender& job) {
     RenderedTarget* slot =
         valid_target && !to_texture ? &target_for_write(target.address, display.address) : nullptr;
     using render::vk::VideoFilter;
-    const bool xbrz_requested = video_filter_ == VideoFilter::SpriteXbrzAuto;
+    const auto requested_filter = video_filter_;
+    const bool xbrz_requested = requested_filter == VideoFilter::SpriteXbrzAuto;
     unsigned requested_sprite_level = 0;
-    renderer.sprite_xbrz = false;
+    renderer.filter_sprites = false;
     geometry.integer_texture_step = 0.0f;
     auto* draw_image = &scratch_;
     std::unique_ptr<render::vk::Offscreen> resized;
@@ -358,12 +358,8 @@ bool Live::render(VideoRender& job) {
         const auto extent = window.extent();
         const auto viewport = render::fit_presentation(extent.width, extent.height, kGuestWidth,
                                                        crop_448p ? 448u : kGuestHeight);
-        const auto steps =
-            video_filter_ == VideoFilter::ScaleHq2x
-                ? 2u
-                : render::render_scale_steps(viewport.width, kGuestWidth,
-                                             video_filter_ == VideoFilter::SpriteXbrzAuto,
-                                             fixed_scale_steps_);
+        const auto steps = render::render_scale_steps(viewport.width, kGuestWidth, xbrz_requested,
+                                                      fixed_scale_steps_);
         const auto width = kGuestWidth * steps / 2;
         const auto height = kGuestHeight * steps / 2;
         draw_image = slot->image.get();
@@ -381,12 +377,18 @@ bool Live::render(VideoRender& job) {
                 draw_image = resized.get();
             }
         }
-        if (xbrz_requested && !job.sprite_groups.empty()) {
+        if (uses_sprite_tags(requested_filter) && !job.sprite_groups.empty()) {
+            using render::vk::TextureCache;
+            using SpriteFilter = TextureCache::SpriteFilter;
             requested_sprite_level =
-                render::sprite_xbrz_scale(viewport, draw_image->width(), kGuestWidth);
-            renderer.sprite_xbrz =
-                renderer.textures().prepare_sprite_filter(requested_sprite_level);
-            if (!renderer.sprite_xbrz)
+                xbrz_requested
+                    ? render::sprite_xbrz_scale(viewport, draw_image->width(), kGuestWidth)
+                    : TextureCache::kScaleNxPlusScale;
+            const auto algorithm =
+                xbrz_requested ? SpriteFilter::Xbrz : SpriteFilter::ScaleNxPlus3x;
+            renderer.filter_sprites =
+                renderer.textures().prepare_sprite_filter(algorithm, requested_sprite_level);
+            if (!renderer.filter_sprites)
                 set_video_filter(VideoFilter::Original);
         }
         if (video_filter_ == VideoFilter::SpriteXbrzAuto && !job.writeback) {
@@ -422,8 +424,8 @@ bool Live::render(VideoRender& job) {
         slot->sprite_cache = renderer.textures().sprite_cache_stats();
         slot->filtered_sprite_quads = renderer.filtered_sprite_quads();
         slot->requested_sprite_level = requested_sprite_level;
-        slot->active_sprite_level = renderer.sprite_xbrz ? slot->sprite_cache.level : 0;
-        slot->xbrz_requested = xbrz_requested;
+        slot->active_sprite_level = renderer.filter_sprites ? slot->sprite_cache.level : 0;
+        slot->sprite_filter = requested_filter;
     }
     if (valid_target && job.writeback) {
         if (to_texture)
@@ -555,9 +557,6 @@ dream::render::vk::ImGuiOverlay::Actions Live::present(const VideoState& display
     } else if (!fb.blanked) {
         draw_frame = presenter.upload(cmd, pixels.data(), shown.width, shown.height);
     }
-    if (draw_frame && presenter.scale_hq_2x)
-        presenter.prepare_filter(cmd, {kGuestWidth, kGuestHeight},
-                                 shown_target_ ? shown_target_->last_render : 0);
     VkClearValue clears[2]{};
     clears[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
     clears[1].depthStencil = {0.0f, 0};
@@ -617,9 +616,6 @@ dream::render::vk::ImGuiOverlay::Actions Live::present_paused(bool show_menu, un
             draw_frame = presenter.upload(cmd, pixels.data(), shown.width, shown.height);
         }
     }
-    if (draw_frame && presenter.scale_hq_2x)
-        presenter.prepare_filter(cmd, {kGuestWidth, kGuestHeight},
-                                 shown_target_ ? shown_target_->last_render : 0);
     VkClearValue clears[2]{};
     clears[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
     clears[1].depthStencil = {0.0f, 0};
@@ -820,28 +816,35 @@ void Live::capture(const VideoState& display) {
                 status = target.active_sprite_level == target.requested_sprite_level
                              ? "active"
                              : "lower_level_pipeline";
-            else if (target.xbrz_requested)
+            else if (uses_sprite_tags(target.sprite_filter))
                 status = target.requested_sprite_level ? "pipeline_unavailable" : "no_tagged_draws";
+            using render::vk::VideoFilter;
+            const char* filter_name = "Sprite filter";
+            if (target.sprite_filter == VideoFilter::ScaleNxPlus3x)
+                filter_name = "ScaleNxPlus 3x";
+            else if (target.sprite_filter == VideoFilter::SpriteXbrzAuto)
+                filter_name = "xBRZ";
             std::fprintf(f,
-                         "xBRZ: %s, render guest frame %llu, requested LV%u, active LV%u, "
+                         "%s: %s, render guest frame %llu, requested LV%u, active LV%u, "
                          "%zu tagged packets, %zu filtered quads, %zu fallback quads\n",
-                         status, static_cast<unsigned long long>(target.guest_frame),
+                         filter_name, status, static_cast<unsigned long long>(target.guest_frame),
                          target.requested_sprite_level, target.active_sprite_level,
                          static_cast<std::size_t>(tagged), target.filtered_sprite_quads,
                          target.sprite_fallbacks.size());
             std::fprintf(f,
-                         "xBRZ cache: resident LV%u, %zu -> %zu / %zu RGBA bytes, "
+                         "%s cache: resident LV%u, %zu -> %zu / %zu RGBA bytes, "
                          "%zu / %zu entries, %llu uploads, reset after limit: %s\n",
-                         cache.level, cache.start_bytes, cache.bytes, cache.byte_limit,
+                         filter_name, cache.level, cache.start_bytes, cache.bytes, cache.byte_limit,
                          cache.entries, cache.entry_limit,
                          static_cast<unsigned long long>(cache.uploads),
                          cache.reset_after_limit ? "yes" : "no");
             for (const auto& fallback : target.sprite_fallbacks) {
                 std::fprintf(f,
-                             "xBRZ fallback: %s, vertex %u, group %u, TCW 0x%08x, "
+                             "%s fallback: %s, vertex %u, group %u, TCW 0x%08x, "
                              "requested RGBA bytes %zu\n",
-                             sprite_fallback_name(fallback.reason), fallback.first_vertex,
-                             fallback.group, fallback.tcw, fallback.requested_bytes);
+                             filter_name, sprite_fallback_name(fallback.reason),
+                             fallback.first_vertex, fallback.group, fallback.tcw,
+                             fallback.requested_bytes);
             }
         } else {
             std::fprintf(f, "xBRZ: no rendered frame for this scanout\n");

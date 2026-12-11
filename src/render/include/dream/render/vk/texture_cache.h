@@ -50,6 +50,8 @@ public:
         SpriteFallback fallback = SpriteFallback::None;
         std::size_t requested_bytes = 0;
     };
+    enum class SpriteFilter { ScaleNxPlus3x, Xbrz };
+    static constexpr unsigned kScaleNxPlusScale = 3;
     struct SpriteCacheStats {
         unsigned level = 0;
         std::size_t start_bytes = 0, bytes = 0, byte_limit = 0;
@@ -103,9 +105,13 @@ public:
     Binding get(VkCommandBuffer cmd, std::uint32_t tcw, std::uint32_t tsp, bool tiled);
     bool read_sprite_tile(const TextureInfo& info, unsigned x, unsigned y,
                           std::span<std::uint32_t, 256> pixels) const noexcept;
-    // Selects an xBRZ pipeline from 2x through 6x, falling back to a lower factor if needed.
+    // Selects the fixed ScaleNxPlus 3x pipeline or an xBRZ pipeline from 2x through 6x.
     // Call after the last draw using the sprite cache has completed.
-    bool prepare_sprite_filter(unsigned scale);
+    bool prepare_sprite_filter(SpriteFilter filter, unsigned scale);
+    // xBRZ stores premultiplied RGBA. ScaleNxPlus stores straight RGBA for point sampling.
+    bool scaled_sprites_are_premultiplied() const noexcept {
+        return sprite_pipeline_ != sprite_pipelines_.front().handle;
+    }
     VkDescriptorSet find_scaled_sprite(std::uint64_t key) const noexcept;
     SpriteScaleResult scale_sprite(VkCommandBuffer cmd, std::uint64_t key, unsigned width,
                                    unsigned height, std::span<const std::uint32_t> pixels);
@@ -151,7 +157,7 @@ private:
     bool bind_image(Entry& entry);
     void clear_scaled_sprites();
     bool create_sprite_filter_resources();
-    VkPipeline create_sprite_pipeline(std::uint32_t scale) const;
+    VkPipeline create_sprite_pipeline(SpriteFilter filter, std::uint32_t scale) const;
 
     Context* ctx_ = nullptr;
     VkDescriptorSetLayout layout_ = VK_NULL_HANDLE;
@@ -165,7 +171,8 @@ private:
         VkPipeline handle = VK_NULL_HANDLE;
         bool attempted = false;
     };
-    std::array<SpritePipeline, 5> sprite_pipelines_{};
+    // ScaleNxPlus 3x, followed by xBRZ 2x through 6x.
+    std::array<SpritePipeline, 6> sprite_pipelines_{};
     VkPipeline sprite_pipeline_ = VK_NULL_HANDLE;
     std::uint32_t sprite_scale_ = 0;
     std::size_t scaled_sprite_bytes_ = 0;

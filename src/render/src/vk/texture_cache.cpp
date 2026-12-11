@@ -9,6 +9,7 @@
 
 #include "dream/render/tsp.h"
 
+#include "sprite_scale_nx_plus_comp.h"
 #include "sprite_xbrz_comp.h"
 
 namespace dream::render::vk {
@@ -525,7 +526,11 @@ bool TextureCache::bind_image(Entry& entry) {
     return true;
 }
 
-bool TextureCache::prepare_sprite_filter(unsigned scale) {
+bool TextureCache::prepare_sprite_filter(SpriteFilter filter, unsigned scale) {
+    const bool scale_nx_plus = filter == SpriteFilter::ScaleNxPlus3x;
+    const unsigned min_scale = scale_nx_plus ? kScaleNxPlusScale : 2u;
+    if (scale_nx_plus)
+        scale = kScaleNxPlusScale;
     if (!ctx_ || scale < 2 || scale > 6)
         return false;
     if (!sprite_resources_attempted_) {
@@ -536,19 +541,19 @@ bool TextureCache::prepare_sprite_filter(unsigned scale) {
     if (!sprite_pipeline_layout_)
         return false;
 
-    for (; scale >= 2; --scale) {
-        if (sprite_scale_ == scale)
-            return true;
-        auto& pipeline = sprite_pipelines_[scale - 2];
+    for (; scale >= min_scale; --scale) {
+        auto& pipeline = scale_nx_plus ? sprite_pipelines_.front() : sprite_pipelines_[scale - 1];
         if (!pipeline.attempted) {
             pipeline.attempted = true;
-            pipeline.handle = create_sprite_pipeline(scale);
+            pipeline.handle = create_sprite_pipeline(filter, scale);
         }
         if (pipeline.handle) {
-            // Cached images are sized for the old factor. The pipelines themselves are reusable.
-            clear_scaled_sprites();
-            sprite_pipeline_ = pipeline.handle;
-            sprite_scale_ = scale;
+            if (sprite_pipeline_ != pipeline.handle) {
+                // A change in factor or algorithm invalidates the filtered images.
+                clear_scaled_sprites();
+                sprite_pipeline_ = pipeline.handle;
+                sprite_scale_ = scale;
+            }
             return true;
         }
     }
@@ -600,12 +605,13 @@ bool TextureCache::create_sprite_filter_resources() {
            VK_SUCCESS;
 }
 
-VkPipeline TextureCache::create_sprite_pipeline(std::uint32_t scale) const {
+VkPipeline TextureCache::create_sprite_pipeline(SpriteFilter filter, std::uint32_t scale) const {
     const auto dev = ctx_->device();
     VkShaderModuleCreateInfo code{};
     code.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    code.codeSize = sizeof sprite_xbrz_comp;
-    code.pCode = sprite_xbrz_comp;
+    const bool scale_nx_plus = filter == SpriteFilter::ScaleNxPlus3x;
+    code.codeSize = scale_nx_plus ? sizeof sprite_scale_nx_plus_comp : sizeof sprite_xbrz_comp;
+    code.pCode = scale_nx_plus ? sprite_scale_nx_plus_comp : sprite_xbrz_comp;
     VkShaderModule module = VK_NULL_HANDLE;
     if (vkCreateShaderModule(dev, &code, nullptr, &module) != VK_SUCCESS)
         return VK_NULL_HANDLE;
@@ -617,7 +623,7 @@ VkPipeline TextureCache::create_sprite_pipeline(std::uint32_t scale) const {
     pipeline.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     pipeline.stage.module = module;
     pipeline.stage.pName = "main";
-    pipeline.stage.pSpecializationInfo = &specialization;
+    pipeline.stage.pSpecializationInfo = scale_nx_plus ? nullptr : &specialization;
     pipeline.layout = sprite_pipeline_layout_;
     VkPipeline handle = VK_NULL_HANDLE;
     const auto result =
@@ -679,7 +685,7 @@ TextureCache::SpriteScaleResult TextureCache::scale_sprite(VkCommandBuffer cmd, 
     Entry entry;
     entry.info.width = width * sprite_scale_;
     entry.info.height = height * sprite_scale_;
-    entry.sampler = sampler_for(1u << 13, false);
+    entry.sampler = sampler_for(scaled_sprites_are_premultiplied() ? (1u << 13) : 0u, false);
     if (!entry.sampler)
         return {VK_NULL_HANDLE, SpriteFallback::SamplerCreation, bytes};
     if (!create_image(entry, VK_IMAGE_USAGE_STORAGE_BIT, true)) {

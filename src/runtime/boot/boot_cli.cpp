@@ -21,7 +21,6 @@ void print_usage(const char* argv0, std::FILE* out) {
         "  --scale N              fix internal rendering at N times 640x480 (1 to 4, steps of "
         "0.5)\n"
         "                         Defaults to following the window. xBRZ allows half steps.\n"
-        "                         Scale2X always uses 640x480 internal rendering.\n"
         "  --fps                  start with the on-screen frame-rate counter showing\n"
         "  --present-mode M       vsync (default), mailbox or immediate for the window.\n"
         "                         Guest clock pacing is controlled separately by --unthrottled.\n"

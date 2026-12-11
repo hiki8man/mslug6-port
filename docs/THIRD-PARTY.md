@@ -43,15 +43,15 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Vendored dependencies
 
-- `src/render/shaders/scale_hq_2x.frag` adapts guest(r)'s 2xGLSLHqFilter (2005),
-  available under GPL-2.0-or-later in
-  [libretro's 2xScaleHQ shader](https://github.com/libretro/glsl-shaders/blob/master/scalehq/shaders/2xScaleHQ.glsl).
-- `src/render/shaders/sprite_xbrz.comp` adapts the GPL-2.0-or-later
+- `src/render/shaders/sprite_scale_nx_plus.comp` implements the Scale3x pixel selection rules with
+  ScaleNxPlus subpixel interpolation. It blends premultiplied RGBA and stores straight RGBA
+  for point sampling during sprite draws. [Scale3x algorithm](https://www.scale2x.it/algorithm) · [ScaleNxPlus reference](https://github.com/Hawkynt/C--FrameworkExtensions/blob/89c3f77fb80bef1b0b5c37e44e638816a03d6541/System.Drawing.Extensions/ColorProcessing/Resizing/Rescalers/ScaleNxPlus.cs)
+- `src/render/shaders/sprite_xbrz.comp` uses the GPL-2.0-or-later
   [PPSSPP 2×](https://github.com/hrydgard/ppsspp/blob/master/assets/shaders/tex_2xbrz.csh) and
   [4× texture shaders](https://github.com/hrydgard/ppsspp/blob/master/assets/shaders/tex_4xbrz.csh)
   by the DeSmuME team and Hyllian. This adaptation writes premultiplied RGBA to cached Vulkan
-  images so sprite edges can be sampled before the game's blend operation. The 3×, 5× and 6× shaders use
-  the corner coverage weights from Zenju's
+  images so sprite edges can be sampled before the game's blend operation. It also uses corner
+  coverage weights from Zenju's
   [xBRZ scaler](https://github.com/hrydgard/ppsspp/blob/master/ext/xbrz/xbrz.cpp).
 - `third_party/imgui` — Dear ImGui (MIT), its own `LICENSE.txt`.
 - `third_party/libchdr` — BSD-3-Clause (including bundled `miniz`, MIT), its own `LICENSE.txt`.

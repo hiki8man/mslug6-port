@@ -9,7 +9,6 @@
 
 #include "present_frag.h"
 #include "present_vert.h"
-#include "scale_hq_2x_frag.h"
 
 namespace dream::render::vk {
 
@@ -207,7 +206,6 @@ void Presenter::destroy_image() {
 void Presenter::destroy() {
     if (ctx_ && ctx_->device()) {
         VkDevice dev = ctx_->device();
-        destroy_filter();
         destroy_image();
         if (pipeline_)
             vkDestroyPipeline(dev, pipeline_, nullptr);
@@ -354,7 +352,6 @@ bool Presenter::upload(VkCommandBuffer cmd, const std::uint32_t* rgba, std::uint
                          0, 0, nullptr, 0, nullptr, 1, &to_read);
     uploaded_ = true;
     ext_set_ = VK_NULL_HANDLE;
-    filter_.ready = false;
     return true;
 }
 
@@ -385,7 +382,6 @@ bool Presenter::bind_external(VkImageView view, std::uint32_t width, std::uint32
     ext_width_ = width;
     ext_height_ = height;
     ext_set_ = image->set;
-    filter_.ready = false;
     return true;
 }
 
@@ -397,174 +393,14 @@ void Presenter::release_external(VkImageView view) noexcept {
         return;
     if (ext_set_ == image->set)
         ext_set_ = VK_NULL_HANDLE;
-    if (filter_.source == image->set) {
-        filter_.source = VK_NULL_HANDLE;
-        filter_.revision = 0;
-        filter_.ready = false;
-    }
     image->view = VK_NULL_HANDLE;
-}
-
-bool Presenter::create_filter() {
-    VkDevice dev = ctx_->device();
-    VkAttachmentDescription colour{};
-    colour.format = kFrameFormat;
-    colour.samples = VK_SAMPLE_COUNT_1_BIT;
-    colour.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    colour.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    colour.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    colour.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    colour.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    colour.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    const VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-    VkSubpassDescription subpass{};
-    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    subpass.colorAttachmentCount = 1;
-    subpass.pColorAttachments = &ref;
-    // The same target is reused across swapchain frames. Wait for previous reads, then
-    // make the result visible to the presentation shader on this graphics queue.
-    const VkSubpassDependency deps[] = {
-        {VK_SUBPASS_EXTERNAL, 0,
-         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0},
-        {0, VK_SUBPASS_EXTERNAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-         VK_ACCESS_SHADER_READ_BIT, 0},
-    };
-    VkRenderPassCreateInfo rpci{};
-    rpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    rpci.attachmentCount = 1;
-    rpci.pAttachments = &colour;
-    rpci.subpassCount = 1;
-    rpci.pSubpasses = &subpass;
-    rpci.dependencyCount = 2;
-    rpci.pDependencies = deps;
-    if (vkCreateRenderPass(dev, &rpci, nullptr, &filter_.pass) != VK_SUCCESS)
-        return false;
-
-    const VkShaderModule fragment = make_module(dev, scale_hq_2x_frag, sizeof scale_hq_2x_frag);
-    if (!fragment)
-        return false;
-    filter_.pipeline = make_pipeline(filter_.pass, fragment);
-    vkDestroyShaderModule(dev, fragment, nullptr);
-    if (!filter_.pipeline)
-        return false;
-
-    VkDescriptorSetAllocateInfo dsai{};
-    dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    dsai.descriptorPool = pool_;
-    dsai.descriptorSetCount = 1;
-    dsai.pSetLayouts = &set_layout_;
-    return vkAllocateDescriptorSets(dev, &dsai, &filter_.set) == VK_SUCCESS;
-}
-
-bool Presenter::ensure_filter_target(VkExtent2D extent) {
-    if (filter_.framebuffer && filter_.extent.width == extent.width &&
-        filter_.extent.height == extent.height)
-        return true;
-    VkDevice dev = ctx_->device();
-    if (filter_.framebuffer) {
-        vkDeviceWaitIdle(dev);
-        vkDestroyFramebuffer(dev, filter_.framebuffer, nullptr);
-        filter_.framebuffer = VK_NULL_HANDLE;
-    }
-    if (!filter_.image.create(*ctx_, kFrameFormat, extent,
-                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                              VK_IMAGE_ASPECT_COLOR_BIT))
-        return false;
-
-    const VkImageView view = filter_.image.view();
-    VkFramebufferCreateInfo fbci{};
-    fbci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-    fbci.renderPass = filter_.pass;
-    fbci.attachmentCount = 1;
-    fbci.pAttachments = &view;
-    fbci.width = extent.width;
-    fbci.height = extent.height;
-    fbci.layers = 1;
-    if (vkCreateFramebuffer(dev, &fbci, nullptr, &filter_.framebuffer) != VK_SUCCESS)
-        return false;
-    write_image_descriptor(filter_.set, view);
-    filter_.extent = extent;
-    return true;
-}
-
-void Presenter::destroy_filter() {
-    VkDevice dev = ctx_->device();
-    if (filter_.framebuffer)
-        vkDestroyFramebuffer(dev, filter_.framebuffer, nullptr);
-    if (filter_.pipeline)
-        vkDestroyPipeline(dev, filter_.pipeline, nullptr);
-    if (filter_.pass)
-        vkDestroyRenderPass(dev, filter_.pass, nullptr);
-    filter_.image.destroy();
-    filter_.framebuffer = VK_NULL_HANDLE;
-    filter_.pipeline = VK_NULL_HANDLE;
-    filter_.pass = VK_NULL_HANDLE;
-    filter_.set = VK_NULL_HANDLE;
-    filter_.extent = {};
-    filter_.source = VK_NULL_HANDLE;
-    filter_.revision = 0;
-    filter_.ready = false;
-    filter_.failed = false;
-}
-
-void Presenter::prepare_filter(VkCommandBuffer cmd, VkExtent2D guest,
-                               std::uint64_t source_revision) {
-    filter_.ready = false;
-    if (!scale_hq_2x || filter_.failed || !(ext_set_ || uploaded_))
-        return;
-    // A cached scanout can still be from the previous filter until the game renders again.
-    if (ext_set_ && (ext_width_ != guest.width || ext_height_ != guest.height))
-        return;
-
-    const VkDescriptorSet source = ext_set_ ? ext_set_ : set_;
-    const VkExtent2D extent{2 * guest.width, 2 * guest.height};
-    if (ext_set_ && source_revision && source_revision == filter_.revision &&
-        source == filter_.source && extent.width == filter_.extent.width &&
-        extent.height == filter_.extent.height) {
-        filter_.ready = true;
-        return;
-    }
-    if ((!filter_.pipeline && !create_filter()) || !ensure_filter_target(extent)) {
-        destroy_filter();
-        filter_.failed = true;
-        std::fprintf(stderr, "Could not create the 2xScaleHQ filter. Using original scaling.\n");
-        return;
-    }
-
-    const VkRect2D area{{0, 0}, extent};
-    VkRenderPassBeginInfo begin{};
-    begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    begin.renderPass = filter_.pass;
-    begin.framebuffer = filter_.framebuffer;
-    begin.renderArea = area;
-    vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
-    const VkViewport viewport{
-        0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height),
-        0.0f, 1.0f};
-    vkCmdSetViewport(cmd, 0, 1, &viewport);
-    vkCmdSetScissor(cmd, 0, 1, &area);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, filter_.pipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &source, 0,
-                            nullptr);
-    const float texel[] = {1.0f / viewport.width, 1.0f / viewport.height};
-    vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof texel, texel);
-    vkCmdDraw(cmd, 3, 1, 0, 0);
-    vkCmdEndRenderPass(cmd);
-    filter_.source = source;
-    filter_.revision = source_revision;
-    filter_.ready = true;
 }
 
 bool Presenter::draw(VkCommandBuffer cmd, VkExtent2D target, VkExtent2D guest,
                      std::string_view counter) {
     const bool ready = ext_set_ || uploaded_;
-    const bool filtered = scale_hq_2x && filter_.ready;
-    const std::uint32_t src_w = filtered ? filter_.extent.width : (ext_set_ ? ext_width_ : width_);
-    const std::uint32_t src_h =
-        filtered ? filter_.extent.height : (ext_set_ ? ext_height_ : height_);
+    const std::uint32_t src_w = ext_set_ ? ext_width_ : width_;
+    const std::uint32_t src_h = ext_set_ ? ext_height_ : height_;
     if (!ready || !pipeline_ || src_w == 0 || src_h == 0)
         return false;
     const auto rect = fit_presentation(target.width, target.height, guest.width, guest.height);
@@ -590,10 +426,10 @@ bool Presenter::draw(VkCommandBuffer cmd, VkExtent2D target, VkExtent2D guest,
 
     PushConstants push{
         {1.0f / static_cast<float>(src_w), 1.0f / static_cast<float>(src_h)},
-        {filtered ? 1.0f : static_cast<float>(src_w) / static_cast<float>(rect.width),
-         filtered ? 1.0f : static_cast<float>(src_h) / vp_h},
+        {static_cast<float>(src_w) / static_cast<float>(rect.width),
+         static_cast<float>(src_h) / vp_h},
         {static_cast<float>(guest.width) / 2.0f, static_cast<float>(guest.height) / 2.0f},
-        !filtered && !smooth && rect.width % src_w == 0 && effective_src_h > 0 &&
+        !smooth && rect.width % src_w == 0 && effective_src_h > 0 &&
                 rect.height % effective_src_h == 0
             ? 1u
             : 0u,
@@ -615,7 +451,7 @@ bool Presenter::draw(VkCommandBuffer cmd, VkExtent2D target, VkExtent2D guest,
         }
     }
 
-    const VkDescriptorSet active_set = filtered ? filter_.set : (ext_set_ ? ext_set_ : set_);
+    const VkDescriptorSet active_set = ext_set_ ? ext_set_ : set_;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &active_set, 0,
                             nullptr);

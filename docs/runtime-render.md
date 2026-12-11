@@ -156,6 +156,28 @@ draws the title screen: the logo with its flames and the game's "No VMU found" n
 decoded textures with none failing. With the TSP word's fields at the right bit positions (below)
 the live window draws it exactly: the flames keep their shape, and the copyright line is legible.
 
+## Metal Slug 6 Sprite Filters
+
+Choose a filter under **Tab → Video Settings → Filter**. Both GPU filters operate on tagged
+game sprites, including characters, enemies, and sprite effects. The renderer assembles each
+tagged sprite from its original tiles before filtering. It caches the result by its decoded
+pixels, including the palette, so moving a sprite or zooming the camera can reuse the texture.
+HUD and map textures follow the regular rendering path.
+
+- **Original** uses each draw's PVR texture settings. Automatic internal resolution is the
+  largest integer multiple of 640×480 that fits the viewport, with a range of 1× to 4×. The
+  presenter scales the composited frame to fit the window.
+- **ScaleNxPlus 3×** creates a 3× sprite texture on the GPU and draws it with nearest-neighbor
+  sampling. It uses the same integer internal resolution as Original and linearly scales the
+  final frame to the window.
+- **xBrz** lets the internal resolution grow in 0.5× steps. The sprite shader selects a factor
+  from 2× through 6× based on the fitted viewport and internal resolution. For example, a
+  1152×864 viewport uses 960×720 internal rendering and 3× sprite textures. At half steps, the
+  renderer interpolates ordinary textured draws on the lower integer sampling grid.
+
+`F11` captures record the requested and active sprite factors, filtered draws, cache usage,
+and fallback reasons. [Shader and scaler attribution](THIRD-PARTY.md#vendored-dependencies)
+
 ## Transparency (WP2.3 step 5)
 
 The hardware draws the lists in a fixed order and titles rely on it: opaque geometry, then
