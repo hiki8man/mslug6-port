@@ -13,7 +13,7 @@
 
 #include "dream/render/display_list.h"
 #include "dream/render/framebuffer.h"
-#include "dream/render/sprite_filter.h"
+#include "dream/render/frontend/device.h"
 #include "dream/render/ui/overlay.h"
 #include "dream/render/video_options.h"
 #include "dream/render/window.h"
@@ -23,17 +23,9 @@
 #include "boot/video/video_queue.h"
 #include "patches/patches.h"
 
-#ifdef DREAM_WITH_VULKAN
-#include "dream/render/vk/offscreen.h"
-#include "dream/render/vk/present.h"
-#include "dream/render/vk/renderer.h"
-#endif
-
 namespace dream::boot {
 
-#ifdef DREAM_WITH_VULKAN
-static_assert(kRenderTargetCount <= render::vk::Presenter::kMaxExternalViews);
-#endif
+static_assert(kRenderTargetCount == render::frontend::kTargetCapacity);
 
 struct VideoStress {
     enum class Point { None, Baseline, Offscreen, Present, Logic };
@@ -48,14 +40,8 @@ struct VideoStress {
 };
 
 struct Live {
-    struct TextureCounts {
-        std::uint32_t decoded, failed, overwritten;
-    };
-
+    using TextureCounts = render::frontend::TextureCounts;
     struct RenderedTarget {
-#ifdef DREAM_WITH_VULKAN
-        std::unique_ptr<dream::render::vk::Offscreen> image;
-#endif
         std::vector<render::SpriteFallbackDraw> sprite_fallbacks;
         render::SpriteCacheStats sprite_cache;
         std::size_t filtered_sprite_quads = 0;
@@ -95,19 +81,12 @@ struct Live {
     void capture(const VideoState& display);
     TextureCounts texture_counts();
 
-    static constexpr std::uint32_t kGuestWidth = 640;
-    static constexpr std::uint32_t kGuestHeight = 480;
+    static constexpr auto kGuestWidth = render::frontend::kGuestWidth;
+    static constexpr auto kGuestHeight = render::frontend::kGuestHeight;
 
     dream::render::Window& window;
-#ifdef DREAM_WITH_VULKAN
-    dream::render::vk::Renderer renderer;
-    dream::render::vk::Presenter presenter;
-#endif
     dream::render::ui::ImGuiOverlay imgui;
     dream::render::DisplayList decoder;
-#ifdef DREAM_WITH_VULKAN
-    dream::render::vk::FrameGeometry geometry;
-#endif
     dream::render::FramebufferInfo shown;
     std::vector<std::uint32_t> pixels;
     std::string error;
@@ -130,9 +109,6 @@ struct Live {
     bool have_frame = false, reported_error = false;
 
 private:
-#ifdef DREAM_WITH_VULKAN
-    bool report_render_error(const dream::render::vk::Offscreen& image);
-#endif
     RenderedTarget* rendered_target(std::uint32_t address);
     RenderedTarget& target_for_write(std::uint32_t address, std::uint32_t scanout);
     const std::uint32_t* frame_pixels();
@@ -151,20 +127,9 @@ private:
     bool force_full_height_ = false;
     std::array<RenderedTarget, kRenderTargetCount> targets_;
     RenderedTarget* shown_target_ = nullptr;
-    // Direct3D and OpenGL share the same window/target path. The device and its targets
-    // are allocated together, only for the active backend.
-    struct Surface;
-    std::unique_ptr<Surface> surface_;
-    template <class Device>
-    bool render_surface(Device& device, VideoRender& job, render::Frame& frame,
-                        const render::FramebufferInfo& target, RenderedTarget* slot,
-                        bool valid_target, bool to_texture,
-                        const std::function<void()>& textures_ready);
+    std::unique_ptr<render::frontend::Device> device_;
+    bool report_render_error();
     render::VideoFilter video_filter_ = render::VideoFilter::Original;
-#ifdef DREAM_WITH_VULKAN
-    dream::render::vk::Offscreen scratch_;
-    dream::render::vk::Offscreen* last_draw_ = nullptr;
-#endif
 };
 
 }  // namespace dream::boot

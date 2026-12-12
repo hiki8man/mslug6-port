@@ -20,7 +20,7 @@ endif()
 
 if(TARGET dream::render_window)
   target_sources(dream_boot PRIVATE boot_video.cpp boot_window.cpp
-    window_run.cpp video/guest_video.cpp)
+    window_run.cpp video/guest_video.cpp video/capture.cpp video/input.cpp video/stress.cpp)
   target_link_libraries(dream_boot PUBLIC dream::render_window PRIVATE dream_video_queue)
   target_compile_definitions(dream_boot PUBLIC DREAM_WITH_RENDERER)
 endif()

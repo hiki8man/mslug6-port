@@ -76,6 +76,8 @@ target_link_libraries(dream_imgui PUBLIC SDL3::SDL3)
 target_compile_features(dream_imgui PUBLIC cxx_std_20)
 
 set(_window_sources
+  frontend/device.cpp
+  frontend/presenter.cpp
   src/window.cpp
   ui/devices.cpp
   ui/overlay.cpp
@@ -219,6 +221,7 @@ add_custom_target(dream_render_shaders DEPENDS ${_spv_headers})
 
 add_library(dream_render_vk STATIC
   src/vk/context.cpp
+  frontend/device_vulkan.cpp
   src/vk/swapchain.cpp
   ${_window_sources}
   src/vk/resources.cpp

@@ -1,7 +1,7 @@
 #include <algorithm>
 #include <cstring>
 
-#include "dream/render/ui/overlay.h"
+#include "dream/render/ui/overlay_device.h"
 #include "dream/render/window.h"
 
 #include <SDL3/SDL.h>
@@ -24,16 +24,19 @@
 
 namespace dream::render::ui {
 
-ImGuiOverlay::~ImGuiOverlay() {
+OverlayDevice::~OverlayDevice() {
     destroy();
 }
 
 #ifdef DREAM_WITH_VULKAN
-bool ImGuiOverlay::init(Window& window) {
+bool OverlayDevice::init(Window& window) {
     if (initialized_)
         return true;
+    if (!window.has_vulkan())
+        return false;
     window_ = &window;
-    auto& ctx = window.vulkan().context();
+    auto& swapchain = window.vulkan();
+    auto& ctx = swapchain.context();
 
     VkDescriptorPoolSize pool_sizes[] = {
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16},
@@ -47,7 +50,7 @@ bool ImGuiOverlay::init(Window& window) {
     if (vkCreateDescriptorPool(ctx.device(), &pool_info, nullptr, &pool_) != VK_SUCCESS)
         return false;
 
-    create_ui_context();
+    menu_.create_ui_context();
 
     if (!ImGui_ImplSDL3_InitForVulkan(window.sdl_window())) {
         destroy();
@@ -61,9 +64,9 @@ bool ImGuiOverlay::init(Window& window) {
     init_info.QueueFamily = ctx.queue_family();
     init_info.Queue = ctx.queue();
     init_info.DescriptorPool = pool_;
-    init_info.RenderPass = window.vulkan().render_pass();
-    init_info.MinImageCount = std::max(2u, window.vulkan().image_count());
-    init_info.ImageCount = std::max(2u, window.vulkan().image_count());
+    init_info.RenderPass = swapchain.render_pass();
+    init_info.MinImageCount = std::max(2u, swapchain.image_count());
+    init_info.ImageCount = std::max(2u, swapchain.image_count());
     init_info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
 
     if (!ImGui_ImplVulkan_Init(&init_info)) {
@@ -81,9 +84,9 @@ bool ImGuiOverlay::init(Window& window) {
 #endif
 
 #ifdef DREAM_WITH_DX11
-bool ImGuiOverlay::init(Window& window, ID3D11Device* device, ID3D11DeviceContext* context) {
+bool OverlayDevice::init(Window& window, ID3D11Device* device, ID3D11DeviceContext* context) {
     window_ = &window;
-    create_ui_context();
+    menu_.create_ui_context();
     if (!ImGui_ImplSDL3_InitForD3D(window.sdl_window()) || !ImGui_ImplDX11_Init(device, context) ||
         !ImGui_ImplDX11_CreateDeviceObjects()) {
         destroy();
@@ -95,9 +98,9 @@ bool ImGuiOverlay::init(Window& window, ID3D11Device* device, ID3D11DeviceContex
 #endif
 
 #ifdef DREAM_WITH_DX9
-bool ImGuiOverlay::init_dx9(Window& window, IDirect3DDevice9* device) {
+bool OverlayDevice::init_dx9(Window& window, IDirect3DDevice9* device) {
     window_ = &window;
-    create_ui_context();
+    menu_.create_ui_context();
     if (!device || !ImGui_ImplSDL3_InitForD3D(window.sdl_window()) || !ImGui_ImplDX9_Init(device) ||
         !ImGui_ImplDX9_CreateDeviceObjects()) {
         destroy();
@@ -109,9 +112,9 @@ bool ImGuiOverlay::init_dx9(Window& window, IDirect3DDevice9* device) {
 #endif
 
 #ifdef DREAM_WITH_OPENGL
-bool ImGuiOverlay::init_opengl(Window& window) {
+bool OverlayDevice::init_opengl(Window& window) {
     window_ = &window;
-    create_ui_context();
+    menu_.create_ui_context();
     const auto context = SDL_GL_GetCurrentContext();
     if (!context || !ImGui_ImplSDL3_InitForOpenGL(window.sdl_window(), context) ||
         !ImGui_ImplOpenGL3_Init("#version 330 core") || !ImGui_ImplOpenGL3_CreateDeviceObjects()) {
@@ -124,16 +127,16 @@ bool ImGuiOverlay::init_opengl(Window& window) {
 #endif
 
 #ifdef DREAM_WITH_DX9_CLASSIC
-void ImGuiOverlay::before_dx9_reset() {
+void OverlayDevice::before_dx9_reset() {
     ImGui_ImplDX9_InvalidateDeviceObjects();
 }
 
-bool ImGuiOverlay::after_dx9_reset() {
+bool OverlayDevice::after_dx9_reset() {
     return ImGui_ImplDX9_CreateDeviceObjects();
 }
 #endif
 
-void ImGuiOverlay::destroy() {
+void OverlayDevice::destroy() {
     if (!window_)
         return;
 #ifdef DREAM_WITH_VULKAN
@@ -168,16 +171,15 @@ void ImGuiOverlay::destroy() {
     }
     initialized_ = false;
 #ifdef DREAM_WITH_VULKAN
-    if (pool_ && device) {
+    if (pool_ && device)
         vkDestroyDescriptorPool(device, pool_, nullptr);
-        pool_ = VK_NULL_HANDLE;
-    }
+    pool_ = VK_NULL_HANDLE;
 #endif
     window_ = nullptr;
 }
 
 void ImGuiOverlay::enqueue_sdl_event(const void* sdl_event) {
-    if (!initialized_ || !sdl_event)
+    if (!sdl_event)
         return;
     std::lock_guard lock(mutex_);
     const auto* bytes = static_cast<const std::uint8_t*>(sdl_event);
@@ -185,9 +187,9 @@ void ImGuiOverlay::enqueue_sdl_event(const void* sdl_event) {
 }
 
 #ifndef DREAM_WITH_VULKAN
-ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(const OverlayState& state) {
+OverlayDevice::Actions OverlayDevice::draw_overlay(const OverlayState& state) {
 #else
-ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const OverlayState& state) {
+OverlayDevice::Actions OverlayDevice::draw_overlay(const OverlayState& state, VkCommandBuffer cmd) {
 #endif
     Actions actions{};
     if (!initialized_)
@@ -197,14 +199,14 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
 
     std::vector<std::uint8_t> raw;
     {
-        std::lock_guard lock(mutex_);
+        std::lock_guard lock(menu_.mutex_);
         if (state.show_menu)
-            raw.swap(event_bytes_);
+            raw.swap(menu_.event_bytes_);
         else
-            event_bytes_.clear();
-        if (dirty_) {
+            menu_.event_bytes_.clear();
+        if (menu_.dirty_) {
             actions.bindings_changed = true;
-            dirty_ = false;
+            menu_.dirty_ = false;
         }
     }
     for (std::size_t off = 0; off + sizeof(SDL_Event) <= raw.size(); off += sizeof(SDL_Event)) {
@@ -231,7 +233,7 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
 #endif
     ImGui_ImplSDL3_NewFrame();
 
-    draw_contents(state, actions);
+    menu_.draw_contents(state, actions);
 
 #ifdef DREAM_WITH_DX11
     if (window_->backend() == Backend::Direct3D11)

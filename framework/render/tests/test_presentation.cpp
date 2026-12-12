@@ -1,3 +1,4 @@
+#include "dream/render/frontend/draw_plan.h"
 #include "dream/render/presentation.h"
 
 #include "doctest.h"
@@ -87,4 +88,48 @@ TEST_CASE("sprite xBRZ: fitted viewport and render target both limit the level")
     CHECK(scale(2560, 1440, 640) == 2);
     CHECK(scale(3840, 2160, 2560) == 6);
     CHECK(scale(1920, 1344, 1920, 448) == 6);
+}
+
+TEST_CASE("draw plan: integer rendering, xBRZ half steps and resize fallback") {
+    using namespace dream::render;
+    using frontend::plan_draw;
+    const auto original = plan_draw(1600, 1200, false, 0, VideoFilter::Original, true, false, true);
+    CHECK(original.width == 1280);
+    CHECK(original.height == 960);
+    CHECK(original.sprites(original.width).level == 0);
+    const auto xbrz =
+        plan_draw(1600, 1200, false, 0, VideoFilter::SpriteXbrzAuto, true, false, true);
+    CHECK(xbrz.width == 1600);
+    CHECK(xbrz.height == 1200);
+    CHECK(xbrz.sprites(xbrz.width).level == 5);
+    CHECK(xbrz.sprites(960).level == 3);
+    CHECK(xbrz.integer_step(xbrz.width) == 1.25f);
+    CHECK(xbrz.integer_step(1280) == 0.f);
+    const auto capped =
+        plan_draw(2560, 1920, false, 0, VideoFilter::SpriteXbrzAuto, true, false, true);
+    CHECK(capped.sprites(capped.width).level == 6);
+}
+
+TEST_CASE("draw plan: no sprite processing on scratch targets or untagged quads") {
+    using namespace dream::render;
+    using frontend::plan_draw;
+    for (auto filter :
+         {VideoFilter::ScaleNxPlus, VideoFilter::LinearSoftening, VideoFilter::SpriteXbrzAuto}) {
+        const auto scratch = plan_draw(1920, 1080, true, 6, filter, true, true, false);
+        CHECK(scratch.width == 640);
+        CHECK(scratch.height == 480);
+        CHECK(scratch.writeback);
+        CHECK(scratch.sprites(scratch.width).level == 0);
+        CHECK(scratch.integer_step(960) == 0.f);
+        const auto no_tags = plan_draw(1440, 1080, false, 0, filter, false, false, true);
+        CHECK(no_tags.sprites(no_tags.width).level == 0);
+    }
+    const auto scale = plan_draw(1920, 1080, false, 0, VideoFilter::ScaleNxPlus, true, false, true);
+    CHECK(scale.sprites(640).level == 2);
+    CHECK(scale.sprites(1280).level == 4);
+    CHECK(scale.sprites(1920).level == 4);
+    const auto soft = plan_draw(640, 448, true, 0, VideoFilter::LinearSoftening, true, false, true);
+    CHECK(soft.sprites(640).algorithm == SpriteFilter::LinearSoftening);
+    CHECK(soft.viewport.height == 448);
+    CHECK(soft.height == 480);
 }

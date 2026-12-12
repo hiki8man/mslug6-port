@@ -15,21 +15,6 @@
 #include "dream/runtime/arcade_settings.h"
 #include "dream/runtime/patch_menu.h"
 
-#ifdef DREAM_WITH_DX11
-struct ID3D11Device;
-struct ID3D11DeviceContext;
-#endif
-#ifdef DREAM_WITH_DX9
-struct IDirect3DDevice9;
-#endif
-#ifdef DREAM_WITH_VULKAN
-#include <vulkan/vulkan.h>
-#endif
-
-namespace dream::render {
-class Window;
-}
-
 namespace dream::render::ui {
 
 // MAME-style overlay menu, visual fightstick input panel, MAME combo menu, pause dim & FPS HUD.
@@ -59,28 +44,8 @@ public:
     };
 
     ImGuiOverlay() = default;
-    ~ImGuiOverlay();
     ImGuiOverlay(const ImGuiOverlay&) = delete;
     ImGuiOverlay& operator=(const ImGuiOverlay&) = delete;
-
-#ifdef DREAM_WITH_DX11
-    bool init(Window& window, ID3D11Device* device, ID3D11DeviceContext* context);
-#endif
-#ifdef DREAM_WITH_DX9
-    bool init_dx9(Window& window, IDirect3DDevice9* device);
-#endif
-#ifdef DREAM_WITH_DX9_CLASSIC
-    void before_dx9_reset();
-    bool after_dx9_reset();
-#endif
-#ifdef DREAM_WITH_OPENGL
-    bool init_opengl(Window& window);
-#endif
-#ifdef DREAM_WITH_VULKAN
-    bool init(Window& window);
-#endif
-    void destroy();
-    bool ready() const noexcept { return initialized_; }
 
     void enqueue_sdl_event(const void* sdl_event);
 
@@ -106,13 +71,8 @@ public:
     void reset_to_root();
     ArcadeInputMap take_arcade_input() const;
 
-#ifndef DREAM_WITH_VULKAN
-    Actions draw_overlay(const OverlayState& state);
-#else
-    Actions draw_overlay(VkCommandBuffer cmd, const OverlayState& state);
-#endif
-
 private:
+    friend class OverlayDevice;
     enum class Page {
         Main,
         Input,
@@ -170,12 +130,6 @@ private:
         ArcadeSettingState state;
         std::optional<ArcadeSettingChange> pending;
     };
-
-    Window* window_ = nullptr;
-#ifdef DREAM_WITH_VULKAN
-    VkDescriptorPool pool_ = VK_NULL_HANDLE;
-#endif
-    bool initialized_ = false;
 
     mutable std::mutex mutex_;
     std::vector<std::uint8_t> event_bytes_;
