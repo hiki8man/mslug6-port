@@ -172,7 +172,7 @@ void Window::refresh_devices() {
     ++device_revision_;
 }
 
-void Window::update_navigation(const bool* keys, bool blocked) {
+void Window::update_navigation(const bool* keys, bool blocked, bool menu_open) {
     // Keep navigation independent from the guest bindings, including on the
     // very first visit to the menu with an unconfigured arcade stick.
     std::array<bool, static_cast<unsigned>(Control::Count)> nav{};
@@ -207,7 +207,7 @@ void Window::update_navigation(const bool* keys, bool blocked) {
         if (i >= menu_pad_.size() || menu_pad_[i] == nav[i])
             continue;
         menu_pad_[i] = nav[i];
-        if (blocked || !menu_open_ || !event_cb_ || menu_keys_[i])
+        if (blocked || !menu_open || !event_cb_ || menu_keys_[i])
             continue;
         // The menu owns directional repeat. Emit only transitions of the combined
         // keyboard/controller state, without injecting into SDL's global queue.
@@ -267,7 +267,7 @@ bool Window::take_capture(Binding& out, bool& cancelled) noexcept {
     return capture_.take(out, cancelled);
 }
 
-bool Window::poll() {
+bool Window::poll(bool menu_open) {
     const bool capture_poll = capturing();
     bool refresh = false;
     bool capture_frame = false;
@@ -308,12 +308,12 @@ bool Window::poll() {
                 if (ev.key.repeat || menu_keys_[i] == down)
                     continue;
                 menu_keys_[i] = down;
-                if (menu_open_ && menu_pad_[i] && !capture_poll)
+                if (menu_open && menu_pad_[i] && !capture_poll)
                     continue;
             }
             // Keep menu toggle/back out of ImGui's Tab focus and Escape handlers.
             // Rebinding takes precedence so Tab is bindable and Escape cancels.
-            if (!capture_poll && (sc == SDL_SCANCODE_ESCAPE || mapper_.menu_key(sc, menu_open_))) {
+            if (!capture_poll && (sc == SDL_SCANCODE_ESCAPE || mapper_.menu_key(sc, menu_open))) {
                 if (focused_ && ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
                     if (sc == SDL_SCANCODE_ESCAPE) {
                         back_press = true;
@@ -408,10 +408,10 @@ bool Window::poll() {
     if (shortcut_enter_[1])
         keyboard[SDL_SCANCODE_KP_ENTER] = false;
     const bool blocked = capture_poll || !focused_;
-    update_navigation(keyboard.data(), blocked);
+    update_navigation(keyboard.data(), blocked, menu_open);
     pressed_[static_cast<unsigned>(Control::Back)] |= back_press && !blocked;
     pressed_[static_cast<unsigned>(Control::Capture)] = capture_frame;
-    mapper_.update(controllers_, keyboard.data(), blocked, menu_open_, menu_press);
+    mapper_.update(controllers_, keyboard.data(), blocked, menu_open, menu_press);
 
     // Seconds since the last poll, for the trigger ramp. Measured rather than assumed, so the ramp
     // takes the same wall time on a fast host as on a slow one.
@@ -517,7 +517,7 @@ void Window::destroy() {
     controllers_.clear();
     pads_.clear();
     focused_ = true;
-    menu_open_ = pad_menu_pressed_ = pad_menu_held_ = false;
+    pad_menu_pressed_ = pad_menu_held_ = false;
     devices_.clear();
     if (window_) {
         SDL_DestroyWindow(window_);

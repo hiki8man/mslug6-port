@@ -52,6 +52,8 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
     } event_bridge{live, menu_open};
     auto device_revision = live.window.device_revision();
     live.imgui.sync_devices(live.window.input_devices());
+    // A soft reset can end the previous run while its binding dialog is waiting.
+    live.window.cancel_capture();
     live.window.set_escape_quits(true);
     live.window.set_event_callback(
         [](const void* ev, void* user) {
@@ -95,7 +97,6 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
 
     const auto set_menu_open = [&](bool open) {
         menu_open.store(open);
-        live.window.set_menu_open(open);
         live.window.set_escape_quits(false);
         rearm_escape = !open;
         video.notify();
@@ -187,7 +188,7 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
                 live.window.cancel_capture();
             if ((pending & Capture) && live.imgui.capture_pending())
                 live.window.begin_capture(live.imgui.capture_device());
-            if (!live.window.poll()) {
+            if (!live.window.poll(menu_open.load())) {
                 request_close();
                 break;
             }

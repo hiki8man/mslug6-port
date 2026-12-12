@@ -12,6 +12,7 @@ using namespace dream::render;
 
 struct Fixture {
     Window window;
+    bool menu_open = false;
     int confirms = 0;
     int arrows_down = 0, arrows_up = 0, menu_events = 0;
 
@@ -36,7 +37,7 @@ struct Fixture {
                     ++fixture.menu_events;
             },
             this);
-        REQUIRE(window.poll());
+        REQUIRE(window.poll(menu_open));
     }
 
     bool fullscreen() const {
@@ -59,13 +60,13 @@ struct Fixture {
     void key(SDL_Scancode scan, SDL_Keymod mod = SDL_KMOD_NONE, bool down = true,
              bool repeat = false) {
         queue_key(scan, mod, down, repeat);
-        REQUIRE(window.poll());
+        REQUIRE(window.poll(menu_open));
     }
 
     void tap(SDL_Scancode scan) {
         queue_key(scan);
         queue_key(scan, SDL_KMOD_NONE, false);
-        REQUIRE(window.poll());
+        REQUIRE(window.poll(menu_open));
     }
 
     SDL_JoystickID attach_pad() {
@@ -84,7 +85,7 @@ struct Fixture {
 
     dream::input::DeviceInfo connect() {
         const auto id = attach_pad();
-        REQUIRE(window.poll());
+        REQUIRE(window.poll(menu_open));
         for (const auto& info : window.input_devices())
             if (info.instance == id)
                 return info;
@@ -97,13 +98,13 @@ TEST_CASE_FIXTURE(Fixture, "short menu taps survive one poll without also reachi
     tap(SDL_SCANCODE_TAB);
     CHECK(window.arcade_pressed(ArcadeAction::SysMenu));
     CHECK_FALSE(window.arcade_held(ArcadeAction::SysMenu));
-    window.set_menu_open(true);
+    menu_open = true;
     key(SDL_SCANCODE_TAB, SDL_KMOD_NONE, true, true);
     CHECK_FALSE(window.arcade_pressed(ArcadeAction::SysMenu));
     tap(SDL_SCANCODE_ESCAPE);
     CHECK(window.pressed(Control::Back));
     CHECK_FALSE(window.held(Control::Back));
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
     CHECK_FALSE(window.pressed(Control::Back));
     CHECK(menu_events == 0);
 
@@ -128,15 +129,15 @@ TEST_CASE_FIXTURE(Fixture, "menu directions share one hold across keyboard and g
     const auto device = connect();
     auto* pad = SDL_GetJoystickFromID(device.instance);
     REQUIRE(pad);
-    window.set_menu_open(true);
+    menu_open = true;
     REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN, true));
-    REQUIRE(window.poll());
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
+    REQUIRE(window.poll(menu_open));
     CHECK(arrows_down == 1);
     CHECK(arrows_up == 0);
     key(SDL_SCANCODE_DOWN);
     REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN, false));
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
     CHECK(arrows_down == 1);
     CHECK(arrows_up == 0);
     key(SDL_SCANCODE_DOWN, SDL_KMOD_NONE, false);
@@ -146,14 +147,14 @@ TEST_CASE_FIXTURE(Fixture, "menu directions share one hold across keyboard and g
     CHECK(arrows_up == 2);
 
     REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_SOUTH, true));
-    REQUIRE(window.poll());
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
+    REQUIRE(window.poll(menu_open));
     tap(SDL_SCANCODE_RETURN);
     CHECK(confirms == 1);
     REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_EAST, true));
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
     CHECK(window.pressed(Control::Back));
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
     CHECK_FALSE(window.pressed(Control::Back));
     REQUIRE(SDL_DetachVirtualJoystick(device.instance));
 }
@@ -181,7 +182,7 @@ TEST_CASE("menu navigation and binding clear keys take precedence over system ac
 }
 
 TEST_CASE_FIXTURE(Fixture, "fullscreen, debug capture and menu confirmation are exclusive") {
-    window.set_menu_open(true);
+    menu_open = true;
     key(SDL_SCANCODE_F11);
     CHECK(fullscreen());
     key(SDL_SCANCODE_F11, SDL_KMOD_NONE, true, true);
@@ -240,18 +241,18 @@ TEST_CASE_FIXTURE(Fixture, "player routing, capture and menu buttons survive hot
     REQUIRE(map.select_device(2, b.key, b.name, false));
     map.set_device_binding(ArcadeAction::SysPause, true, {BindSource::Button, "a"});
     window.set_arcade_input(map);
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
     auto* p1 = SDL_GetJoystickFromID(a.instance);
     auto* p2 = SDL_GetJoystickFromID(b.instance);
     REQUIRE(p1);
     REQUIRE(p2);
     REQUIRE(SDL_SetJoystickVirtualButton(p2, 0, true));
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
     CHECK_FALSE(window.arcade_held(ArcadeAction::P1Btn1));
     CHECK(window.arcade_pressed(ArcadeAction::P2Btn1));
     CHECK(window.arcade_pressed(ArcadeAction::SysPause));
     REQUIRE(SDL_DetachVirtualJoystick(a.instance));
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
     CHECK(window.arcade_held(ArcadeAction::P2Btn1));
     const auto replugged = connect();
     REQUIRE(replugged.key == a.key);
@@ -259,43 +260,73 @@ TEST_CASE_FIXTURE(Fixture, "player routing, capture and menu buttons survive hot
     REQUIRE(p1);
     REQUIRE(SDL_SetJoystickVirtualButton(p1, SDL_GAMEPAD_BUTTON_LEFT_STICK, true));
     REQUIRE(SDL_SetJoystickVirtualButton(p2, SDL_GAMEPAD_BUTTON_RIGHT_STICK, true));
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
     CHECK_FALSE(window.pad_menu_pressed());
     REQUIRE(SDL_SetJoystickVirtualButton(p1, SDL_GAMEPAD_BUTTON_RIGHT_STICK, true));
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
     CHECK(window.pad_menu_pressed());
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
     CHECK_FALSE(window.pad_menu_pressed());
-    window.set_menu_open(true);
+    menu_open = true;
     window.begin_capture(b.key);
     REQUIRE(SDL_SetJoystickVirtualButton(p1, 1, true));
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
     CHECK(window.capturing());
     CHECK_FALSE(window.pressed(Control::Back));
     REQUIRE(SDL_SetJoystickVirtualButton(p2, 1, true));
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
     Binding result;
     bool cancelled = false;
     REQUIRE(window.take_capture(result, cancelled));
     CHECK_FALSE(cancelled);
     CHECK(result.code == "b");
     REQUIRE(SDL_SetJoystickVirtualButton(p2, 0, false));
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
     REQUIRE(SDL_SetJoystickVirtualButton(p2, 0, true));
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
     CHECK(confirms == 1);
     CHECK_FALSE(window.arcade_pressed(ArcadeAction::SysPause));
     CHECK_FALSE(window.arcade_held(ArcadeAction::P2Btn1));
-    window.set_menu_open(false);
-    REQUIRE(window.poll());
+    menu_open = false;
+    REQUIRE(window.poll(menu_open));
     CHECK_FALSE(window.arcade_pressed(ArcadeAction::SysPause));
     CHECK_FALSE(window.arcade_held(ArcadeAction::P2Btn1));
     window.begin_capture(a.key);
     REQUIRE(SDL_DetachVirtualJoystick(replugged.instance));
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
     REQUIRE(window.take_capture(result, cancelled));
     CHECK(cancelled);
     REQUIRE(SDL_DetachVirtualJoystick(b.instance));
+}
+
+TEST_CASE_FIXTURE(Fixture, "reusing a window after a menu restart cannot block player controls") {
+    const auto device = connect();
+    auto* pad = SDL_GetJoystickFromID(device.instance);
+    REQUIRE(pad);
+    auto map = ArcadeInputMap::defaults();
+    REQUIRE(map.select_device(0, device.key, device.name, false));
+    window.set_arcade_input(map);
+    REQUIRE(window.poll(false));
+
+    REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_SOUTH, true));
+    REQUIRE(window.poll(true));
+    CHECK_FALSE(window.arcade_held(ArcadeAction::P1Btn1));
+
+    // Restart from inside the menu. The old run never polls with the menu closed.
+    window.set_arcade_input(map);
+    REQUIRE(window.poll(false));
+    CHECK_FALSE(window.arcade_held(ArcadeAction::P1Btn1));
+    REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, true));
+    REQUIRE(window.poll(false));
+    CHECK(window.arcade_pressed(ArcadeAction::P1Right));
+    CHECK_FALSE(window.arcade_held(ArcadeAction::P1Btn1));
+    REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_SOUTH, false));
+    REQUIRE(window.poll(false));
+    REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_SOUTH, true));
+    REQUIRE(window.poll(false));
+    CHECK(window.arcade_held(ArcadeAction::P1Right));
+    CHECK(window.arcade_pressed(ArcadeAction::P1Btn1));
+    REQUIRE(SDL_DetachVirtualJoystick(device.instance));
 }
 
 TEST_CASE_FIXTURE(Fixture, "a held coin switch cannot insert a credit on reconnect") {
@@ -303,21 +334,21 @@ TEST_CASE_FIXTURE(Fixture, "a held coin switch cannot insert a credit on reconne
     auto map = ArcadeInputMap::defaults();
     REQUIRE(map.select_device(0, first.key, first.name, false));
     window.set_arcade_input(map);
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
     REQUIRE(SDL_DetachVirtualJoystick(first.instance));
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
     // Hold a switch before Window sees the new instance's add event.
     const auto id = attach_pad();
     auto* pad = SDL_OpenJoystick(id);
     REQUIRE(pad);
     REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_BACK, true));
-    REQUIRE(window.poll());
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
+    REQUIRE(window.poll(menu_open));
     CHECK_FALSE(window.arcade_held(ArcadeAction::P1Coin));
     REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_BACK, false));
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
     REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_BACK, true));
-    REQUIRE(window.poll());
+    REQUIRE(window.poll(menu_open));
     CHECK(window.arcade_pressed(ArcadeAction::P1Coin));
     SDL_CloseJoystick(pad);
     REQUIRE(SDL_DetachVirtualJoystick(id));

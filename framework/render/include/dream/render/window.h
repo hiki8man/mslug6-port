@@ -82,7 +82,8 @@ public:
 
     // True while the user has not closed the window; pumps the event queue and refreshes the
     // control state below.
-    bool poll();
+    // Menu visibility belongs to the current run. A soft reset reuses the SDL window.
+    bool poll(bool menu_open = false);
 
     // Held down as of the last poll().
     bool held(Control c) const noexcept;
@@ -118,7 +119,6 @@ public:
     bool gamepad_connected() const noexcept { return !controllers_.devices().empty(); }
     const auto& input_devices() const noexcept { return controllers_.devices(); }
     std::uint64_t device_revision() const noexcept { return device_revision_; }
-    void set_menu_open(bool open) { menu_open_ = open; }
     bool pad_menu_pressed() const { return pad_menu_pressed_; }
 
     // Rebinding: the next physical input becomes a Binding rather than reaching the game. Escape
@@ -182,11 +182,11 @@ private:
     input::InputMapper mapper_;
     input::InputCapture capture_;
     std::uint64_t device_revision_ = 0;
-    bool menu_open_ = false, focused_ = true;
+    bool focused_ = true;
     bool pad_menu_held_ = false, pad_menu_pressed_ = false;
     // The four arrows and Return have both physical and controller sources.
     std::array<bool, 5> menu_keys_{}, menu_pad_{};
-    void update_navigation(const bool* keys, bool blocked);
+    void update_navigation(const bool* keys, bool blocked, bool menu_open);
 
     bool pad_held_[kPadControlCount]{};
     bool pad_pressed_[kPadControlCount]{};
