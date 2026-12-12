@@ -14,6 +14,9 @@
 #include "dx11_geometry_vertex.h"
 #include "dx11_present_pixel.h"
 #include "dx11_present_vertex.h"
+#include "dx11_sprite_linear_softening.h"
+#include "dx11_sprite_scale_nx_plus.h"
+#include "dx11_sprite_xbrz.h"
 #include <SDL3/SDL.h>
 
 namespace dream::render::dx11 {
@@ -31,7 +34,9 @@ struct FrameConstants {
 struct DrawConstants {
     float clip[4];
     std::uint32_t mode, clip_mode;
-    float alpha_ref, padding;
+    float alpha_ref, texture_step;
+    float texture_uv_bounds[4];
+    SpriteMask sprite_skip;
 };
 
 struct DrawItem {
@@ -151,7 +156,21 @@ bool Renderer::create_shaders() {
     if (!check(device_->CreateBuffer(&desc, nullptr, &frame_constants_), "frame constants"))
         return false;
     desc.ByteWidth = sizeof(DrawConstants);
-    return check(device_->CreateBuffer(&desc, nullptr, &draw_constants_), "draw constants");
+    if (!check(device_->CreateBuffer(&desc, nullptr, &draw_constants_), "draw constants"))
+        return false;
+
+    const auto create_filter = [&](SpriteFilter filter, const void* bytecode, std::size_t size) {
+        return check(device_->CreateComputeShader(bytecode, size, nullptr,
+                                                  &sprite_shaders_[static_cast<unsigned>(filter)]),
+                     "sprite compute shader");
+    };
+    desc.ByteWidth = 16;
+    return create_filter(SpriteFilter::LinearSoftening, dx11_sprite_linear_softening,
+                         sizeof dx11_sprite_linear_softening) &&
+           create_filter(SpriteFilter::ScaleNxPlus, dx11_sprite_scale_nx_plus,
+                         sizeof dx11_sprite_scale_nx_plus) &&
+           create_filter(SpriteFilter::Xbrz, dx11_sprite_xbrz, sizeof dx11_sprite_xbrz) &&
+           check(device_->CreateBuffer(&desc, nullptr, &sprite_constants_), "sprite constants");
 }
 
 bool Renderer::create_states() {
@@ -363,8 +382,115 @@ bool Renderer::update_vertices(std::span<const Vertex> vertices) {
     return true;
 }
 
+void Renderer::set_sprite_filter(SpriteFilter filter, unsigned scale) {
+    const bool reset_after_limit = sprite_cache_full_;
+    if (scale && (sprite_cache_.level != scale || sprite_filter_ != filter || reset_after_limit)) {
+        scaled_sprites_.clear();
+        sprite_cache_ = {};
+        sprite_cache_full_ = false;
+    }
+    sprite_scale_ = scale;
+    if (!scale)
+        return;
+    sprite_filter_ = filter;
+    sprite_cache_.level = scale;
+    sprite_cache_.start_bytes = sprite_cache_.bytes;
+    sprite_cache_.byte_limit = sprite_byte_limit(scale);
+    sprite_cache_.entry_limit = kMaxSpriteImages;
+    sprite_cache_.reset_after_limit = reset_after_limit;
+}
+
+SpriteScaleResult Renderer::scale_sprite(std::uint64_t key, unsigned width, unsigned height,
+                                         std::span<const std::uint32_t> pixels) {
+    if (scaled_sprites_.contains(key))
+        return {true};
+    const std::size_t bytes = pixels.size_bytes() * sprite_scale_ * sprite_scale_;
+    if (bytes > sprite_cache_.byte_limit)
+        return {false, SpriteFallback::ImageTooLarge, bytes};
+    if (scaled_sprites_.size() >= kMaxSpriteImages) {
+        sprite_cache_full_ = true;
+        return {false, SpriteFallback::CacheEntryLimit, bytes};
+    }
+    if (sprite_cache_.bytes + bytes > sprite_cache_.byte_limit) {
+        sprite_cache_full_ = true;
+        return {false, SpriteFallback::CacheByteLimit, bytes};
+    }
+
+    if (sprite_source_capacity_ < pixels.size_bytes()) {
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth =
+            static_cast<UINT>(std::max(pixels.size_bytes(), sprite_source_capacity_ * 2));
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        desc.StructureByteStride = sizeof(std::uint32_t);
+        ComPtr<ID3D11Buffer> buffer;
+        ComPtr<ID3D11ShaderResourceView> view;
+        D3D11_SHADER_RESOURCE_VIEW_DESC view_desc{};
+        view_desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        view_desc.Buffer.NumElements = desc.ByteWidth / desc.StructureByteStride;
+        if (FAILED(device_->CreateBuffer(&desc, nullptr, &buffer)) ||
+            FAILED(device_->CreateShaderResourceView(buffer.Get(), &view_desc, &view)))
+            return {false, SpriteFallback::StagingAllocation, bytes};
+        sprite_source_ = std::move(buffer);
+        sprite_source_view_ = std::move(view);
+        sprite_source_capacity_ = desc.ByteWidth;
+    }
+
+    auto desc = texture_desc(width * sprite_scale_, height * sprite_scale_);
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    ComPtr<ID3D11Texture2D> image;
+    if (FAILED(device_->CreateTexture2D(&desc, nullptr, &image)))
+        return {false, SpriteFallback::ImageAllocation, bytes};
+    ComPtr<ID3D11UnorderedAccessView> uav;
+    if (FAILED(device_->CreateUnorderedAccessView(image.Get(), nullptr, &uav)))
+        return {false, SpriteFallback::ComputeDescriptor, bytes};
+    ComPtr<ID3D11ShaderResourceView> view;
+    if (FAILED(device_->CreateShaderResourceView(image.Get(), nullptr, &view)))
+        return {false, SpriteFallback::SampledDescriptor, bytes};
+
+    const D3D11_BOX source_range{0, 0, 0, static_cast<UINT>(pixels.size_bytes()), 1, 1};
+    context_->UpdateSubresource(sprite_source_.Get(), 0, &source_range, pixels.data(), 0, 0);
+    const std::uint32_t constants[] = {width, height, sprite_scale_, 0};
+    context_->UpdateSubresource(sprite_constants_.Get(), 0, nullptr, constants, 0, 0);
+    context_->CSSetShader(sprite_shaders_[static_cast<unsigned>(sprite_filter_)].Get(), nullptr, 0);
+    context_->CSSetConstantBuffers(0, 1, sprite_constants_.GetAddressOf());
+    context_->CSSetShaderResources(0, 1, sprite_source_view_.GetAddressOf());
+    context_->CSSetUnorderedAccessViews(0, 1, uav.GetAddressOf(), nullptr);
+    context_->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+    ID3D11UnorderedAccessView* empty_uav = nullptr;
+    context_->CSSetUnorderedAccessViews(0, 1, &empty_uav, nullptr);
+
+    scaled_sprites_.emplace(key, std::move(view));
+    sprite_cache_.bytes += bytes;
+    sprite_cache_.entries = scaled_sprites_.size();
+    ++sprite_cache_.uploads;
+    return {true};
+}
+
+void Renderer::prepare_filtered_sprites(const Frame& frame) {
+    frame_sprites_.clear();
+    sprite_fallbacks_.clear();
+    if (!sprite_scale_)
+        return;
+    prepare_sprite_tiles(
+        frame, sprite_filter_, vram_, palette_,
+        {
+            [&](std::uint64_t key, unsigned width, unsigned height,
+                std::span<const std::uint32_t> pixels) {
+                return scale_sprite(key, width, height, pixels);
+            },
+            [&](std::uint32_t vertex, std::uint64_t key, const SpriteRegion& region) {
+                frame_sprites_.emplace(vertex,
+                                       SpriteBinding{scaled_sprites_.at(key).Get(), region});
+            },
+            [&](const SpriteFallbackDraw& draw) { sprite_fallbacks_.push_back(draw); },
+        });
+    ID3D11ShaderResourceView* empty = nullptr;
+    context_->CSSetShaderResources(0, 1, &empty);
+}
+
 bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSettings& fog,
-                      const std::function<void()>& textures_ready) {
+                      float integer_texture_step, const std::function<void()>& textures_ready) {
     prepare_textures(frame);
     if (textures_ready)
         textures_ready();
@@ -373,9 +499,23 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
     context_->OMSetRenderTargets(1, target.rtv.GetAddressOf(), target.depth.Get());
     context_->ClearRenderTargetView(target.rtv.Get(), kBlack);
     context_->ClearDepthStencilView(target.depth.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
+    prepare_filtered_sprites(frame);
     if (frame.vertices.empty())
         return true;
-    if (!update_vertices(frame.vertices))
+    std::span<const Vertex> vertices = frame.vertices;
+    if (!frame_sprites_.empty()) {
+        filtered_vertices_ = frame.vertices;
+        for (const auto& [first, binding] : frame_sprites_) {
+            const auto& region = binding.region;
+            for (unsigned corner = 0; corner < 4; ++corner) {
+                auto& vertex = filtered_vertices_[first + corner];
+                vertex.u = (corner & 2u) ? region.u1 : region.u0;
+                vertex.v = (corner & 1u) ? region.v1 : region.v0;
+            }
+        }
+        vertices = filtered_vertices_;
+    }
+    if (!update_vertices(vertices))
         return false;
     const D3D11_VIEWPORT viewport{
         0, 0, static_cast<float>(target.width), static_cast<float>(target.height), 0, 1};
@@ -432,6 +572,9 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
     ID3D11SamplerState* bound_sampler = nullptr;
     DrawConstants last_draw{};
     bool first_draw = true;
+    const bool premultiplied = sprite_filter_ == SpriteFilter::Xbrz;
+    auto* sprite_sampler =
+        frame_sprites_.empty() ? nullptr : sampler(premultiplied ? 1u << 13 : 0u, false);
     for (const auto& item : items) {
         const auto& p = *item.polygon;
         const bool write_depth = !item.translucent && (p.isp & (1u << 26)) == 0;
@@ -453,6 +596,11 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
         }
         const auto it = bindings_.find(texture_key(p));
         auto binding = (p.pcw & 8u) && it != bindings_.end() ? it->second : Binding{};
+        const auto sprite = frame_sprites_.find(p.first);
+        if (sprite != frame_sprites_.end() && sprite_sampler) {
+            binding.view = sprite->second.view;
+            binding.sampler = sprite_sampler;
+        }
         if (binding.view != bound_texture) {
             context_->PSSetShaderResources(0, 1, &binding.view);
             bound_texture = binding.view;
@@ -475,6 +623,31 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
         draw.clip[2] = p.clip_x1;
         draw.clip[3] = p.clip_y1;
         draw.alpha_ref = alpha_ref;
+        if (sprite != frame_sprites_.end() && sprite_sampler) {
+            const auto& region = sprite->second.region;
+            if (premultiplied)
+                draw.mode |= 1024u;
+            if (std::ranges::any_of(region.skip_texels, [](auto bits) { return bits != 0; })) {
+                draw.mode |= 2048u;
+                draw.texture_uv_bounds[0] = region.u0;
+                draw.texture_uv_bounds[1] = region.v0;
+                draw.texture_uv_bounds[2] = region.u1;
+                draw.texture_uv_bounds[3] = region.v1;
+                draw.sprite_skip = region.skip_texels;
+            }
+        } else if (binding.view && !p.sprite_group && integer_texture_step > 0.0f) {
+            draw.texture_step = integer_texture_step;
+            auto& bounds = draw.texture_uv_bounds;
+            const auto polygon = vertices.subspan(p.first, p.count);
+            bounds[0] = bounds[2] = polygon.front().u;
+            bounds[1] = bounds[3] = polygon.front().v;
+            for (const auto& v : polygon) {
+                bounds[0] = std::min(bounds[0], v.u);
+                bounds[1] = std::min(bounds[1], v.v);
+                bounds[2] = std::max(bounds[2], v.u);
+                bounds[3] = std::max(bounds[3], v.v);
+            }
+        }
         if (first_draw || std::memcmp(&draw, &last_draw, sizeof draw) != 0) {
             context_->UpdateSubresource(draw_constants_.Get(), 0, nullptr, &draw, 0, 0);
             last_draw = draw;
@@ -512,7 +685,7 @@ bool Renderer::begin_present(std::uint32_t width, std::uint32_t height) {
 }
 
 void Renderer::present_image(const Target* target, const std::uint32_t* pixels, std::uint32_t width,
-                             std::uint32_t height, bool crop_448p) {
+                             std::uint32_t height, bool crop_448p, bool smooth) {
     if (!target && pixels) {
         if (!resize_target(uploaded_, width, height))
             return;
@@ -551,13 +724,18 @@ void Renderer::present_image(const Target* target, const std::uint32_t* pixels, 
         static_cast<unsigned>(std::clamp(std::ceil(taps_x - 0.05f), 1.0f, 4.0f)),
         static_cast<unsigned>(std::clamp(std::ceil(taps_y - 0.05f), 1.0f, 4.0f)),
         0,
-        0};
+        0,
+        {},
+        {}};
     context_->UpdateSubresource(draw_constants_.Get(), 0, nullptr, &draw, 0, 0);
     ID3D11Buffer* buffers[] = {frame_constants_.Get(), draw_constants_.Get()};
     context_->VSSetConstantBuffers(0, 2, buffers);
     context_->PSSetConstantBuffers(0, 2, buffers);
-    auto* linear = sampler(1u << 13, false);
-    context_->PSSetSamplers(0, 1, &linear);
+    const auto effective_height = crop_448p ? height * 448u / 480u : height;
+    const bool integer = !smooth && rect.width % width == 0 && effective_height > 0 &&
+                         rect.height % effective_height == 0;
+    auto* present_sampler = sampler(integer ? 0u : 1u << 13, false);
+    context_->PSSetSamplers(0, 1, &present_sampler);
     context_->PSSetShaderResources(0, 1, target->view.GetAddressOf());
     context_->Draw(3, 0);
     ID3D11ShaderResourceView* empty = nullptr;

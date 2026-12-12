@@ -15,6 +15,9 @@ cbuffer Draw : register(b1) {
     uint mode;
     uint clip_mode;
     float alpha_ref;
+    float texture_step;
+    float4 texture_uv_bounds;
+    uint4 sprite_skip[2];
 };
 
 Texture2D<float4> source_texture : register(t0);
@@ -61,7 +64,46 @@ struct GeometryOutput {
     float depth : SV_Depth;
 };
 
+float4 sample_grid_texel(float3 uv_w, float2 fallback_uv, float2 dx, float2 dy, float4 bounds,
+                         bool use_texture_alpha) {
+    const float2 uv = uv_w.z > 0.0 ? uv_w.xy / uv_w.z : fallback_uv;
+    float4 tap = source_texture.SampleGrad(source_sampler, clamp(uv, bounds.xy, bounds.zw), dx, dy);
+    if (use_texture_alpha)
+        tap.rgb *= tap.a;
+    return tap;
+}
+
+float4 sample_integer_texture_grid(Fragment f) {
+    const float2 weight = frac(f.position.xy / texture_step - 0.5);
+    const float3 step_x = ddx_fine(f.uv) * texture_step;
+    const float3 step_y = ddy_fine(f.uv) * texture_step;
+    const float3 top_left = f.uv - step_x * weight.x - step_y * weight.y;
+    const float2 uv = f.uv.xy / f.uv.z;
+    uint width, height;
+    source_texture.GetDimensions(width, height);
+    const float2 extent = float2(width, height);
+    const float2 lo = texture_uv_bounds.xy, hi = texture_uv_bounds.zw;
+    const float2 middle = (lo + hi) * 0.5;
+    const float2 first = (floor(lo * extent) + 0.5) / extent;
+    const float2 last = (ceil(hi * extent) - 0.5) / extent;
+    const float4 bounds = float4(min(max(lo, first), middle), max(min(hi, last), middle));
+    const float2 dx = ddx_fine(uv) * texture_step, dy = ddy_fine(uv) * texture_step;
+    const bool use_texture_alpha = (mode & 8) == 0;
+    const float4 tl = sample_grid_texel(top_left, uv, dx, dy, bounds, use_texture_alpha);
+    const float4 tr = sample_grid_texel(top_left + step_x, uv, dx, dy, bounds, use_texture_alpha);
+    const float4 bl = sample_grid_texel(top_left + step_y, uv, dx, dy, bounds, use_texture_alpha);
+    const float4 br = sample_grid_texel(top_left + step_x + step_y, uv, dx, dy, bounds,
+                                       use_texture_alpha);
+    float4 filtered = lerp(lerp(tl, tr, weight.x), lerp(bl, br, weight.x), weight.y);
+    if (use_texture_alpha)
+        filtered.rgb = filtered.a > 0.0 ? filtered.rgb / filtered.a : 0.0;
+    return filtered;
+}
+
 GeometryOutput geometry_pixel(Fragment f) {
+    float4 grid_texel = 0.0;
+    if (texture_step > 0.0)
+        grid_texel = sample_integer_texture_grid(f);
     if (clip_mode >= 2) {
         const bool inside = all(f.guest_position >= clip_rect.xy) &&
                             all(f.guest_position < clip_rect.zw);
@@ -69,13 +111,24 @@ GeometryOutput geometry_pixel(Fragment f) {
             discard;
     }
     const float depth = f.uv.z;
+    const float2 uv = f.uv.xy / depth;
+    if ((mode & 2048) != 0) {
+        const float2 local = (uv - texture_uv_bounds.xy) /
+                             (texture_uv_bounds.zw - texture_uv_bounds.xy);
+        const uint2 texel = uint2(clamp(floor(local * 16.0 + 0.0001), 0.0, 15.0));
+        const uint index = texel.y * 16u + texel.x;
+        if ((sprite_skip[index / 128u][(index / 32u) % 4u] & (1u << (index % 32u))) != 0u)
+            discard;
+    }
     float4 base = f.base / depth;
     const float4 offset = f.offset / depth;
     if ((mode & 64) == 0)
         base.a = 1.0;
     float4 colour = base;
     if ((mode & 4) != 0) {
-        float4 texel = source_texture.Sample(source_sampler, f.uv.xy / depth);
+        float4 texel = texture_step > 0.0 ? grid_texel : source_texture.Sample(source_sampler, uv);
+        if ((mode & 1024) != 0)
+            texel.rgb = texel.a > 0.0 ? texel.rgb / texel.a : 0.0;
         if ((mode & 8) != 0)
             texel.a = 1.0;
         const uint shading = mode & 3;

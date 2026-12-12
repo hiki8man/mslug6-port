@@ -16,7 +16,8 @@
 #include <imgui.h>
 #ifdef DREAM_WITH_DX11
 #include <backends/imgui_impl_dx11.h>
-#else
+#endif
+#ifdef DREAM_WITH_VULKAN
 #include <backends/imgui_impl_vulkan.h>
 #endif
 
@@ -139,7 +140,7 @@ ImGuiOverlay::~ImGuiOverlay() {
     destroy();
 }
 
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
 bool ImGuiOverlay::init(Window& window) {
     if (initialized_)
         return true;
@@ -181,8 +182,11 @@ bool ImGuiOverlay::init(Window& window) {
         destroy();
         return false;
     }
-    ImGui_ImplVulkan_CreateFontsTexture();
     initialized_ = true;
+    if (!ImGui_ImplVulkan_CreateFontsTexture()) {
+        destroy();
+        return false;
+    }
     return true;
 }
 
@@ -217,22 +221,29 @@ bool ImGuiOverlay::init(Window& window, ID3D11Device* device, ID3D11DeviceContex
 void ImGuiOverlay::destroy() {
     if (!window_)
         return;
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
     auto& ctx = window_->context();
     if (ctx.device())
         vkDeviceWaitIdle(ctx.device());
 #endif
-    if (initialized_) {
+    if (ImGui::GetCurrentContext()) {
+        const auto& io = ImGui::GetIO();
+        if (io.BackendRendererUserData) {
 #ifdef DREAM_WITH_DX11
-        ImGui_ImplDX11_Shutdown();
-#else
-        ImGui_ImplVulkan_Shutdown();
+            if (window_->backend() == Backend::Direct3D11)
+                ImGui_ImplDX11_Shutdown();
 #endif
-        ImGui_ImplSDL3_Shutdown();
+#ifdef DREAM_WITH_VULKAN
+            if (window_->backend() == Backend::Vulkan)
+                ImGui_ImplVulkan_Shutdown();
+#endif
+        }
+        if (io.BackendPlatformUserData)
+            ImGui_ImplSDL3_Shutdown();
         ImGui::DestroyContext();
-        initialized_ = false;
     }
-#ifndef DREAM_WITH_DX11
+    initialized_ = false;
+#ifdef DREAM_WITH_VULKAN
     if (pool_ && ctx.device()) {
         vkDestroyDescriptorPool(ctx.device(), pool_, nullptr);
         pool_ = VK_NULL_HANDLE;
@@ -440,7 +451,14 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
         const std::string k = trim_copy(std::string_view(trimmed).substr(0, eq));
         const std::string v = trim_copy(std::string_view(trimmed).substr(eq + 1));
         if (section == "video") {
-            if (k == "crop_448p") {
+            if (k == "backend") {
+                if (v == "\"vulkan\"")
+                    preferred_backend_ = Backend::Vulkan;
+                else if (v == "\"dx11\"")
+                    preferred_backend_ = Backend::Direct3D11;
+                else
+                    preferred_backend_ = Backend::Automatic;
+            } else if (k == "crop_448p") {
                 crop_448p_ = (v == "true");
                 seen_video_crop = true;
             } else if (k == "filter" && v.size() >= 2 && v.front() == '"' && v.back() == '"') {
@@ -533,6 +551,10 @@ void ImGuiOverlay::save_config_toml() const {
     out << "language = \"" << (arcade_map_.language.empty() ? "en" : arcade_map_.language)
         << "\"\n\n";
     out << "[video]\n";
+    const char* backend = preferred_backend_ == Backend::Vulkan       ? "vulkan"
+                          : preferred_backend_ == Backend::Direct3D11 ? "dx11"
+                                                                      : "auto";
+    out << "backend = \"" << backend << "\"\n";
     out << "crop_448p = " << (crop_448p_ ? "true" : "false")
         << "  # Crop top and bottom 16px overscan bars (640x448, 10:7 aspect ratio).\n";
     const auto filter = std::ranges::find(kVideoFilters, video_filter_, &VideoFilterOption::mode);
@@ -1029,7 +1051,7 @@ void ImGuiOverlay::draw_arcade_settings_page(Actions& actions, float scale) {
     draw_centered_text(tr("arcade.hint"), ImVec4(0.68f, 0.76f, 0.90f, 0.92f));
 }
 
-#ifdef DREAM_WITH_DX11
+#ifndef DREAM_WITH_VULKAN
 ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(const OverlayState& state) {
 #else
 ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const OverlayState& state) {
@@ -1059,9 +1081,12 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
     }
 
 #ifdef DREAM_WITH_DX11
-    ImGui_ImplDX11_NewFrame();
-#else
-    ImGui_ImplVulkan_NewFrame();
+    if (window_->backend() == Backend::Direct3D11)
+        ImGui_ImplDX11_NewFrame();
+#endif
+#ifdef DREAM_WITH_VULKAN
+    if (window_->backend() == Backend::Vulkan)
+        ImGui_ImplVulkan_NewFrame();
 #endif
     ImGui_ImplSDL3_NewFrame();
 
@@ -1217,15 +1242,47 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
                 ImGui::Separator();
                 ImGui::Spacing();
 
+#if defined(DREAM_WITH_DX11) && defined(DREAM_WITH_VULKAN)
+                constexpr std::array backends{Backend::Automatic, Backend::Vulkan,
+                                              Backend::Direct3D11};
+                const auto label = preferred_backend_ == Backend::Automatic
+                                       ? dream::i18n::tr("video.backend_auto")
+                                       : backend_name(preferred_backend_);
+                bool backend_focused = false;
+                const bool backend_clicked =
+                    mame_row("##video_backend", dream::i18n::tr("video.backend"), scale, label,
+                             true, &backend_focused);
+                const bool backend_left =
+                    backend_focused && ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
+                if (backend_clicked || backend_left ||
+                    (backend_focused && ImGui::IsKeyPressed(ImGuiKey_RightArrow))) {
+                    const auto found = std::ranges::find(backends, preferred_backend_);
+                    const auto count = backends.size();
+                    const auto current = static_cast<std::size_t>(found - backends.begin());
+                    preferred_backend_ =
+                        backends[(current + (backend_left ? count - 1 : 1)) % count];
+                    backend_changed_ = true;
+                    save_config_toml();
+                }
+                ImGui::BeginDisabled();
+                mame_row("##active_backend", dream::i18n::tr("video.backend_active"), scale,
+                         backend_name(active_backend_));
+                ImGui::EndDisabled();
+                if (backend_fallback_)
+                    draw_centered_text(dream::i18n::tr("video.backend_fallback"), kHintCol);
+                if (backend_changed_ &&
+                    mame_row("##apply_backend", dream::i18n::tr("video.backend_restart"), scale))
+                    actions.restart_renderer = true;
+#endif
                 const auto filter =
                     available_video_filter(video_filter_, sprite_filters_available_);
                 const auto current =
                     std::ranges::find(kVideoFilters, filter, &VideoFilterOption::mode);
                 bool foc_filter = false;
                 ImGui::BeginDisabled(!sprite_filters_available_);
-                const bool click_filter =
-                    mame_row("##video_filter", dream::i18n::tr("video.filter"), scale,
-                             dream::i18n::tr(current->label), sprite_filters_available_, &foc_filter);
+                const bool click_filter = mame_row(
+                    "##video_filter", dream::i18n::tr("video.filter"), scale,
+                    dream::i18n::tr(current->label), sprite_filters_available_, &foc_filter);
                 ImGui::EndDisabled();
                 const bool left_filter = foc_filter && ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
                 if (sprite_filters_available_ &&
@@ -1276,9 +1333,12 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
 
     ImGui::Render();
 #ifdef DREAM_WITH_DX11
-    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-#else
-    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
+    if (window_->backend() == Backend::Direct3D11)
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+#endif
+#ifdef DREAM_WITH_VULKAN
+    if (window_->backend() == Backend::Vulkan)
+        ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
 #endif
     return actions;
 }

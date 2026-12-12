@@ -24,7 +24,7 @@ struct WindowRunState {
     std::chrono::steady_clock::time_point pacing_start{};
 };
 
-enum class WindowExit { GuestStopped, Closed, Restart, Failed };
+enum class WindowExit { GuestStopped, Closed, Restart, RestartRenderer, Failed };
 
 // Runs on the SDL event thread. The guest callback returns whether reset discards queued video.
 WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSettings* arcade,

@@ -16,6 +16,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "dream/render/sprite_filter.h"
 #include "dream/render/texture.h"
 #include "dream/render/vk/context.h"
 #include "dream/render/vk/resources.h"
@@ -30,34 +31,14 @@ public:
         VkDescriptorSet set = VK_NULL_HANDLE;
         std::uint64_t content_hash = 0;
     };
-    enum class SpriteFallback {
-        None,
-        TileLayout,
-        QuadGeometry,
-        TileRead,
-        NoPipeline,
-        ImageTooLarge,
-        CacheByteLimit,
-        CacheEntryLimit,
-        StagingAllocation,
-        ComputeDescriptor,
-        SamplerCreation,
-        ImageAllocation,
-        SampledDescriptor,
-    };
+    using SpriteFallback = render::SpriteFallback;
     struct SpriteScaleResult {
         VkDescriptorSet set = VK_NULL_HANDLE;
         SpriteFallback fallback = SpriteFallback::None;
         std::size_t requested_bytes = 0;
     };
-    enum class SpriteFilter { ScaleNxPlus, Xbrz, LinearSoftening };
-    struct SpriteCacheStats {
-        unsigned level = 0;
-        std::size_t start_bytes = 0, bytes = 0, byte_limit = 0;
-        std::size_t entries = 0, entry_limit = 0;
-        std::uint64_t uploads = 0;
-        bool reset_after_limit = false;
-    };
+    using SpriteFilter = render::SpriteFilter;
+    using SpriteCacheStats = render::SpriteCacheStats;
     using TextureTransform =
         std::function<void(const TextureInfo&, std::uint64_t, std::span<std::uint32_t>)>;
 
@@ -102,10 +83,10 @@ public:
     // every quad. It is part of the key: the same texture can be tiled by one polygon and not by
     // another, and the two need different samplers.
     Binding get(VkCommandBuffer cmd, std::uint32_t tcw, std::uint32_t tsp, bool tiled);
-    bool read_sprite_tile(const TextureInfo& info, unsigned x, unsigned y,
-                          std::span<std::uint32_t, 256> pixels) const noexcept;
     // Selects a 2x or 4x integer filter, or an xBRZ pipeline from 2x through 6x.
     // Call after the last draw using the sprite cache has completed.
+    std::span<const std::uint8_t> sprite_vram() const noexcept { return {vram_, vram_size_}; }
+    std::span<const std::uint32_t, 1024> sprite_palette() const noexcept { return palette_; }
     bool prepare_sprite_filter(SpriteFilter filter, unsigned scale);
     SpriteFilter sprite_filter() const noexcept { return sprite_filter_; }
     // xBRZ stores premultiplied RGBA for sampling. The integer filters store straight RGBA.

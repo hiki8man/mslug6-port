@@ -17,7 +17,8 @@
 #ifdef DREAM_WITH_DX11
 struct ID3D11Device;
 struct ID3D11DeviceContext;
-#else
+#endif
+#ifdef DREAM_WITH_VULKAN
 #include <vulkan/vulkan.h>
 #endif
 
@@ -43,6 +44,7 @@ public:
     struct Actions {
         bool resume = false;
         bool restart = false;
+        bool restart_renderer = false;
         bool quit = false;
         bool request_capture = false;
         bool cancel_capture = false;
@@ -61,7 +63,8 @@ public:
 
 #ifdef DREAM_WITH_DX11
     bool init(Window& window, ID3D11Device* device, ID3D11DeviceContext* context);
-#else
+#endif
+#ifdef DREAM_WITH_VULKAN
     bool init(Window& window);
 #endif
     void destroy();
@@ -77,6 +80,11 @@ public:
     bool crop_448p() const;
     void set_crop_448p_locked(bool locked);
     VideoFilter video_filter() const;
+    Backend preferred_backend() const noexcept { return preferred_backend_; }
+    void set_active_backend(Backend backend, bool fallback) noexcept {
+        active_backend_ = backend;
+        backend_fallback_ = fallback;
+    }
     void set_sprite_filters_available(bool available);
     void set_config_path(std::string path);
     void save_config_toml() const;
@@ -86,7 +94,7 @@ public:
     void reset_to_root();
     ArcadeInputMap take_arcade_input() const;
 
-#ifdef DREAM_WITH_DX11
+#ifndef DREAM_WITH_VULKAN
     Actions draw_overlay(const OverlayState& state);
 #else
     Actions draw_overlay(VkCommandBuffer cmd, const OverlayState& state);
@@ -134,7 +142,7 @@ private:
     };
 
     Window* window_ = nullptr;
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
 #endif
     bool initialized_ = false;
@@ -152,6 +160,10 @@ private:
     bool crop_448p_locked_ = false;
     VideoFilter video_filter_ = VideoFilter::Original;
     bool sprite_filters_available_ = false;
+    Backend preferred_backend_ = Backend::Automatic;
+    Backend active_backend_ = kDefaultBackend;
+    bool backend_fallback_ = false;
+    bool backend_changed_ = false;
     bool patches_dirty_notice_ = false;
     int page_ = 0;  // 0=main, 1=sys input, 2=game input, 3=patches, 4=combo list, 5=combo detail,
                     // 6=video settings, 7=arcade settings, 8=input settings

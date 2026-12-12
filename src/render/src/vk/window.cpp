@@ -6,14 +6,14 @@
 #include <cstdio>
 
 #include <SDL3/SDL.h>
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
 #include <SDL3/SDL_vulkan.h>
 #endif
 
 namespace dream::render::vk {
 
 namespace {
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
 constexpr std::uint32_t kFramesInFlight = 2;
 #endif
 
@@ -52,21 +52,26 @@ Window::~Window() {
 }
 
 bool Window::create(const char* title, int width, int height, bool want_validation,
-                    float aspect_ratio) {
+                    float aspect_ratio, Backend backend) {
     // Gamepads are optional: a machine with none, or an SDL built without the subsystem, still
     // gets a window and a keyboard. Failing the whole launch over a missing joystick driver would
     // be a poor trade.
-    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD))
+    backend_ = backend;
+    error_.clear();
+    gamepads_initialized_ = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    if (!gamepads_initialized_)
         SDL_ClearError();
-    if (!SDL_Init(SDL_INIT_VIDEO)) {
+    video_initialized_ = SDL_InitSubSystem(SDL_INIT_VIDEO);
+    if (!video_initialized_) {
         error_ = std::string("SDL_Init: ") + SDL_GetError();
         return false;
     }
-#ifdef DREAM_WITH_DX11
-    (void)want_validation;
-    constexpr SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE;
+    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE;
+#ifdef DREAM_WITH_VULKAN
+    if (backend_ == Backend::Vulkan)
+        flags |= SDL_WINDOW_VULKAN;
 #else
-    constexpr SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN;
+    (void)want_validation;
 #endif
     window_ = SDL_CreateWindow(title, width, height, flags);
     if (!window_) {
@@ -81,11 +86,15 @@ bool Window::create(const char* title, int width, int height, bool want_validati
     refresh_devices();
     set_bindings(Bindings::defaults());
     set_arcade_input(ArcadeInputMap::defaults());
-#ifdef DREAM_WITH_DX11
-    return true;
-#else
+#ifdef DREAM_WITH_VULKAN
+    if (backend_ == Backend::Direct3D11)
+        return true;
     std::uint32_t ext_count = 0;
     const char* const* sdl_exts = SDL_Vulkan_GetInstanceExtensions(&ext_count);
+    if (!sdl_exts || !ext_count) {
+        error_ = std::string("SDL_Vulkan_GetInstanceExtensions: ") + SDL_GetError();
+        return false;
+    }
     std::vector<const char*> extensions(sdl_exts, sdl_exts + ext_count);
     if (!ctx_.create(extensions, want_validation)) {
         error_ = ctx_.error();
@@ -108,7 +117,10 @@ bool Window::create(const char* title, int width, int height, bool want_validati
     pci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
     pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     pci.queueFamilyIndex = ctx_.queue_family();
-    vkCreateCommandPool(ctx_.device(), &pci, nullptr, &pool_);
+    if (vkCreateCommandPool(ctx_.device(), &pci, nullptr, &pool_) != VK_SUCCESS) {
+        error_ = "vkCreateCommandPool failed";
+        return false;
+    }
 
     cmds_.resize(kFramesInFlight);
     VkCommandBufferAllocateInfo cai{};
@@ -116,7 +128,10 @@ bool Window::create(const char* title, int width, int height, bool want_validati
     cai.commandPool = pool_;
     cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cai.commandBufferCount = kFramesInFlight;
-    vkAllocateCommandBuffers(ctx_.device(), &cai, cmds_.data());
+    if (vkAllocateCommandBuffers(ctx_.device(), &cai, cmds_.data()) != VK_SUCCESS) {
+        error_ = "vkAllocateCommandBuffers failed";
+        return false;
+    }
 
     fences_.resize(kFramesInFlight);
     acquired_.resize(kFramesInFlight);
@@ -125,13 +140,18 @@ bool Window::create(const char* title, int width, int height, bool want_validati
         VkFenceCreateInfo fci{};
         fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-        vkCreateFence(ctx_.device(), &fci, nullptr, &fences_[i]);
         VkSemaphoreCreateInfo sci{};
         sci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        vkCreateSemaphore(ctx_.device(), &sci, nullptr, &acquired_[i]);
-        vkCreateSemaphore(ctx_.device(), &sci, nullptr, &rendered_[i]);
+        if (vkCreateFence(ctx_.device(), &fci, nullptr, &fences_[i]) != VK_SUCCESS ||
+            vkCreateSemaphore(ctx_.device(), &sci, nullptr, &acquired_[i]) != VK_SUCCESS ||
+            vkCreateSemaphore(ctx_.device(), &sci, nullptr, &rendered_[i]) != VK_SUCCESS) {
+            error_ = "could not create Vulkan frame synchronization";
+            return false;
+        }
     }
     return create_swapchain();
+#else
+    return true;
 #endif
 }
 
@@ -166,7 +186,7 @@ void Window::apply_window_aspect() {
     applied_aspect_ = requested;
 }
 
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
 // FIFO is the only mode the specification requires a surface to support, so everything else is
 // asked for and accepted only if the surface offers it. Silently falling back is deliberate: this
 // is reached from a measurement flag, and a benchmark option that can refuse to open a window is
@@ -200,8 +220,10 @@ bool Window::create_swapchain() {
     std::vector<VkSurfaceFormatKHR> formats(format_count);
     vkGetPhysicalDeviceSurfaceFormatsKHR(ctx_.physical_device(), surface_, &format_count,
                                          formats.data());
-    if (formats.empty())
+    if (formats.empty()) {
+        error_ = "Vulkan surface has no supported formats";
         return false;
+    }
     VkSurfaceFormatKHR chosen = formats[0];
     for (const auto& f : formats)
         if (f.format == VK_FORMAT_B8G8R8A8_UNORM &&
@@ -723,7 +745,7 @@ bool Window::pressed(Control c) const noexcept {
     return pressed_[static_cast<unsigned>(c)];
 }
 
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
 bool Window::begin_frame(std::uint32_t& image_index, VkCommandBuffer& cmd) {
     return begin_frame(image_index, cmd, UINT64_MAX) == FrameStatus::Ready;
 }
@@ -861,13 +883,14 @@ bool Window::read_pixels(std::vector<std::uint8_t>& out, std::uint32_t& width,
 
 #endif
 void Window::destroy() {
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
     if (ctx_.device()) {
         vkDeviceWaitIdle(ctx_.device());
         destroy_swapchain();
         for (VkFence f : fences_) vkDestroyFence(ctx_.device(), f, nullptr);
         for (VkSemaphore s : acquired_) vkDestroySemaphore(ctx_.device(), s, nullptr);
         for (VkSemaphore s : rendered_) vkDestroySemaphore(ctx_.device(), s, nullptr);
+        cmds_.clear();
         fences_.clear();
         acquired_.clear();
         rendered_.clear();
@@ -881,6 +904,9 @@ void Window::destroy() {
         surface_ = VK_NULL_HANDLE;
     }
     ctx_.destroy();
+    frame_ = 0;
+    last_presented_ = 0;
+    swapchain_size_ = 0;
 #endif
     for (SDL_Gamepad* g : pads_)
         if (g)
@@ -890,12 +916,19 @@ void Window::destroy() {
     if (window_) {
         SDL_DestroyWindow(window_);
         window_ = nullptr;
-        applied_aspect_ = 0;
+    }
+    applied_aspect_ = 0;
+    requested_aspect_.store(0);
+    drawable_size_.store(0);
+    running_ = true;
+    if (gamepads_initialized_) {
         SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
-        // Only the subsystem this class started. SDL_Quit() shuts down every subsystem in the
-        // process, including the audio one the launcher's sink is still holding a stream from,
-        // and the sink's destructor then runs against a torn-down subsystem and crashes the exit.
+        gamepads_initialized_ = false;
+    }
+    if (video_initialized_) {
+        // Only stop the subsystems owned by the window. The audio stream can outlive it.
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        video_initialized_ = false;
     }
 }
 

@@ -1,8 +1,9 @@
 # Shared PowerVR decoding is available in headless and windowed builds.
-# The window target selects one graphics API at configure time.
+# The window target can include Vulkan, D3D11, or both on Windows.
 add_library(dream_render STATIC
   src/display_list.cpp
   src/texture.cpp
+  src/sprite_filter.cpp
   src/framebuffer.cpp
   src/background.cpp
   src/fog.cpp
@@ -30,8 +31,8 @@ endif()
 
 find_package(SDL3 QUIET CONFIG)
 if(NOT SDL3_FOUND)
-  if(DREAM_DX11)
-    message(FATAL_ERROR "DREAM_DX11 needs SDL3. Set SDL3_DIR to its CMake package directory.")
+  if(DREAM_DX11 OR DREAM_VULKAN_DX11)
+    message(FATAL_ERROR "Direct3D 11 needs SDL3. Set SDL3_DIR to its CMake package directory.")
   endif()
   message(STATUS "dream::render: SDL3 is missing; windowed rendering is skipped")
   return()
@@ -40,11 +41,17 @@ endif()
 if(NOT DREAM_DX11)
   find_package(Vulkan QUIET)
   if(NOT Vulkan_FOUND)
+    if(DREAM_VULKAN_DX11)
+      message(FATAL_ERROR "The combined build needs Vulkan SDK headers and import library")
+    endif()
     message(STATUS "dream::render: Vulkan is missing; windowed rendering is skipped")
     return()
   endif()
   find_program(DREAM_GLSLC NAMES glslc HINTS ${Vulkan_GLSLC_EXECUTABLE} "$ENV{VULKAN_SDK}/bin")
   if(NOT DREAM_GLSLC)
+    if(DREAM_VULKAN_DX11)
+      message(FATAL_ERROR "The combined build needs glslc")
+    endif()
     message(STATUS "dream::render: no glslc; the Vulkan backend is skipped")
     return()
   endif()
@@ -66,7 +73,7 @@ set(_window_sources src/vk/window.cpp src/vk/arcade_input.cpp src/vk/imgui_overl
 set(_shader_dir ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 file(MAKE_DIRECTORY ${_shader_dir})
 
-if(DREAM_DX11)
+if(DREAM_DX11 OR DREAM_VULKAN_DX11)
   find_program(DREAM_FXC NAMES fxc
     HINTS "$ENV{WindowsSdkVerBinPath}/x64" "$ENV{WindowsSdkDir}/bin/$ENV{WindowsSDKVersion}/x64"
     REQUIRED)
@@ -89,17 +96,33 @@ if(DREAM_DX11)
     list(APPEND _dx11_headers ${_out})
   endforeach()
 
+  foreach(_filter linear_softening scale_nx_plus xbrz)
+    set(_out ${_shader_dir}/dx11_sprite_${_filter}.h)
+    set(_kernel ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sprite_${_filter}.inc)
+    set(_sprite_hlsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sprite_dx11.hlsl)
+    add_custom_command(
+      OUTPUT ${_out}
+      COMMAND ${DREAM_FXC} /nologo /O3 /T cs_5_0 /E main /D SPRITE_${_filter}=1
+              /Fh ${_out} /Vn dx11_sprite_${_filter} ${_sprite_hlsl}
+      DEPENDS ${_sprite_hlsl} ${_kernel}
+      COMMENT "fxc sprite_${_filter}"
+      VERBATIM)
+    list(APPEND _dx11_headers ${_out})
+  endforeach()
+
   target_sources(dream_imgui PRIVATE ${_imgui_dir}/backends/imgui_impl_dx11.cpp)
   target_link_libraries(dream_imgui PRIVATE d3d11 dxgi d3dcompiler)
-  add_library(dream_render_dx11 STATIC ${_window_sources} src/dx11/renderer.cpp ${_dx11_headers})
-  target_include_directories(dream_render_dx11 PUBLIC include PRIVATE ${_shader_dir})
-  target_link_libraries(dream_render_dx11 PUBLIC dream::render SDL3::SDL3
-                        PRIVATE dream_imgui d3d11 dxgi)
-  target_compile_definitions(dream_render_dx11 PUBLIC DREAM_WITH_DX11)
-  dream_target_defaults(dream_render_dx11)
-  add_library(dream::render_window ALIAS dream_render_dx11)
-  message(STATUS "dream::render: Direct3D 11 enabled (fxc ${DREAM_FXC})")
-  return()
+  if(DREAM_DX11)
+    add_library(dream_render_dx11 STATIC ${_window_sources} src/dx11/renderer.cpp ${_dx11_headers})
+    target_include_directories(dream_render_dx11 PUBLIC include PRIVATE ${_shader_dir})
+    target_link_libraries(dream_render_dx11 PUBLIC dream::render SDL3::SDL3
+                          PRIVATE dream_imgui d3d11 dxgi)
+    target_compile_definitions(dream_render_dx11 PUBLIC DREAM_WITH_DX11)
+    dream_target_defaults(dream_render_dx11)
+    add_library(dream::render_window ALIAS dream_render_dx11)
+    message(STATUS "dream::render: Direct3D 11 enabled (fxc ${DREAM_FXC})")
+    return()
+  endif()
 endif()
 
 # Shaders are compiled to SPIR-V at build time and embedded, so a release build carries no shader
@@ -110,6 +133,12 @@ foreach(_shader triangle.vert triangle.frag geometry.vert geometry.frag present.
                 sprite_linear_softening.comp sprite_scale_nx_plus.comp sprite_xbrz.comp)
   string(REPLACE "." "_" _sym ${_shader})
   set(_out ${_spv_dir}/${_sym}.h)
+  set(_kernel_deps)
+  if(_shader MATCHES "^sprite_")
+    string(REPLACE ".comp" ".inc" _kernel ${_shader})
+    list(APPEND _kernel_deps ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_kernel}
+                            ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sprite_vulkan.inc)
+  endif()
   # glslc -mfmt=c emits a bare initialiser list; wrap it in a declaration so the header can just
   # be included.
   add_custom_command(
@@ -118,7 +147,7 @@ foreach(_shader triangle.vert triangle.frag geometry.vert geometry.frag present.
             -mfmt=c -o ${_out}.inc ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_shader}
     COMMAND ${CMAKE_COMMAND} -DIN=${_out}.inc -DOUT=${_out} -DSYM=${_sym}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/wrap_spirv.cmake
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_shader}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_shader} ${_kernel_deps}
             ${CMAKE_CURRENT_SOURCE_DIR}/cmake/wrap_spirv.cmake
     COMMENT "glslc ${_shader}"
     VERBATIM)
@@ -143,6 +172,13 @@ if(NOT WIN32)
   find_package(Threads REQUIRED)
   target_link_libraries(dream_render_vk PUBLIC Threads::Threads)
 endif()
+target_compile_definitions(dream_render_vk PUBLIC DREAM_WITH_VULKAN)
+if(DREAM_VULKAN_DX11)
+  target_sources(dream_render_vk PRIVATE src/dx11/renderer.cpp ${_dx11_headers})
+  target_compile_definitions(dream_render_vk PUBLIC DREAM_WITH_DX11)
+  target_link_libraries(dream_render_vk PRIVATE d3d11 dxgi INTERFACE delayimp)
+  target_link_options(dream_render_vk INTERFACE /DELAYLOAD:vulkan-1.dll)
+endif()
 dream_target_defaults(dream_render_vk)
 target_sources(dream_imgui PRIVATE ${_imgui_dir}/backends/imgui_impl_vulkan.cpp)
 target_link_libraries(dream_imgui PRIVATE Vulkan::Vulkan)
@@ -164,4 +200,8 @@ target_include_directories(dream_render_view PRIVATE ${_spv_dir})
 target_link_libraries(dream_render_view PRIVATE dream::render_vk)
 dream_target_defaults(dream_render_view)
 
-message(STATUS "dream::render: Vulkan backend enabled (glslc ${DREAM_GLSLC})")
+if(DREAM_VULKAN_DX11)
+  message(STATUS "dream::render: Vulkan and Direct3D 11 enabled (glslc ${DREAM_GLSLC}, fxc ${DREAM_FXC})")
+else()
+  message(STATUS "dream::render: Vulkan backend enabled (glslc ${DREAM_GLSLC})")
+endif()

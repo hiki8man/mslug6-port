@@ -66,6 +66,7 @@ struct BootOptions {
     bool replay_self_check = false;
 
 #ifdef DREAM_WITH_RENDERER
+    std::optional<dream::render::Backend> renderer_override;
     dream::render::vk::Window::PresentMode present_mode =
         dream::render::vk::Window::PresentMode::Fifo;
 #endif

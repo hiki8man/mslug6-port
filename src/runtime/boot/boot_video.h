@@ -26,7 +26,8 @@
 
 #ifdef DREAM_WITH_DX11
 #include "dream/render/dx11/renderer.h"
-#else
+#endif
+#ifdef DREAM_WITH_VULKAN
 #include "dream/render/vk/offscreen.h"
 #include "dream/render/vk/present.h"
 #include "dream/render/vk/renderer.h"
@@ -36,7 +37,7 @@ namespace dream::boot {
 
 constexpr unsigned kVideoPageSize = 4096;
 constexpr std::size_t kRenderTargetCount = 8;
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
 static_assert(kRenderTargetCount <= render::vk::Presenter::kMaxExternalViews);
 #endif
 using VideoPage = std::array<std::uint8_t, kVideoPageSize>;
@@ -129,15 +130,16 @@ struct Live {
     struct RenderedTarget {
 #ifdef DREAM_WITH_DX11
         render::dx11::Target dx11_image;
-#else
+#endif
+#ifdef DREAM_WITH_VULKAN
         std::unique_ptr<dream::render::vk::Offscreen> image;
-        std::vector<dream::render::vk::Renderer::SpriteFallbackDraw> sprite_fallbacks;
-        dream::render::vk::TextureCache::SpriteCacheStats sprite_cache;
+#endif
+        std::vector<render::SpriteFallbackDraw> sprite_fallbacks;
+        render::SpriteCacheStats sprite_cache;
         std::size_t filtered_sprite_quads = 0;
         unsigned requested_sprite_level = 0;
         unsigned active_sprite_level = 0;
         render::vk::VideoFilter sprite_filter = render::vk::VideoFilter::Original;
-#endif
         std::vector<std::uint32_t> stream;
         std::vector<std::uint32_t> sprite_groups;
         std::uint32_t address = 0;
@@ -151,7 +153,8 @@ struct Live {
     ~Live();
 
     bool start(unsigned scale_steps, bool validation, const std::string& title,
-               const Patches& patches);
+               const Patches& patches, render::Backend backend = render::kDefaultBackend);
+    bool uses_dx11() const noexcept { return window.backend() == render::Backend::Direct3D11; }
     void set_crop_448p(bool enabled);
     void set_video_filter(dream::render::vk::VideoFilter filter);
     void select_vram(const std::shared_ptr<const VideoPages>& pages);
@@ -176,13 +179,13 @@ struct Live {
     static constexpr std::uint32_t kGuestHeight = 480;
 
     dream::render::vk::Window& window;
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
     dream::render::vk::Renderer renderer;
     dream::render::vk::Presenter presenter;
 #endif
     dream::render::vk::ImGuiOverlay imgui;
     dream::render::DisplayList decoder;
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
     dream::render::vk::FrameGeometry geometry;
 #endif
     dream::render::FramebufferInfo shown;
@@ -207,7 +210,7 @@ struct Live {
     bool have_frame = false, reported_error = false;
 
 private:
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
     bool report_render_error(const dream::render::vk::Offscreen& image);
 #endif
     RenderedTarget* rendered_target(std::uint32_t address);
@@ -235,8 +238,9 @@ private:
     render::dx11::Renderer dx11_;
     render::dx11::Target dx11_scratch_;
     std::vector<std::uint32_t> dx11_readback_;
-#else
-    dream::render::vk::VideoFilter video_filter_ = dream::render::vk::VideoFilter::Original;
+#endif
+    render::vk::VideoFilter video_filter_ = render::vk::VideoFilter::Original;
+#ifdef DREAM_WITH_VULKAN
     dream::render::vk::Offscreen scratch_;
     dream::render::vk::Offscreen* last_draw_ = nullptr;
 #endif

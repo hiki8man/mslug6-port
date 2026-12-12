@@ -43,6 +43,9 @@ struct BootSession {
 #ifdef DREAM_WITH_RENDERER
     dream::render::vk::Window window;
     std::optional<bool> show_fps;
+    std::optional<dream::render::Backend> renderer_override;
+    bool renderer_options_loaded = false;
+    bool vulkan_failed = false;
     unsigned screenshots = 0;
     unsigned captures = 0;
 #endif
@@ -142,6 +145,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
     VideoQueue video;
     VideoSnapshots snapshots;
     WindowRunState window_state;
+    bool restart_renderer = false;
     std::function<void(std::uint64_t)> measure_vblank;
 
     using HostClock = std::chrono::steady_clock;
@@ -160,28 +164,57 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
     if (opt.window_mode) {
         dream::i18n::global().load_directory(std::filesystem::path(opt.config).parent_path() /
                                              "locales");
-        live = std::make_unique<Live>(session.window);
+        using dream::render::Backend;
+        if (!session.renderer_options_loaded) {
+            session.renderer_override = opt.renderer_override;
+            session.renderer_options_loaded = true;
+        }
+        const auto settings_path = std::filesystem::path(opt.config).parent_path() / "config.toml";
+        const auto make_live = [&] {
+            live = std::make_unique<Live>(session.window);
+            live->imgui.set_game_menu(game.title, patches.menu_entries());
+            if (arcade)
+                live->imgui.set_arcade_settings(arcade->entries());
+            live->imgui.set_config_path(settings_path.string());
+            live->show_fps = session.show_fps.value_or(opt.start_with_fps);
+            live->shot_presented = opt.shot_presented;
+            live->window.set_present_mode(opt.present_mode);
+        };
+        make_live();
+        auto backend = dream::render::kDefaultBackend;
+#if defined(DREAM_WITH_DX11) && defined(DREAM_WITH_VULKAN)
+        const auto preferred = session.renderer_override.value_or(live->imgui.preferred_backend());
+        if (preferred == Backend::Direct3D11 || session.vulkan_failed)
+            backend = Backend::Direct3D11;
+#endif
+        if (session.window.sdl_window() && session.window.backend() != backend)
+            session.window.destroy();
+
+        const auto& title = cfg.title.empty() ? game.title : cfg.title;
+        bool started = live->start(opt.scale_steps, opt.validation, title, patches, backend);
+#if defined(DREAM_WITH_DX11) && defined(DREAM_WITH_VULKAN)
+        if (!started && backend == Backend::Vulkan) {
+            std::fprintf(stderr, "Vulkan unavailable, switching to Direct3D 11: %s\n",
+                         live->error.c_str());
+            session.vulkan_failed = true;
+            live.reset();
+            session.window.destroy();
+            backend = Backend::Direct3D11;
+            make_live();
+            started = live->start(opt.scale_steps, opt.validation, title, patches, backend);
+        }
+#endif
+        if (!started) {
+            std::fprintf(stderr, "window: %s\n", live->error.c_str());
+            return 2;
+        }
+        live->imgui.set_active_backend(backend, session.vulkan_failed);
         machine.sysblock.on_texture_dma = [] {
             if (std::getenv("DREAM_TEX_DMA_TRACE"))
                 std::fprintf(stderr, "tex-dma: dirty\n");
         };
-        live->show_fps = session.show_fps.value_or(opt.start_with_fps);
-        live->shot_presented = opt.shot_presented;
-        live->window.set_present_mode(opt.present_mode);
-        if (!live->start(opt.scale_steps, opt.validation,
-                         cfg.title.empty() ? game.title : cfg.title, patches)) {
-            std::fprintf(stderr, "window: %s\n", live->error.c_str());
-            return 2;
-        }
-        live->imgui.set_game_menu(game.title, patches.menu_entries());
-#ifndef DREAM_WITH_DX11
         live->enable_sprite_tags = profile_matches ? game.enable_sprite_tags : nullptr;
         live->imgui.set_sprite_filters_available(live->enable_sprite_tags != nullptr);
-#endif
-        if (arcade)
-            live->imgui.set_arcade_settings(arcade->entries());
-        live->imgui.set_config_path(
-            (std::filesystem::path(opt.config).parent_path() / "config.toml").string());
         live->set_crop_448p(live->imgui.crop_448p());
         live->set_video_filter(live->imgui.video_filter());
         if (session.rtc_seconds) {
@@ -399,9 +432,10 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
             run_guest();
             return soft_reset;
         });
-        if (result == WindowExit::Restart) {
+        if (result == WindowExit::Restart || result == WindowExit::RestartRenderer) {
             soft_reset = true;
-            stop = "menu restart";
+            restart_renderer = result == WindowExit::RestartRenderer;
+            stop = restart_renderer ? "renderer switch" : "menu restart";
         } else if (soft_reset && result == WindowExit::Closed) {
             soft_reset = false;
             stop = "the window was closed";
@@ -467,6 +501,11 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
         session.screenshots = live->screenshots;
         session.captures = live->captures;
         live.reset();
+        if (restart_renderer) {
+            session.window.destroy();
+            session.renderer_override.reset();
+            session.vulkan_failed = false;
+        }
     }
 #endif
 

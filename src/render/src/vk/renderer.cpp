@@ -470,8 +470,8 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
     for (const auto& [first, binding] : frame_sprites_) {
         for (unsigned corner = 0; corner < 4; ++corner) {
             const auto base = (first + corner) * kFloatsPerVertex;
-            staging_[base + 3] = (corner & 2u) ? binding.u1 : binding.u0;
-            staging_[base + 4] = (corner & 1u) ? binding.v1 : binding.v0;
+            staging_[base + 3] = (corner & 2u) ? binding.region.u1 : binding.region.u0;
+            staging_[base + 4] = (corner & 1u) ? binding.region.v1 : binding.region.v0;
         }
     }
     const VkDeviceSize bytes = staging_.size() * sizeof(float);
@@ -594,13 +594,14 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
                 if (textures_.scaled_sprites_are_premultiplied())
                     push.mode |= 1024;
                 const auto& binding = sprite->second;
-                if (std::ranges::any_of(binding.skip_texels, [](auto bits) { return bits != 0; })) {
+                if (std::ranges::any_of(binding.region.skip_texels,
+                                        [](auto bits) { return bits != 0; })) {
                     push.mode |= 2048;
-                    push.texture_uv_bounds[0] = binding.u0;
-                    push.texture_uv_bounds[1] = binding.v0;
-                    push.texture_uv_bounds[2] = binding.u1;
-                    push.texture_uv_bounds[3] = binding.v1;
-                    push.sprite_skip = binding.skip_texels;
+                    push.texture_uv_bounds[0] = binding.region.u0;
+                    push.texture_uv_bounds[1] = binding.region.v0;
+                    push.texture_uv_bounds[2] = binding.region.u1;
+                    push.texture_uv_bounds[3] = binding.region.v1;
+                    push.sprite_skip = binding.region.skip_texels;
                 }
             }
             if (tsp_ignore_texture_alpha(p.tsp))

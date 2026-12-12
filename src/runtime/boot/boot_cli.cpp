@@ -19,7 +19,10 @@ void print_usage(const char* argv0, std::FILE* out) {
         "Playing:\n"
         "  --window               open a window and play; implies sound\n"
 #ifdef DREAM_WITH_DX11
-        "  --dx11                 open the Direct3D 11 window (alias of --window)\n"
+        "  --dx11                 start with Direct3D 11\n"
+#endif
+#ifdef DREAM_WITH_VULKAN
+        "  --vulkan               request Vulkan (combined builds fall back to Direct3D 11)\n"
 #endif
         "  --scale N              fix internal rendering at N times 640x480 (1 to 4, steps of "
         "0.5)\n"
@@ -174,8 +177,17 @@ ParseResult parse_boot_args(int argc, char** argv, BootOptions& opt) {
         else if (!std::strcmp(argv[i], "--dx11")) {
 #ifdef DREAM_WITH_DX11
             opt.window_mode = true;
+            opt.renderer_override = render::Backend::Direct3D11;
 #else
-            std::fprintf(stderr, "--dx11 needs a build with DREAM_DX11=ON\n");
+            std::fprintf(stderr, "This build does not include Direct3D 11\n");
+            return ParseResult::Error;
+#endif
+        } else if (!std::strcmp(argv[i], "--vulkan")) {
+#ifdef DREAM_WITH_VULKAN
+            opt.window_mode = true;
+            opt.renderer_override = render::Backend::Vulkan;
+#else
+            std::fprintf(stderr, "This build does not include Vulkan\n");
             return ParseResult::Error;
 #endif
         } else if (!std::strcmp(argv[i], "--validation"))

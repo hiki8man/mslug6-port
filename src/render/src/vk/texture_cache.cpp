@@ -18,11 +18,6 @@ namespace dream::render::vk {
 namespace {
 
 constexpr std::uint32_t kMaxTextures = 8192;
-constexpr std::uint32_t kMaxSpriteImages = 2048;
-
-constexpr std::size_t sprite_byte_limit(unsigned level) noexcept {
-    return (level == 6 ? 64u : 48u) * 1024 * 1024;
-}
 
 // Keys whose backing VRAM or palette bank changed since they were last uploaded.
 // Marked dirty in invalidate_range() / set_palette() and updated in-place via
@@ -442,31 +437,6 @@ bool TextureCache::decode(const TextureInfo& info, std::uint64_t content_hash) {
         return false;
     if (texture_transform_)
         texture_transform_(info, content_hash, g_decode_scratch);
-    return true;
-}
-
-bool TextureCache::read_sprite_tile(const TextureInfo& info, unsigned x, unsigned y,
-                                    std::span<std::uint32_t, 256> pixels) const noexcept {
-    if (!vram_ || info.format != PixelFormat::Palette4 || info.vq || info.mipmapped ||
-        x % 16 != 0 || y % 16 != 0 || x + 16 > info.width || y + 16 > info.height ||
-        static_cast<std::size_t>(info.address) + info.size_bytes() > vram_size_)
-        return false;
-    // An aligned 16x16 block in a twiddled atlas uses the same low Morton bits
-    // as a standalone tile. Compute the tile base once instead of once per texel.
-    static const auto offsets = [] {
-        std::array<unsigned, 256> result{};
-        for (unsigned i = 0; i < result.size(); ++i)
-            result[i] = twiddle_index(i % 16, i / 16, 16, 16);
-        return result;
-    }();
-    const auto* source = vram_ + info.address;
-    if (info.twiddled)
-        source += twiddle_index(x, y, info.width, info.height) / 2;
-    for (unsigned i = 0; i < pixels.size(); ++i) {
-        const auto offset = info.twiddled ? offsets[i] : (y + i / 16) * info.width + x + i % 16;
-        const auto index = (source[offset / 2] >> ((offset & 1u) * 4u)) & 15u;
-        pixels[i] = palette_[info.palette_base + index];
-    }
     return true;
 }
 

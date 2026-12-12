@@ -22,9 +22,8 @@ namespace dream::boot {
 
 namespace {
 
-#ifndef DREAM_WITH_DX11
-const char* sprite_fallback_name(render::vk::TextureCache::SpriteFallback reason) {
-    using Fallback = render::vk::TextureCache::SpriteFallback;
+const char* sprite_fallback_name(render::SpriteFallback reason) {
+    using Fallback = render::SpriteFallback;
     switch (reason) {
         case Fallback::None:
             return "none";
@@ -56,7 +55,34 @@ const char* sprite_fallback_name(render::vk::TextureCache::SpriteFallback reason
     return "unknown";
 }
 
-#endif
+struct SpriteFilterSelection {
+    render::SpriteFilter algorithm = render::SpriteFilter::ScaleNxPlus;
+    unsigned level = 0;
+};
+
+SpriteFilterSelection select_sprite_filter(render::vk::VideoFilter filter,
+                                           render::PresentationRect viewport,
+                                           std::uint32_t render_width, bool has_groups) {
+    using render::vk::VideoFilter;
+    if (!has_groups || !uses_sprite_tags(filter))
+        return {};
+    if (filter == VideoFilter::SpriteXbrzAuto)
+        return {render::SpriteFilter::Xbrz,
+                render::sprite_xbrz_scale(viewport, render_width, Live::kGuestWidth)};
+    const auto algorithm = filter == VideoFilter::LinearSoftening
+                               ? render::SpriteFilter::LinearSoftening
+                               : render::SpriteFilter::ScaleNxPlus;
+    return {algorithm, render_width >= 2 * Live::kGuestWidth ? 4u : 2u};
+}
+
+float integer_texture_step(render::vk::VideoFilter filter, std::uint32_t width, bool writeback) {
+    if (filter != render::vk::VideoFilter::SpriteXbrzAuto || writeback)
+        return 0;
+    const auto integer_width = width - width % Live::kGuestWidth;
+    return width == integer_width ? 0
+                                  : static_cast<float>(width) / static_cast<float>(integer_width);
+}
+
 }  // namespace
 
 std::shared_ptr<const VideoPages> VideoSnapshots::capture(dream::mem::DcMemory& memory) {
@@ -236,34 +262,42 @@ void VideoStress::stall(Point stage, std::uint64_t frame) {
 Live::Live(dream::render::vk::Window& host_window) : window(host_window) {}
 
 std::uint32_t Live::RenderedTarget::width() const {
+#ifdef DREAM_WITH_VULKAN
+    if (image)
+        return image->width();
+#endif
 #ifdef DREAM_WITH_DX11
     return dx11_image.width;
 #else
-    return image->width();
+    return 0;
 #endif
 }
 
 std::uint32_t Live::RenderedTarget::height() const {
+#ifdef DREAM_WITH_VULKAN
+    if (image)
+        return image->height();
+#endif
 #ifdef DREAM_WITH_DX11
     return dx11_image.height;
 #else
-    return image->height();
+    return 0;
 #endif
 }
 
 Live::~Live() {
-#ifdef DREAM_WITH_DX11
-    imgui.destroy();
-#else
+#ifdef DREAM_WITH_VULKAN
     if (window.context().device())
         vkDeviceWaitIdle(window.context().device());
 #endif
+    imgui.destroy();
 }
 
 bool Live::start(unsigned scale_steps, bool validation, const std::string& title,
-                 const Patches& patches) {
+                 const Patches& patches, render::Backend backend) {
     fixed_scale_steps_ = scale_steps;
-    if (!window.sdl_window() && !window.create(title.c_str(), 960, 720, validation)) {
+    if (!window.sdl_window() &&
+        !window.create(title.c_str(), 960, 720, validation, 0.0f, backend)) {
         error = window.error();
         return false;
     }
@@ -274,17 +308,21 @@ bool Live::start(unsigned scale_steps, bool validation, const std::string& title
         patches.on_texture_decoded(texture, hash, texels);
     };
 #ifdef DREAM_WITH_DX11
-    const bool vsync = window.present_mode() != render::vk::Window::PresentMode::Immediate;
-    if (!dx11_.create(window.sdl_window(), vsync, validation)) {
-        error = dx11_.error();
-        return false;
+    if (uses_dx11()) {
+        const bool vsync = window.present_mode() != render::vk::Window::PresentMode::Immediate;
+        if (!dx11_.create(window.sdl_window(), vsync, validation)) {
+            error = dx11_.error();
+            return false;
+        }
+        dx11_.set_memory(vram_, transform);
+        if (!imgui.init(window, dx11_.device(), dx11_.context())) {
+            error = "Direct3D 11 overlay initialization failed";
+            return false;
+        }
+        return true;
     }
-    dx11_.set_memory(vram_, transform);
-    if (!imgui.init(window, dx11_.device(), dx11_.context())) {
-        error = "Direct3D 11 overlay initialization failed";
-        return false;
-    }
-#else
+#endif
+#ifdef DREAM_WITH_VULKAN
     // Render-to-texture uses the guest's pixel dimensions for VRAM writeback.
     if (!scratch_.create(window.context(), kGuestWidth, kGuestHeight)) {
         error = scratch_.error();
@@ -298,7 +336,10 @@ bool Live::start(unsigned scale_steps, bool validation, const std::string& title
         error = presenter.error();
         return false;
     }
-    imgui.init(window);
+    if (!imgui.init(window)) {
+        error = "Vulkan overlay initialization failed";
+        return false;
+    }
     renderer.textures().set_texture_transform(transform);
     renderer.set_memory(vram_.data(), vram_.size(), nullptr,
                         dream::render::PaletteFormat::Argb1555);
@@ -309,7 +350,7 @@ bool Live::start(unsigned scale_steps, bool validation, const std::string& title
 
 void Live::set_crop_448p(bool enabled) {
     crop_448p = enabled && !force_full_height_;
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
     presenter.crop_448p = crop_448p;
 #endif
     window.set_aspect_ratio(kGuestWidth, crop_448p ? 448u : kGuestHeight);
@@ -336,20 +377,17 @@ void Live::select_vram(const std::shared_ptr<const VideoPages>& pages) {
 }
 
 void Live::set_video_filter(render::vk::VideoFilter filter) {
-#ifdef DREAM_WITH_DX11
-    (void)filter;
-#else
-    using render::vk::VideoFilter;
     video_filter_ = filter;
-    presenter.smooth = filter != VideoFilter::SpriteXbrzAuto;
+#ifdef DREAM_WITH_VULKAN
+    presenter.smooth = filter != render::vk::VideoFilter::SpriteXbrzAuto;
+#endif
     if (enable_sprite_tags)
         enable_sprite_tags(uses_sprite_tags(filter));
-#endif
 }
 
 bool Live::render(VideoRender& job) {
     stress.stall(VideoStress::Point::Offscreen, job.state.frame);
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
     if (last_draw_ && !last_draw_->wait_pending())
         return report_render_error(*last_draw_);
 #endif
@@ -371,10 +409,14 @@ bool Live::render(VideoRender& job) {
                      frame.vertices.size(), stream.size() > 0 ? stream[0] : 0u,
                      stream.size() > 1 ? stream[1] : 0u, stream.size() > 2 ? stream[2] : 0u);
     const auto format = static_cast<dream::render::PaletteFormat>(regs[0x108 / 4] & 3u);
+    bool changed_palette = false;
 #ifdef DREAM_WITH_DX11
-    const bool changed_palette = dx11_.set_palette(regs + 0x1000 / 4, format);
-#else
-    const bool changed_palette = renderer.textures().set_palette(regs + 0x1000 / 4, format);
+    if (uses_dx11())
+        changed_palette = dx11_.set_palette(regs + 0x1000 / 4, format);
+#endif
+#ifdef DREAM_WITH_VULKAN
+    if (!uses_dx11())
+        changed_palette = renderer.textures().set_palette(regs + 0x1000 / 4, format);
 #endif
     if (changed_palette)
         ++palette_changes;
@@ -395,9 +437,13 @@ bool Live::render(VideoRender& job) {
                 frame.lists[static_cast<unsigned>(dream::render::ListType::Opaque)];
             const auto lookup = [&](const render::Polygon& polygon) {
 #ifdef DREAM_WITH_DX11
-                return dx11_.texture_hash(polygon);
-#else
+                if (uses_dx11())
+                    return dx11_.texture_hash(polygon);
+#endif
+#ifdef DREAM_WITH_VULKAN
                 return renderer.texture_hash(polygon);
+#else
+                return std::uint64_t{0};
 #endif
             };
             Patches::on_render_background(job.background_patches, frame, opaque.front(), lookup,
@@ -405,8 +451,10 @@ bool Live::render(VideoRender& job) {
         };
     }
 #ifdef DREAM_WITH_DX11
-    return render_dx11(job, frame, target, slot, valid_target, to_texture, textures_ready);
-#else
+    if (uses_dx11())
+        return render_dx11(job, frame, target, slot, valid_target, to_texture, textures_ready);
+#endif
+#ifdef DREAM_WITH_VULKAN
     geometry.alpha_ref = static_cast<float>(regs[0x11C / 4] & 0xFFu) / 255.0f;
     dream::render::describe_fog(regs, geometry.fog);
     using render::vk::VideoFilter;
@@ -440,30 +488,17 @@ bool Live::render(VideoRender& job) {
                 draw_image = resized.get();
             }
         }
-        if (uses_sprite_tags(requested_filter) && !job.sprite_groups.empty()) {
-            using SpriteFilter = render::vk::TextureCache::SpriteFilter;
-            const auto integer_filter_scale = draw_image->width() >= 2 * kGuestWidth ? 4u : 2u;
-            requested_sprite_level =
-                xbrz_requested
-                    ? render::sprite_xbrz_scale(viewport, draw_image->width(), kGuestWidth)
-                    : integer_filter_scale;
-            auto algorithm = SpriteFilter::ScaleNxPlus;
-            if (xbrz_requested)
-                algorithm = SpriteFilter::Xbrz;
-            else if (requested_filter == VideoFilter::LinearSoftening)
-                algorithm = SpriteFilter::LinearSoftening;
+        const auto filter = select_sprite_filter(requested_filter, viewport, draw_image->width(),
+                                                 !job.sprite_groups.empty());
+        requested_sprite_level = filter.level;
+        if (filter.level) {
             renderer.filter_sprites =
-                renderer.textures().prepare_sprite_filter(algorithm, requested_sprite_level);
+                renderer.textures().prepare_sprite_filter(filter.algorithm, filter.level);
             if (!renderer.filter_sprites)
                 set_video_filter(VideoFilter::Original);
         }
-        if (video_filter_ == VideoFilter::SpriteXbrzAuto && !job.writeback) {
-            const auto actual_width = draw_image->width();
-            const auto integer_width = actual_width - actual_width % kGuestWidth;
-            if (actual_width != integer_width)
-                geometry.integer_texture_step =
-                    static_cast<float>(actual_width) / static_cast<float>(integer_width);
-        }
+        geometry.integer_texture_step =
+            integer_texture_step(video_filter_, draw_image->width(), job.writeback != nullptr);
     }
     auto& image = *draw_image;
     if (!image.render(renderer, frame, geometry, valid_target && job.writeback, textures_ready))
@@ -497,6 +532,8 @@ bool Live::render(VideoRender& job) {
         write_back(target, image.pixels(), image.width(), image.height(), *job.writeback,
                    to_texture);
     return true;
+#else
+    return false;
 #endif
 }
 
@@ -506,19 +543,29 @@ bool Live::render_dx11(VideoRender& job, render::Frame& frame,
                        bool valid_target, bool to_texture,
                        const std::function<void()>& textures_ready) {
     auto& image = slot ? slot->dx11_image : dx11_scratch_;
+    const auto requested_filter = video_filter_;
+    const bool xbrz = requested_filter == render::vk::VideoFilter::SpriteXbrzAuto;
     unsigned steps = 2;
+    render::PresentationRect viewport;
     if (slot) {
         const auto extent = window.drawable_extent();
-        const auto viewport = render::fit_presentation(extent.width, extent.height, kGuestWidth,
-                                                       crop_448p ? 448u : kGuestHeight);
-        steps = render::render_scale_steps(viewport.width, kGuestWidth, false, fixed_scale_steps_);
+        viewport = render::fit_presentation(extent.width, extent.height, kGuestWidth,
+                                            crop_448p ? 448u : kGuestHeight);
+        steps = render::render_scale_steps(viewport.width, kGuestWidth, xbrz, fixed_scale_steps_);
     }
+    const auto width = kGuestWidth * steps / 2;
+    const auto height = kGuestHeight * steps / 2;
+    const auto filter =
+        select_sprite_filter(requested_filter, viewport, width, slot && !job.sprite_groups.empty());
+    dx11_.set_sprite_filter(filter.algorithm, filter.level);
+    const float texture_step =
+        slot ? integer_texture_step(requested_filter, width, job.writeback != nullptr) : 0;
     const auto* regs = job.state.regs.data();
     const auto alpha_ref = static_cast<float>(regs[0x11C / 4] & 0xFFu) / 255.0f;
     render::FogSettings fog{};
     render::describe_fog(regs, fog);
-    if (!dx11_.resize_target(image, kGuestWidth * steps / 2, kGuestHeight * steps / 2) ||
-        !dx11_.render(image, frame, alpha_ref, fog, textures_ready)) {
+    if (!dx11_.resize_target(image, width, height) ||
+        !dx11_.render(image, frame, alpha_ref, fog, texture_step, textures_ready)) {
         error = dx11_.error();
         std::fprintf(stderr, "dx11 render: %s\n", error.c_str());
         return false;
@@ -530,6 +577,12 @@ bool Live::render_dx11(VideoRender& job, render::Frame& frame,
         slot->guest_frame = job.state.frame;
         slot->stream = std::move(job.stream);
         slot->sprite_groups = std::move(job.sprite_groups);
+        const auto fallbacks = dx11_.sprite_fallbacks();
+        slot->sprite_fallbacks.assign(fallbacks.begin(), fallbacks.end());
+        slot->sprite_cache = dx11_.sprite_cache_stats();
+        slot->filtered_sprite_quads = dx11_.filtered_sprite_quads();
+        slot->requested_sprite_level = slot->active_sprite_level = filter.level;
+        slot->sprite_filter = requested_filter;
         if (shown_target_ == slot) {
             shown.width = image.width;
             shown.height = image.height;
@@ -546,8 +599,9 @@ bool Live::render_dx11(VideoRender& job, render::Frame& frame,
     }
     return true;
 }
-#else
+#endif
 
+#ifdef DREAM_WITH_VULKAN
 bool Live::report_render_error(const dream::render::vk::Offscreen& image) {
     if (!reported_error) {
         reported_error = true;
@@ -583,18 +637,26 @@ const std::uint32_t* Live::frame_pixels() {
     if (!shown_target_)
         return pixels.data();
 #ifdef DREAM_WITH_DX11
-    return dx11_.readback(shown_target_->dx11_image, dx11_readback_) ? dx11_readback_.data()
-                                                                    : nullptr;
-#else
+    if (uses_dx11())
+        return dx11_.readback(shown_target_->dx11_image, dx11_readback_) ? dx11_readback_.data()
+                                                                         : nullptr;
+#endif
+#ifdef DREAM_WITH_VULKAN
     auto& image = *shown_target_->image;
     return image.readback() ? image.pixels() : nullptr;
+#else
+    return nullptr;
 #endif
 }
 
 void Live::invalidate_textures(std::uint32_t begin, std::uint32_t end) {
 #ifdef DREAM_WITH_DX11
-    dx11_.invalidate_range(begin, end);
-#else
+    if (uses_dx11()) {
+        dx11_.invalidate_range(begin, end);
+        return;
+    }
+#endif
+#ifdef DREAM_WITH_VULKAN
     renderer.textures().invalidate_range(begin, end);
 #endif
 }
@@ -699,19 +761,30 @@ dream::render::vk::ImGuiOverlay::Actions Live::present_paused(bool show_menu, un
 std::optional<render::vk::ImGuiOverlay::Actions> Live::draw_window(bool show_menu, bool paused,
                                                                    bool capture_presented) {
 #ifdef DREAM_WITH_DX11
-    const auto extent = window.drawable_extent();
-    if (!extent.width || !extent.height)
-        return std::nullopt;
-    if (!dx11_.begin_present(extent.width, extent.height))
-        throw std::runtime_error(dx11_.error());
-    const auto* target = shown_target_ ? &shown_target_->dx11_image : nullptr;
-    const auto* source = have_frame && !shown.blanked && !pixels.empty() ? pixels.data() : nullptr;
-    dx11_.present_image(target, source, shown.width, shown.height, crop_448p);
-    const auto actions = imgui.draw_overlay({show_menu, paused, show_fps, fps_shown, speed_shown});
-    if (!dx11_.end_present(capture_presented))
-        throw std::runtime_error(dx11_.error());
-    return actions;
+    if (uses_dx11()) {
+        const auto extent = window.drawable_extent();
+        if (!extent.width || !extent.height)
+            return std::nullopt;
+        if (!dx11_.begin_present(extent.width, extent.height))
+            throw std::runtime_error(dx11_.error());
+        const auto* target = shown_target_ ? &shown_target_->dx11_image : nullptr;
+        const auto* source =
+            have_frame && !shown.blanked && !pixels.empty() ? pixels.data() : nullptr;
+        dx11_.present_image(target, source, shown.width, shown.height, crop_448p,
+                            video_filter_ != render::vk::VideoFilter::SpriteXbrzAuto);
+#ifdef DREAM_WITH_VULKAN
+        const auto actions = imgui.draw_overlay(
+            VK_NULL_HANDLE, {show_menu, paused, show_fps, fps_shown, speed_shown});
 #else
+        const auto actions =
+            imgui.draw_overlay({show_menu, paused, show_fps, fps_shown, speed_shown});
+#endif
+        if (!dx11_.end_present(capture_presented))
+            throw std::runtime_error(dx11_.error());
+        return actions;
+    }
+#endif
+#ifdef DREAM_WITH_VULKAN
     (void)capture_presented;
     std::uint32_t image = 0;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -748,6 +821,8 @@ std::optional<render::vk::ImGuiOverlay::Actions> Live::draw_window(bool show_men
     if (!window.end_frame(image))
         window.recreate_swapchain();
     return actions;
+#else
+    return std::nullopt;
 #endif
 }
 
@@ -851,10 +926,14 @@ void Live::screenshot_to(const std::string& name) {
     if (shot_presented) {
         std::vector<std::uint8_t> px;
         std::uint32_t w = 0, h = 0;
+        bool read = false;
 #ifdef DREAM_WITH_DX11
-        const bool read = dx11_.read_presented(px, w, h);
-#else
-        const bool read = window.read_pixels(px, w, h);
+        if (uses_dx11())
+            read = dx11_.read_presented(px, w, h);
+#endif
+#ifdef DREAM_WITH_VULKAN
+        if (!uses_dx11())
+            read = window.read_pixels(px, w, h);
 #endif
         if (read) {
             if (FILE* pf = std::fopen(name.c_str(), "wb")) {
@@ -887,10 +966,14 @@ void Live::screenshot_to(const std::string& name) {
 
 Live::TextureCounts Live::texture_counts() {
 #ifdef DREAM_WITH_DX11
-    return {dx11_.decoded, dx11_.failed, dx11_.overwritten};
-#else
+    if (uses_dx11())
+        return {dx11_.decoded, dx11_.failed, dx11_.overwritten};
+#endif
+#ifdef DREAM_WITH_VULKAN
     const auto& cache = renderer.textures();
     return {cache.decoded, cache.failed, cache.overwritten};
+#else
+    return {};
 #endif
 }
 
@@ -934,7 +1017,6 @@ void Live::capture(const VideoState& display) {
         const char* source = shown_target_ ? "the renderer" : "video memory";
         std::fprintf(f, "source: %s\n", shown.blanked ? "video blank" : source);
         std::fprintf(f, "parameter words: %zu\n", shown_target_ ? shown_target_->stream.size() : 0);
-#ifndef DREAM_WITH_DX11
         if (shown_target_) {
             const auto& target = *shown_target_;
             const auto& cache = target.sprite_cache;
@@ -979,9 +1061,8 @@ void Live::capture(const VideoState& display) {
                              fallback.requested_bytes);
             }
         } else {
-            std::fprintf(f, "xBRZ: no rendered frame for this scanout\n");
+            std::fprintf(f, "Sprite filter: no rendered frame for this scanout\n");
         }
-#endif
         std::fclose(f);
     }
     std::printf("captured %s.{ppm,ta,vram,vram.regs,txt} at guest frame %llu\n", stem,

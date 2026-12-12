@@ -35,7 +35,8 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
         Bindings = 4,
         Resume = 8,
         Restart = 16,
-        Quit = 32
+        Quit = 32,
+        RestartRenderer = 64
     };
     std::atomic<unsigned> actions{0};
     std::atomic<bool> guest_done{false};
@@ -43,6 +44,7 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
     std::atomic<bool> menu_open{false};
     bool rearm_escape = false;
     bool restart = false;
+    bool restart_renderer = false;
 
     struct EventBridge {
         Live& live;
@@ -81,6 +83,8 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
             pending |= Resume;
         if (act.restart)
             pending |= Restart;
+        if (act.restart_renderer)
+            pending |= RestartRenderer;
         if (act.quit)
             pending |= Quit;
         if (pending)
@@ -153,8 +157,9 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
 
         while (!guest_done.load() && !state.close_requested.load()) {
             const unsigned pending = actions.exchange(0);
-            if (pending & (Restart | Quit)) {
+            if (pending & (Restart | RestartRenderer | Quit)) {
                 restart = (pending & Restart) != 0;
+                restart_renderer = (pending & RestartRenderer) != 0;
                 request_close();
                 break;
             }
@@ -230,6 +235,8 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
         graphics.join();
     if (video_failed.load())
         return WindowExit::Failed;
+    if (restart_renderer)
+        return WindowExit::RestartRenderer;
     if (restart)
         return WindowExit::Restart;
     return state.close_requested.load() ? WindowExit::Closed : WindowExit::GuestStopped;

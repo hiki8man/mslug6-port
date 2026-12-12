@@ -117,6 +117,8 @@ bool Context::pick_device() {
     for (VkPhysicalDevice d : devices) {
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(d, &props);
+        if (props.apiVersion < VK_API_VERSION_1_1)
+            continue;
         VkPhysicalDeviceFeatures features{};
         vkGetPhysicalDeviceFeatures(d, &features);
         int score = 0;
@@ -130,6 +132,11 @@ bool Context::pick_device() {
             best_score = score;
             physical_ = d;
         }
+    }
+
+    if (best_score < 0) {
+        error_ = "no Vulkan 1.1 device";
+        return false;
     }
 
     VkPhysicalDeviceProperties props{};

@@ -124,6 +124,13 @@ constexpr BuiltinRow kBuiltin[] = {
      "Enter 修改或開關   ←/→ 切換   Del 清除觸發鍵   Esc 返回"},
 
     // Video settings
+    {"video.backend", "Renderer", "渲染后端", "算繪後端"},
+    {"video.backend_auto", "Automatic", "自动", "自動"},
+    {"video.backend_active", "Active renderer", "当前后端", "目前後端"},
+    {"video.backend_fallback", "Vulkan unavailable. Using Direct3D 11.",
+     "Vulkan 不可用，已使用 Direct3D 11。", "Vulkan 無法使用，已使用 Direct3D 11。"},
+    {"video.backend_restart", "Apply renderer and restart game", "应用后端并重启游戏",
+     "套用後端並重新啟動遊戲"},
     {"video.filter", "Filter", "滤镜", "濾鏡"},
     {"video.filter_original", "Original", "原始", "原始"},
     {"video.filter_linear_softening", "Linear Softening", "线性柔化", "線性柔化"},
