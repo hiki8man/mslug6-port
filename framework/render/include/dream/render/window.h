@@ -184,6 +184,8 @@ private:
     std::uint64_t device_revision_ = 0;
     bool menu_open_ = false, focused_ = true;
     bool pad_menu_held_ = false, pad_menu_pressed_ = false;
+    // The four arrows and Return have both physical and controller sources.
+    std::array<bool, 5> menu_keys_{}, menu_pad_{};
     void update_navigation(const bool* keys, bool blocked);
 
     bool pad_held_[kPadControlCount]{};

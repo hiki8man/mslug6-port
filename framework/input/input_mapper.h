@@ -14,7 +14,9 @@ class DeviceManager;
 class InputMapper {
 public:
     void configure(const render::ArcadeInputMap& map);
-    void update(const DeviceManager& devices, const bool* keys, bool blocked, bool menu_open);
+    bool menu_key(int scan, bool menu_open) const;
+    void update(const DeviceManager& devices, const bool* keys, bool blocked, bool menu_open,
+                bool menu_press = false);
     bool held(render::ArcadeAction a) const { return held_[static_cast<unsigned>(a)]; }
     bool pressed(render::ArcadeAction a) const { return pressed_[static_cast<unsigned>(a)]; }
 

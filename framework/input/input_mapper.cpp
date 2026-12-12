@@ -26,7 +26,10 @@ bool navigates_menu(int scan, const Binding& binding) {
     if (scan)
         return scan == SDL_SCANCODE_RETURN || scan == SDL_SCANCODE_KP_ENTER ||
                scan == SDL_SCANCODE_UP || scan == SDL_SCANCODE_DOWN || scan == SDL_SCANCODE_LEFT ||
-               scan == SDL_SCANCODE_RIGHT;
+               scan == SDL_SCANCODE_RIGHT || scan == SDL_SCANCODE_HOME ||
+               scan == SDL_SCANCODE_END || scan == SDL_SCANCODE_PAGEUP ||
+               scan == SDL_SCANCODE_PAGEDOWN || scan == SDL_SCANCODE_DELETE ||
+               scan == SDL_SCANCODE_BACKSPACE;
     const auto& code = binding.code;
     return code == "a" || code == "b" || code == "south" || code == "east" ||
            code.starts_with("dp") || code == "leftx" || code == "lefty" || code == "raw_b0" ||
@@ -70,8 +73,17 @@ void InputMapper::configure(const render::ArcadeInputMap& map) {
     }
 }
 
+bool InputMapper::menu_key(int scan, bool menu_open) const {
+    if (!scan || (menu_open && navigates_menu(scan, {})))
+        return false;
+    for (const auto& rule : rules_)
+        if (rule.scan == scan && rule.action == index(ArcadeAction::SysMenu))
+            return true;
+    return false;
+}
+
 void InputMapper::update(const DeviceManager& devices, const bool* keys, bool blocked,
-                         bool menu_open) {
+                         bool menu_open, bool menu_press) {
     decltype(instance_) now{};
     for (const auto& device : devices.devices())
         for (unsigned p = 0; p < selected_.size(); ++p)
@@ -103,6 +115,10 @@ void InputMapper::update(const DeviceManager& devices, const bool* keys, bool bl
         pressed_[i] = down && !held_[i];
         held_[i] = down;
     }
+    // A key may have gone down and back up before SDL's keyboard snapshot.
+    // Preserve the press without inventing a held key or another release.
+    if (menu_press && !blocked)
+        pressed_[index(ArcadeAction::SysMenu)] = true;
     instance_ = now;
     rearm_ = blocked;
 }

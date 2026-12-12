@@ -32,6 +32,9 @@ constexpr SDL_Scancode kScancodes[static_cast<unsigned>(Control::Count)] = {
     SDL_SCANCODE_5,
 };
 
+constexpr std::array<SDL_Scancode, 5> kMenuScancodes{
+    SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT, SDL_SCANCODE_RETURN};
+
 }  // namespace
 
 Window::Window() = default;
@@ -183,8 +186,8 @@ void Window::update_navigation(const bool* keys, bool blocked) {
         };
         menu |= info.raw ? button("raw_b8") && button("raw_b9")
                          : button("guide") || (button("leftstick") && button("rightstick"));
-        if (!menu_open_)
-            continue;
+        // Track buttons even when closed. A button bound to open the menu
+        // must be released before it can confirm or back out of a page.
         const auto set = [&](Control c, bool yes) { nav[static_cast<unsigned>(c)] |= yes; };
         const char* x = info.raw ? "raw_a0" : "leftx";
         const char* y = info.raw ? "raw_a1" : "lefty";
@@ -201,22 +204,21 @@ void Window::update_navigation(const bool* keys, bool blocked) {
         const bool now = nav[i] || keys[kScancodes[i]];
         pressed_[i] = now && !held_[i] && !blocked;
         held_[i] = now;
-        if (!menu_open_ || !event_cb_ || !pressed_[i] || !nav[i] ||
-            i > static_cast<unsigned>(Control::A))
+        if (i >= menu_pad_.size() || menu_pad_[i] == nav[i])
             continue;
-        // ImGui navigation and the inline lists already use keyboard arrows.
-        // Send a private tap only to the menu, never into SDL's global queue.
-        SDL_Event tap{};
-        tap.key.windowID = SDL_GetWindowID(window_);
-        tap.key.scancode =
-            i == static_cast<unsigned>(Control::A) ? SDL_SCANCODE_RETURN : kScancodes[i];
-        tap.key.key = SDL_GetKeyFromScancode(tap.key.scancode, SDL_KMOD_NONE, false);
-        tap.type = SDL_EVENT_KEY_DOWN;
-        tap.key.down = true;
-        event_cb_(&tap, event_cb_user_);
-        tap.type = SDL_EVENT_KEY_UP;
-        tap.key.down = false;
-        event_cb_(&tap, event_cb_user_);
+        menu_pad_[i] = nav[i];
+        if (blocked || !menu_open_ || !event_cb_ || menu_keys_[i])
+            continue;
+        // The menu owns directional repeat. Emit only transitions of the combined
+        // keyboard/controller state, without injecting into SDL's global queue.
+        SDL_Event event{};
+        event.type = nav[i] ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+        event.key.down = nav[i];
+        event.key.windowID = SDL_GetWindowID(window_);
+        event.key.scancode = kMenuScancodes[i];
+        event.key.key = SDL_GetKeyFromScancode(event.key.scancode, SDL_KMOD_NONE, false);
+        event.key.mod = SDL_GetModState();
+        event_cb_(&event, event_cb_user_);
     }
 }
 
@@ -269,10 +271,14 @@ bool Window::poll() {
     const bool capture_poll = capturing();
     bool refresh = false;
     bool capture_frame = false;
+    bool menu_press = false, back_press = false;
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
-        if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST)
+        if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             shortcut_enter_.fill(false);
+            menu_keys_.fill(false);
+            menu_press = back_press = false;
+        }
         if (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) {
             const SDL_Scancode sc = ev.key.scancode;
             const bool enter = sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER;
@@ -294,6 +300,30 @@ bool Window::poll() {
                         capture_frame = true;
                     continue;
                 }
+            }
+            const auto it = std::find(kMenuScancodes.begin(), kMenuScancodes.end(), sc);
+            if (it != kMenuScancodes.end()) {
+                const auto i = static_cast<std::size_t>(it - kMenuScancodes.begin());
+                const bool down = ev.type == SDL_EVENT_KEY_DOWN;
+                if (ev.key.repeat || menu_keys_[i] == down)
+                    continue;
+                menu_keys_[i] = down;
+                if (menu_open_ && menu_pad_[i] && !capture_poll)
+                    continue;
+            }
+            // Keep menu toggle/back out of ImGui's Tab focus and Escape handlers.
+            // Rebinding takes precedence so Tab is bindable and Escape cancels.
+            if (!capture_poll && (sc == SDL_SCANCODE_ESCAPE || mapper_.menu_key(sc, menu_open_))) {
+                if (focused_ && ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+                    if (sc == SDL_SCANCODE_ESCAPE) {
+                        back_press = true;
+                        if (escape_quits_)
+                            running_ = false;
+                    } else {
+                        menu_press = true;
+                    }
+                }
+                continue;
             }
         }
         if (event_cb_ && (!capture_poll || ev.type == SDL_EVENT_KEY_UP ||
@@ -344,8 +374,6 @@ bool Window::poll() {
                     else
                         capture_.key_down(sc == SDL_SCANCODE_ESCAPE ? nullptr
                                                                     : SDL_GetScancodeName(sc));
-                } else if (ev.key.key == SDLK_ESCAPE && escape_quits_ && !ev.key.repeat) {
-                    running_ = false;
                 }
                 break;
             case SDL_EVENT_KEY_UP:
@@ -381,8 +409,9 @@ bool Window::poll() {
         keyboard[SDL_SCANCODE_KP_ENTER] = false;
     const bool blocked = capture_poll || !focused_;
     update_navigation(keyboard.data(), blocked);
+    pressed_[static_cast<unsigned>(Control::Back)] |= back_press && !blocked;
     pressed_[static_cast<unsigned>(Control::Capture)] = capture_frame;
-    mapper_.update(controllers_, keyboard.data(), blocked, menu_open_);
+    mapper_.update(controllers_, keyboard.data(), blocked, menu_open_, menu_press);
 
     // Seconds since the last poll, for the trigger ramp. Measured rather than assumed, so the ramp
     // takes the same wall time on a fast host as on a slow one.
@@ -495,6 +524,8 @@ void Window::destroy() {
         window_ = nullptr;
     }
     shortcut_enter_.fill(false);
+    menu_keys_.fill(false);
+    menu_pad_.fill(false);
     applied_aspect_ = 0;
     requested_aspect_.store(0);
     drawable_size_.store(0);

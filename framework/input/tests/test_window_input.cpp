@@ -13,6 +13,7 @@ using namespace dream::render;
 struct Fixture {
     Window window;
     int confirms = 0;
+    int arrows_down = 0, arrows_up = 0, menu_events = 0;
 
     Fixture() {
         REQUIRE(SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE));
@@ -24,10 +25,17 @@ struct Fixture {
         window.set_event_callback(
             [](const void* data, void* user) {
                 const auto& ev = *static_cast<const SDL_Event*>(data);
+                auto& fixture = *static_cast<Fixture*>(user);
+                if (ev.type != SDL_EVENT_KEY_DOWN && ev.type != SDL_EVENT_KEY_UP)
+                    return;
                 if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_RETURN)
-                    ++*static_cast<int*>(user);
+                    ++fixture.confirms;
+                if (ev.key.scancode == SDL_SCANCODE_DOWN)
+                    ++(ev.key.down ? fixture.arrows_down : fixture.arrows_up);
+                if (ev.key.scancode == SDL_SCANCODE_TAB || ev.key.scancode == SDL_SCANCODE_ESCAPE)
+                    ++fixture.menu_events;
             },
-            &confirms);
+            this);
         REQUIRE(window.poll());
     }
 
@@ -35,8 +43,8 @@ struct Fixture {
         return (SDL_GetWindowFlags(window.sdl_window()) & SDL_WINDOW_FULLSCREEN) != 0;
     }
 
-    void key(SDL_Scancode scan, SDL_Keymod mod = SDL_KMOD_NONE, bool down = true,
-             bool repeat = false) {
+    void queue_key(SDL_Scancode scan, SDL_Keymod mod = SDL_KMOD_NONE, bool down = true,
+                   bool repeat = false) {
         SDL_Event ev{};
         ev.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
         ev.key.windowID = SDL_GetWindowID(window.sdl_window());
@@ -46,6 +54,17 @@ struct Fixture {
         ev.key.key = SDL_GetKeyFromScancode(scan, mod, false);
         ev.key.mod = mod;
         REQUIRE(SDL_PushEvent(&ev));
+    }
+
+    void key(SDL_Scancode scan, SDL_Keymod mod = SDL_KMOD_NONE, bool down = true,
+             bool repeat = false) {
+        queue_key(scan, mod, down, repeat);
+        REQUIRE(window.poll());
+    }
+
+    void tap(SDL_Scancode scan) {
+        queue_key(scan);
+        queue_key(scan, SDL_KMOD_NONE, false);
         REQUIRE(window.poll());
     }
 
@@ -73,6 +92,93 @@ struct Fixture {
         return {};
     }
 };
+
+TEST_CASE_FIXTURE(Fixture, "short menu taps survive one poll without also reaching ImGui") {
+    tap(SDL_SCANCODE_TAB);
+    CHECK(window.arcade_pressed(ArcadeAction::SysMenu));
+    CHECK_FALSE(window.arcade_held(ArcadeAction::SysMenu));
+    window.set_menu_open(true);
+    key(SDL_SCANCODE_TAB, SDL_KMOD_NONE, true, true);
+    CHECK_FALSE(window.arcade_pressed(ArcadeAction::SysMenu));
+    tap(SDL_SCANCODE_ESCAPE);
+    CHECK(window.pressed(Control::Back));
+    CHECK_FALSE(window.held(Control::Back));
+    REQUIRE(window.poll());
+    CHECK_FALSE(window.pressed(Control::Back));
+    CHECK(menu_events == 0);
+
+    auto map = ArcadeInputMap::defaults();
+    map.set_device_binding(ArcadeAction::SysMenu, false, {BindSource::Key, "F7"});
+    window.set_arcade_input(map);
+    tap(SDL_SCANCODE_TAB);
+    CHECK_FALSE(window.arcade_pressed(ArcadeAction::SysMenu));
+    tap(SDL_SCANCODE_F7);
+    CHECK(window.arcade_pressed(ArcadeAction::SysMenu));
+
+    window.begin_capture();
+    tap(SDL_SCANCODE_ESCAPE);
+    Binding binding;
+    bool cancelled = false;
+    REQUIRE(window.take_capture(binding, cancelled));
+    CHECK(cancelled);
+    CHECK_FALSE(window.pressed(Control::Back));
+}
+
+TEST_CASE_FIXTURE(Fixture, "menu directions share one hold across keyboard and gamepad") {
+    const auto device = connect();
+    auto* pad = SDL_GetJoystickFromID(device.instance);
+    REQUIRE(pad);
+    window.set_menu_open(true);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN, true));
+    REQUIRE(window.poll());
+    REQUIRE(window.poll());
+    CHECK(arrows_down == 1);
+    CHECK(arrows_up == 0);
+    key(SDL_SCANCODE_DOWN);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN, false));
+    REQUIRE(window.poll());
+    CHECK(arrows_down == 1);
+    CHECK(arrows_up == 0);
+    key(SDL_SCANCODE_DOWN, SDL_KMOD_NONE, false);
+    CHECK(arrows_up == 1);
+    tap(SDL_SCANCODE_DOWN);
+    CHECK(arrows_down == 2);
+    CHECK(arrows_up == 2);
+
+    REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_SOUTH, true));
+    REQUIRE(window.poll());
+    REQUIRE(window.poll());
+    tap(SDL_SCANCODE_RETURN);
+    CHECK(confirms == 1);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_EAST, true));
+    REQUIRE(window.poll());
+    CHECK(window.pressed(Control::Back));
+    REQUIRE(window.poll());
+    CHECK_FALSE(window.pressed(Control::Back));
+    REQUIRE(SDL_DetachVirtualJoystick(device.instance));
+}
+
+TEST_CASE("menu navigation and binding clear keys take precedence over system actions") {
+    dream::input::InputMapper mapper;
+    dream::input::DeviceManager empty;
+    auto map = ArcadeInputMap::defaults();
+    std::array<bool, SDL_SCANCODE_COUNT> keys{};
+    for (const auto scan : {SDL_SCANCODE_HOME, SDL_SCANCODE_END, SDL_SCANCODE_PAGEUP,
+                            SDL_SCANCODE_PAGEDOWN, SDL_SCANCODE_DELETE, SDL_SCANCODE_BACKSPACE}) {
+        map.set_device_binding(ArcadeAction::SysMenu, false,
+                               {BindSource::Key, SDL_GetScancodeName(scan)});
+        mapper.configure(map);
+        CHECK(mapper.menu_key(scan, false));
+        CHECK_FALSE(mapper.menu_key(scan, true));
+        mapper.update(empty, keys.data(), false, true);
+        keys[scan] = true;
+        mapper.update(empty, keys.data(), false, true);
+        CHECK_FALSE(mapper.pressed(ArcadeAction::SysMenu));
+        mapper.update(empty, keys.data(), false, false);
+        CHECK_FALSE(mapper.held(ArcadeAction::SysMenu));
+        keys[scan] = false;
+    }
+}
 
 TEST_CASE_FIXTURE(Fixture, "fullscreen, debug capture and menu confirmation are exclusive") {
     window.set_menu_open(true);
