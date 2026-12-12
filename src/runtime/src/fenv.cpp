@@ -2,8 +2,10 @@
 
 #include <cfenv>
 
-#if defined(__x86_64__) || defined(_M_X64)
-#define DREAM_HOST_X86_64 1
+// On 32-bit x86 the generated arithmetic must use SSE2 so it observes MXCSR.
+#if defined(__x86_64__) || defined(_M_X64) || (defined(__i386__) && defined(__SSE2_MATH__)) || \
+    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#define DREAM_HOST_X86_SSE2 1
 #include <immintrin.h>
 #elif defined(__aarch64__) || defined(_M_ARM64)
 #define DREAM_HOST_ARM64 1
@@ -11,13 +13,13 @@
 #include <intrin.h>
 #endif
 #else
-#error "dream::fenv: unsupported host ISA (need x86-64 or ARM64)"
+#error "dream::fenv: unsupported host ISA (need x86 with SSE2 math or ARM64)"
 #endif
 
 namespace dream::fenv {
 namespace {
 
-#if defined(DREAM_HOST_X86_64)
+#if defined(DREAM_HOST_X86_SSE2)
 constexpr unsigned kMxcsrFtz = 1u << 15;
 constexpr unsigned kMxcsrDaz = 1u << 6;
 

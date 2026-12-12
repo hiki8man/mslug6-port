@@ -98,7 +98,7 @@ void submit_sprite(Memory& memory, std::uint32_t record) noexcept {
     if (!sprite_header(read(0), read(3)) || (read(32) >> 28) != 15u)
         return;
     const auto hash = signature(read);
-    const auto index = ordinal % recent.size();
+    const auto index = static_cast<std::size_t>(ordinal % recent.size());
     if (ordinal >= recent.size()) {
         const auto old = submissions.find(recent[index]);
         if (old != submissions.end() && old->second.ordinal == ordinal - recent.size())

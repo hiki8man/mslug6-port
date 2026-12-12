@@ -1,4 +1,5 @@
 // Runs the translated test programs (tests/sh4/programs) and checks their results.
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -18,7 +19,8 @@ namespace {
 // The guest image must be present in RAM: code reads its own literal pools and tables through
 // ordinary loads (only PC-relative literals are folded by the emitter).
 void load_image(dream::BareMemory& m, const char* bin, std::uint32_t base) {
-    std::ifstream in(std::string(DREAM_SH4_PROGRAMS_DIR) + "/" + bin, std::ios::binary);
+    const auto path = std::filesystem::path(u8"" DREAM_SH4_PROGRAMS_DIR) / bin;
+    std::ifstream in(path, std::ios::binary);
     REQUIRE_MESSAGE(in.good(), "missing program binary " << bin);
     std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     for (std::size_t i = 0; i < bytes.size(); ++i) {
