@@ -99,6 +99,64 @@ TEST_CASE("editing direction bindings keeps button and stick input independent")
     CHECK(map[a].size() == 3);
 }
 
+TEST_CASE("Delete toggles one row without disturbing another device, row, or player") {
+    auto map = ArcadeInputMap::defaults();
+    constexpr auto left = ArcadeAction::P1Left;
+    constexpr auto other = ArcadeAction::P1Btn1;
+    constexpr auto p2 = ArcadeAction::P2Left;
+    map.set_device_binding(left, false, {BindSource::Key, "F"});
+    map.set_device_binding(p2, false, {BindSource::Key, "Home"});
+    REQUIRE(map.select_device(0, "pad-a", "A", false));
+    map.clear_device_binding(left, true);
+    map.set_device_binding(left, true, {BindSource::Button, "west"});
+    REQUIRE(map.select_device(0, "pad-b", "B", false));
+    map.set_device_binding(other, true, {BindSource::Button, "north"});
+    map.toggle_default_binding(left, true);
+    CHECK_FALSE(map.get_device_binding(left, true).bound());
+    CHECK(map.get_device_binding(left, false).code == "F");
+    map = ArcadeInputMap::from_text(map.to_toml_input_section());
+    map.toggle_default_binding(left, true);
+    REQUIRE(map[left].size() == 3);
+    CHECK(map[left][1].text() == "button:dpleft");
+    CHECK(map[left][2].text() == "axis:leftx-");
+    CHECK(map.get_device_binding(other, true).code == "north");
+    CHECK(map.get_device_binding(p2, false).code == "Home");
+    REQUIRE(map.select_device(0, "", "", false));
+    map.toggle_default_binding(left, false);
+    CHECK_FALSE(map.get_device_binding(left, false).bound());
+    map.toggle_default_binding(left, false);
+    CHECK(map.get_device_binding(left, false).code == "A");
+    REQUIRE(map.select_device(0, "pad-a", "A", false));
+    CHECK(map.get_device_binding(left, true).code == "west");
+}
+
+TEST_CASE("Delete respects raw devices, unassigned pad shortcuts, and keyboard menu access") {
+    auto map = ArcadeInputMap::defaults();
+    constexpr auto action = ArcadeAction::P2Btn1;
+    REQUIRE(map.select_device(1, "stick", "Stick", true));
+    map.set_device_binding(action, true, {BindSource::Button, "raw_b4"});
+    map.toggle_default_binding(action, true);
+    map.toggle_default_binding(action, true);
+    CHECK_FALSE(map.get_device_binding(action, true).bound());
+    CHECK(map.get_device_binding(action, false).code == "Keypad 1");
+    constexpr auto menu = ArcadeAction::SysMenu;
+    map.set_device_binding(menu, false, {BindSource::Key, "F7"});
+    map.toggle_default_binding(menu, false);
+    CHECK(map.get_device_binding(menu, false).code == "Tab");
+    map.toggle_default_binding(menu, false);
+    CHECK(map.get_device_binding(menu, false).code == "Tab");
+    map.toggle_default_binding(ArcadeAction::SysScreenshot, false);
+    CHECK_FALSE(map.get_device_binding(ArcadeAction::SysScreenshot, false).bound());
+    map.toggle_default_binding(ArcadeAction::SysScreenshot, false);
+    CHECK(map.get_device_binding(ArcadeAction::SysScreenshot, false).code == "F12");
+    REQUIRE(map.select_device(2, "pad", "Pad", false));
+    map.set_device_binding(menu, true, {BindSource::Button, "guide"});
+    map.toggle_default_binding(menu, true);
+    map.toggle_default_binding(menu, true);
+    CHECK_FALSE(map.get_device_binding(menu, true).bound());
+    CHECK(map.get_device_binding(menu, false).code == "Tab");
+}
+
 TEST_CASE("profile migration retains the previous keyboard and pad layouts") {
     for (const auto& text :
          {"format = arcade_v1\np1_btn1 = key:Space, button:y\np1_combo0_mask = 5\n"

@@ -82,6 +82,8 @@ struct ArcadeInputMap {
     Binding get_device_binding(ArcadeAction a, bool is_gamepad) const;
     void set_device_binding(ArcadeAction a, bool is_gamepad, const Binding& b);
     void clear_device_binding(ArcadeAction a, bool is_gamepad);
+    // Delete clears a bound row, then restores only that row's default on the next press.
+    void toggle_default_binding(ArcadeAction a, bool is_gamepad);
 
     void add_binding(ArcadeAction a, const Binding& b);
     void remove_binding(ArcadeAction a, std::size_t index);
@@ -108,6 +110,7 @@ private:
     // pad is active the empty entry backs up the keyboard view for that slot.
     std::array<std::map<std::string, PadProfile>, 3> profiles_;
     std::array<std::array<std::uint8_t, kComboSlotCount>, 2> legacy_pad_masks_{};
+    void restore_default_binding(ArcadeAction a, bool is_gamepad);
     std::string serialize(bool toml) const;
 };
 

@@ -245,6 +245,30 @@ void ArcadeInputMap::clear_device_binding(ArcadeAction a, bool is_gamepad) {
     set_device_binding(a, is_gamepad, menu ? key("Tab") : Binding{});
 }
 
+void ArcadeInputMap::restore_default_binding(ArcadeAction a, bool is_gamepad) {
+    clear_device_binding(a, is_gamepad);
+    if (is_gamepad) {
+        const int slot = action_slot(a);
+        const auto& bank = profiles_[slot];
+        const auto it = bank.find(selected_device[slot]);
+        if (it != bank.end() && it->second.raw)
+            return;
+    }
+    // A default direction includes both a D-pad button and a stick axis.
+    static const auto def = ArcadeInputMap::defaults();
+    for (const auto& binding : def[a]) {
+        if ((binding.source != BindSource::Key) == is_gamepad)
+            add_binding(a, binding);
+    }
+}
+
+void ArcadeInputMap::toggle_default_binding(ArcadeAction a, bool is_gamepad) {
+    if (get_device_binding(a, is_gamepad).bound())
+        clear_device_binding(a, is_gamepad);
+    else
+        restore_default_binding(a, is_gamepad);
+}
+
 void ArcadeInputMap::add_binding(ArcadeAction a, const Binding& b) {
     if (!b.bound())
         return;
@@ -262,24 +286,10 @@ void ArcadeInputMap::remove_binding(ArcadeAction a, std::size_t index) {
 void ArcadeInputMap::reset_player_defaults(int player, bool is_gamepad) {
     if (player < 0 || player >= 2)
         return;
-    const auto profile = profiles_[player].find(selected_device[player]);
-    const bool raw = is_gamepad && profile != profiles_[player].end() && profile->second.raw;
-    const ArcadeInputMap def = ArcadeInputMap::defaults();
     const unsigned base =
         static_cast<unsigned>(player == 0 ? ArcadeAction::P1Up : ArcadeAction::P2Up);
-    for (unsigned i = 0; i < 12; ++i) {
-        const auto a = static_cast<ArcadeAction>(base + i);
-        auto& dst = (*this)[a];
-        dst.erase(std::remove_if(dst.begin(), dst.end(),
-                                 [is_gamepad](const Binding& item) {
-                                     return (item.source != BindSource::Key) == is_gamepad;
-                                 }),
-                  dst.end());
-        for (const auto& b : def[a]) {
-            if (!raw && (b.source != BindSource::Key) == is_gamepad)
-                dst.push_back(b);
-        }
-    }
+    for (unsigned i = 0; i < 12; ++i)
+        restore_default_binding(static_cast<ArcadeAction>(base + i), is_gamepad);
 }
 
 void ArcadeInputMap::reset_combo_defaults(int player, bool is_gamepad) {
@@ -336,11 +346,9 @@ void ArcadeInputMap::reset_system_defaults() {
 }
 
 void ArcadeInputMap::reset_system_defaults(bool is_gamepad) {
-    const auto def = ArcadeInputMap::defaults();
     for (const auto& meta : kMeta) {
         if (action_slot(meta.action) == 2)
-            set_device_binding(meta.action, is_gamepad,
-                               def.get_device_binding(meta.action, is_gamepad));
+            restore_default_binding(meta.action, is_gamepad);
     }
 }
 
