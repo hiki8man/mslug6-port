@@ -46,7 +46,7 @@ struct BootSession {
     std::uint64_t prior_cycles = 0;
     bool restart = false;
 #ifdef DREAM_WITH_RENDERER
-    dream::render::vk::Window window;
+    dream::render::Window window;
     std::optional<bool> show_fps;
     std::optional<dream::render::Backend> renderer_override;
     bool renderer_options_loaded = false;
@@ -294,7 +294,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
                 machine.sink.set_paused(true);
 #endif
                 while (window_state.paused.load() && !window_state.close_requested.load())
-                    dream::render::vk::sleep_precise_ns(5'000'000);
+                    dream::render::sleep_precise_ns(5'000'000);
 #ifdef DREAM_WITH_AUDIO
                 machine.sink.set_paused(false);
 #endif
@@ -341,7 +341,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
                 const auto ns =
                     std::chrono::duration_cast<std::chrono::nanoseconds>(target - now).count();
                 if (ns > 0)
-                    dream::render::vk::sleep_precise_ns(static_cast<std::uint64_t>(ns));
+                    dream::render::sleep_precise_ns(static_cast<std::uint64_t>(ns));
             } else if (now > target + std::chrono::milliseconds(50)) {
                 paused_for += (now - target);
             }

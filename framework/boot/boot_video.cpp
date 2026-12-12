@@ -9,9 +9,14 @@
 #include <fstream>
 #include <iterator>
 #include <thread>
+#include <utility>
+#include <variant>
 
 #include "dream/render/background.h"
 #include "dream/render/presentation.h"
+#ifdef DREAM_WITH_VULKAN
+#include "dream/render/vk/swapchain.h"
+#endif
 #ifdef DREAM_WITH_DX11
 #include "dream/render/dx11/renderer.h"
 #endif
@@ -26,7 +31,6 @@
 #endif
 
 namespace dream::mem {
-bool consume_vram_dirty_pages(std::uint64_t out[32]) noexcept;
 void mark_vram_dirty_range(std::uint32_t begin, std::uint32_t end) noexcept;
 }  // namespace dream::mem
 
@@ -72,11 +76,11 @@ struct SpriteFilterSelection {
     unsigned level = 0;
 };
 
-SpriteFilterSelection select_sprite_filter(render::vk::VideoFilter filter,
+SpriteFilterSelection select_sprite_filter(render::VideoFilter filter,
                                            render::PresentationRect viewport,
                                            std::uint32_t render_width, bool has_groups) {
-    using render::vk::VideoFilter;
-    if (!has_groups || !uses_sprite_tags(filter))
+    using render::VideoFilter;
+    if (!has_groups || !render::uses_sprite_tags(filter))
         return {};
     if (filter == VideoFilter::SpriteXbrzAuto)
         return {render::SpriteFilter::Xbrz,
@@ -87,8 +91,8 @@ SpriteFilterSelection select_sprite_filter(render::vk::VideoFilter filter,
     return {algorithm, render_width >= 2 * Live::kGuestWidth ? 4u : 2u};
 }
 
-float integer_texture_step(render::vk::VideoFilter filter, std::uint32_t width, bool writeback) {
-    if (filter != render::vk::VideoFilter::SpriteXbrzAuto || writeback)
+float integer_texture_step(render::VideoFilter filter, std::uint32_t width, bool writeback) {
+    if (filter != render::VideoFilter::SpriteXbrzAuto || writeback)
         return 0;
     const auto integer_width = width - width % Live::kGuestWidth;
     return width == integer_width ? 0
@@ -96,154 +100,6 @@ float integer_texture_step(render::vk::VideoFilter filter, std::uint32_t width, 
 }
 
 }  // namespace
-
-std::shared_ptr<const VideoPages> VideoSnapshots::capture(dream::mem::DcMemory& memory) {
-    std::uint64_t dirty[32];
-    if (!dream::mem::consume_vram_dirty_pages(dirty) && pages_)
-        return pages_;
-    auto next = pages_ ? std::make_shared<VideoPages>(*pages_) : std::make_shared<VideoPages>();
-    for (std::size_t i = 0; i < next->size(); ++i) {
-        if (pages_ && !(dirty[i / 64] & (1ull << (i % 64))))
-            continue;
-        auto page = std::make_shared<VideoPage>();
-        std::memcpy(page->data(), memory.vram() + i * kVideoPageSize, kVideoPageSize);
-        (*next)[i] = std::move(page);
-    }
-    pages_ = std::move(next);
-    return pages_;
-}
-
-bool VideoQueue::enqueue(VideoRender draw) {
-    std::lock_guard lock(mutex_);
-    if (closed_)
-        return false;
-    if (!draw.done) {
-        for (auto i = jobs_.end(); i != jobs_.begin();) {
-            --i;
-            const auto* older = std::get_if<VideoRender>(&*i);
-            if (!older || older->done)
-                break;
-            if (older->address == draw.address) {
-                jobs_.erase(i);
-                ++skipped_renders;
-                break;
-            }
-        }
-    }
-    constexpr auto max_pending = kRenderTargetCount + 1;
-    if (jobs_.size() >= max_pending) {
-        const auto discard = std::find_if(jobs_.begin(), jobs_.end(), [](const VideoWork& job) {
-            const auto* render = std::get_if<VideoRender>(&job);
-            return render && !render->done;
-        });
-        if (discard != jobs_.end()) {
-            jobs_.erase(discard);
-            ++skipped_renders;
-        }
-    }
-    jobs_.emplace_back(std::move(draw));
-    ready_.notify_one();
-    return true;
-}
-
-void VideoQueue::scan_out(VideoState display) {
-    std::lock_guard lock(mutex_);
-    if (closed_)
-        return;
-    // Update any pending VideoState in-place instead of erasing and re-appending it at the back:
-    // under --unthrottled in heavy scenes (where render time exceeds one guest frame), moving
-    // VideoState to the tail behind double-buffered VideoRender jobs perpetually starves present().
-    auto existing = std::find_if(jobs_.begin(), jobs_.end(), [](const VideoWork& job) {
-        return std::holds_alternative<VideoState>(job);
-    });
-    if (existing != jobs_.end()) {
-        *existing = std::move(display);
-        ++skipped_presents;
-        std::array<std::uint32_t, kRenderTargetCount + 1> retained{};
-        auto end = retained.begin();
-        for (auto i = jobs_.end(); i != jobs_.begin();) {
-            --i;
-            const auto* draw = std::get_if<VideoRender>(&*i);
-            if (!draw)
-                continue;
-            if (draw->done)
-                break;
-            if (std::find(retained.begin(), end, draw->address) != end) {
-                i = jobs_.erase(i);
-                ++skipped_renders;
-            } else if (end < retained.end()) {
-                *end++ = draw->address;
-            }
-        }
-    } else {
-        jobs_.emplace_back(std::move(display));
-    }
-    ready_.notify_one();
-}
-
-VideoQueue::TakeStatus VideoQueue::take_or_timeout(VideoWork& work, int timeout_ms) {
-    std::unique_lock lock(mutex_);
-    ready_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                    [&] { return closed_ || !jobs_.empty(); });
-    if (!jobs_.empty()) {
-        work = std::move(jobs_.front());
-        jobs_.pop_front();
-        return TakeStatus::Work;
-    }
-    return closed_ ? TakeStatus::Closed : TakeStatus::Timeout;
-}
-
-void VideoQueue::notify() {
-    std::lock_guard lock(mutex_);
-    ready_.notify_one();
-}
-
-bool VideoQueue::take(VideoWork& work) {
-    std::unique_lock lock(mutex_);
-    ready_.wait(lock, [&] { return closed_ || !jobs_.empty(); });
-    if (jobs_.empty())
-        return false;
-    work = std::move(jobs_.front());
-    jobs_.pop_front();
-    return true;
-}
-
-void VideoQueue::close(bool discard) {
-    std::lock_guard lock(mutex_);
-    closed_ = true;
-    if (discard)
-        jobs_.clear();
-    ready_.notify_one();
-}
-
-void VideoQueue::publish_input(const dream::maple::ControllerState& pad1,
-                               const dream::maple::ControllerState& pad2, bool coin1, bool coin2) {
-    std::lock_guard lock(input_mutex_);
-    pressed_ |= static_cast<std::uint16_t>(input_.buttons & ~pad1.buttons);
-    pressed_p2_ |= static_cast<std::uint16_t>(input_p2_.buttons & ~pad2.buttons);
-    coin_pressed_ |= !coin_ && coin1;
-    coin_p2_pressed_ |= !coin_p2_ && coin2;
-    input_ = pad1;
-    input_p2_ = pad2;
-    coin_ = coin1;
-    coin_p2_ = coin2;
-}
-
-dream::maple::ControllerState VideoQueue::read_input(dream::maple::ControllerState& pad2,
-                                                     bool& coin1, bool& coin2) {
-    std::lock_guard lock(input_mutex_);
-    auto pad1 = input_;
-    pad1.buttons &= static_cast<std::uint16_t>(~pressed_);
-    pressed_ = 0;
-    pad2 = input_p2_;
-    pad2.buttons &= static_cast<std::uint16_t>(~pressed_p2_);
-    pressed_p2_ = 0;
-    coin1 = coin_ || coin_pressed_;
-    coin_pressed_ = false;
-    coin2 = coin_p2_ || coin_p2_pressed_;
-    coin_p2_pressed_ = false;
-    return pad1;
-}
 
 VideoStress::VideoStress() {
     if (const char* mode = std::getenv("DREAM_VIDEO_STRESS")) {
@@ -313,12 +169,12 @@ struct Live::Surface {
 #endif
 };
 
-Live::Live(dream::render::vk::Window& host_window) : window(host_window) {}
+Live::Live(dream::render::Window& host_window) : window(host_window) {}
 
 Live::~Live() {
 #ifdef DREAM_WITH_VULKAN
-    if (window.context().device())
-        vkDeviceWaitIdle(window.context().device());
+    if (window.has_vulkan() && window.vulkan().context().device())
+        vkDeviceWaitIdle(window.vulkan().context().device());
 #endif
     imgui.destroy();
 }
@@ -326,8 +182,7 @@ Live::~Live() {
 bool Live::start(unsigned scale_steps, bool validation, const std::string& title,
                  const Patches& patches, render::Backend backend) {
     fixed_scale_steps_ = scale_steps;
-    if (!window.sdl_window() &&
-        !window.create(title.c_str(), 960, 720, validation, 0.0f, backend)) {
+    if (!window.is_open() && !window.create(title.c_str(), 960, 720, validation, 0.0f, backend)) {
         error = window.error();
         return false;
     }
@@ -344,7 +199,7 @@ bool Live::start(unsigned scale_steps, bool validation, const std::string& title
         surface_ = std::make_unique<Surface>(api, image);
         auto& state = std::get<Surface::Device<R, T>>(surface_->device);
         auto& device = state.api;
-        const bool vsync = window.present_mode() != render::vk::Window::PresentMode::Immediate;
+        const bool vsync = window.present_mode() != render::Window::PresentMode::Immediate;
         // Check the render target and swap chain before starting the guest. A driver can
         // create a device but still reject a required depth format or back buffer.
         const auto extent = window.drawable_extent();
@@ -384,15 +239,15 @@ bool Live::start(unsigned scale_steps, bool validation, const std::string& title
 #endif
 #ifdef DREAM_WITH_VULKAN
     // Render-to-texture uses the guest's pixel dimensions for VRAM writeback.
-    if (!scratch_.create(window.context(), kGuestWidth, kGuestHeight)) {
+    if (!scratch_.create(window.vulkan().context(), kGuestWidth, kGuestHeight)) {
         error = scratch_.error();
         return false;
     }
-    if (!renderer.create(window.context(), scratch_.render_pass())) {
+    if (!renderer.create(window.vulkan().context(), scratch_.render_pass())) {
         error = renderer.error();
         return false;
     }
-    if (!presenter.create(window.context(), window.render_pass())) {
+    if (!presenter.create(window.vulkan().context(), window.vulkan().render_pass())) {
         error = presenter.error();
         return false;
     }
@@ -403,7 +258,7 @@ bool Live::start(unsigned scale_steps, bool validation, const std::string& title
     renderer.textures().set_texture_transform(transform);
     renderer.set_memory(vram_.data(), vram_.size(), nullptr,
                         dream::render::PaletteFormat::Argb1555);
-    std::printf("window: %s\n", window.context().caps().device_name.c_str());
+    std::printf("window: %s\n", window.vulkan().context().caps().device_name.c_str());
 #endif
     return true;
 }
@@ -436,13 +291,13 @@ void Live::select_vram(const std::shared_ptr<const VideoPages>& pages) {
     vram_pages_ = pages;
 }
 
-void Live::set_video_filter(render::vk::VideoFilter filter) {
+void Live::set_video_filter(render::VideoFilter filter) {
     video_filter_ = filter;
 #ifdef DREAM_WITH_VULKAN
-    presenter.smooth = filter != render::vk::VideoFilter::SpriteXbrzAuto;
+    presenter.smooth = filter != render::VideoFilter::SpriteXbrzAuto;
 #endif
     if (enable_sprite_tags)
-        enable_sprite_tags(uses_sprite_tags(filter));
+        enable_sprite_tags(render::uses_sprite_tags(filter));
 }
 
 bool Live::render(VideoRender& job) {
@@ -522,7 +377,7 @@ bool Live::render(VideoRender& job) {
 #ifdef DREAM_WITH_VULKAN
     geometry.alpha_ref = static_cast<float>(regs[0x11C / 4] & 0xFFu) / 255.0f;
     dream::render::describe_fog(regs, geometry.fog);
-    using render::vk::VideoFilter;
+    using render::VideoFilter;
     const auto requested_filter = video_filter_;
     const bool xbrz_requested = requested_filter == VideoFilter::SpriteXbrzAuto;
     unsigned requested_sprite_level = 0;
@@ -531,7 +386,7 @@ bool Live::render(VideoRender& job) {
     auto* draw_image = &scratch_;
     std::unique_ptr<render::vk::Offscreen> resized;
     if (slot) {
-        const auto extent = window.extent();
+        const auto extent = window.vulkan().extent();
         const auto viewport = render::fit_presentation(extent.width, extent.height, kGuestWidth,
                                                        crop_448p ? 448u : kGuestHeight);
         const auto steps = render::render_scale_steps(viewport.width, kGuestWidth, xbrz_requested,
@@ -541,14 +396,14 @@ bool Live::render(VideoRender& job) {
         draw_image = slot->image.get();
         if (!draw_image || draw_image->width() != width || draw_image->height() != height) {
             resized = std::make_unique<render::vk::Offscreen>();
-            if (!resized->create(window.context(), width, height)) {
+            if (!resized->create(window.vulkan().context(), width, height)) {
                 report_render_error(*resized);
                 if (!draw_image)
                     return false;
                 resized.reset();
             } else {
                 // Window submissions may still be sampling the old target after its draw fence.
-                if (draw_image && vkQueueWaitIdle(window.context().queue()) != VK_SUCCESS)
+                if (draw_image && vkQueueWaitIdle(window.vulkan().context().queue()) != VK_SUCCESS)
                     return false;
                 draw_image = resized.get();
             }
@@ -618,7 +473,7 @@ bool Live::render_surface(Device& device, VideoRender& job, render::Frame& frame
     auto& image =
         slot ? device.images[static_cast<std::size_t>(slot - targets_.data())] : device.scratch;
     const auto requested_filter = video_filter_;
-    const bool xbrz = requested_filter == render::vk::VideoFilter::SpriteXbrzAuto;
+    const bool xbrz = requested_filter == render::VideoFilter::SpriteXbrzAuto;
     unsigned steps = 2;
     render::PresentationRect viewport;
     if (slot) {
@@ -645,7 +500,7 @@ bool Live::render_surface(Device& device, VideoRender& job, render::Frame& frame
             return api.render(image, frame, alpha_ref, fog, step, textures_ready);
         } else {
             api.linear_softening = filter.level && !job.writeback &&
-                                   requested_filter == render::vk::VideoFilter::LinearSoftening;
+                                   requested_filter == render::VideoFilter::LinearSoftening;
             return api.render(image, frame, alpha_ref, fog, textures_ready);
         }
     };
@@ -779,10 +634,10 @@ void Live::write_back(const dream::render::FramebufferInfo& target, const std::u
         invalidate_textures(target.address, target.address + bytes);
 }
 
-dream::render::vk::ImGuiOverlay::Actions Live::present(const VideoState& display,
+dream::render::ui::ImGuiOverlay::Actions Live::present(const VideoState& display,
                                                        std::uint64_t guest_cycles,
                                                        unsigned requests, bool show_menu) {
-    dream::render::vk::ImGuiOverlay::Actions actions{};
+    dream::render::ui::ImGuiOverlay::Actions actions{};
     guest_frame = display.frame;
     if (requests & VideoQueue::ToggleFps) {
         show_fps = !show_fps;
@@ -849,15 +704,15 @@ dream::render::vk::ImGuiOverlay::Actions Live::present(const VideoState& display
     return actions;
 }
 
-dream::render::vk::ImGuiOverlay::Actions Live::present_paused(bool show_menu, unsigned requests) {
+dream::render::ui::ImGuiOverlay::Actions Live::present_paused(bool show_menu, unsigned requests) {
     if (requests & VideoQueue::ToggleFps) {
         show_fps = !show_fps;
         fps_mark = {};
     }
-    return draw_window(show_menu, true, false).value_or(render::vk::ImGuiOverlay::Actions{});
+    return draw_window(show_menu, true, false).value_or(render::ui::ImGuiOverlay::Actions{});
 }
 
-std::optional<render::vk::ImGuiOverlay::Actions> Live::draw_window(bool show_menu, bool paused,
+std::optional<render::ui::ImGuiOverlay::Actions> Live::draw_window(bool show_menu, bool paused,
                                                                    bool capture_presented) {
 #ifdef DREAM_HAS_SURFACE_RENDERER
     if (surface_) {
@@ -865,7 +720,7 @@ std::optional<render::vk::ImGuiOverlay::Actions> Live::draw_window(bool show_men
         if (!extent.width || !extent.height)
             return std::nullopt;
         return surface_->visit(
-            [&]<class Device>(Device& device) -> std::optional<render::vk::ImGuiOverlay::Actions> {
+            [&]<class Device>(Device& device) -> std::optional<render::ui::ImGuiOverlay::Actions> {
                 auto& api = device.api;
 #ifdef DREAM_WITH_DX9_CLASSIC
                 if constexpr (requires { api.device_lost(); }) {
@@ -904,7 +759,7 @@ std::optional<render::vk::ImGuiOverlay::Actions> Live::draw_window(bool show_men
                     have_frame && !shown.blanked && !pixels.empty() ? pixels.data() : nullptr;
                 if constexpr (Device::has_sprite_compute)
                     api.present_image(target, source, shown.width, shown.height, crop_448p,
-                                      video_filter_ != render::vk::VideoFilter::SpriteXbrzAuto);
+                                      video_filter_ != render::VideoFilter::SpriteXbrzAuto);
                 else
                     api.present_image(target, source, shown.width, shown.height, crop_448p);
 #ifdef DREAM_WITH_VULKAN
@@ -927,11 +782,11 @@ std::optional<render::vk::ImGuiOverlay::Actions> Live::draw_window(bool show_men
     (void)capture_presented;
     std::uint32_t image = 0;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    using FrameStatus = dream::render::vk::Window::FrameStatus;
-    const auto status = window.begin_frame(image, cmd, paused ? 16'000'000 : 5'000'000);
+    using FrameStatus = dream::render::vk::Swapchain::FrameStatus;
+    const auto status = window.vulkan().begin_frame(image, cmd, paused ? 16'000'000 : 5'000'000);
     if (status != FrameStatus::Ready) {
         if (status == FrameStatus::Recreate)
-            window.recreate_swapchain();
+            window.vulkan().recreate_swapchain();
         return std::nullopt;
     }
     bool draw_frame = false;
@@ -946,19 +801,20 @@ std::optional<render::vk::ImGuiOverlay::Actions> Live::draw_window(bool show_men
     clears[1].depthStencil = {0.0f, 0};
     VkRenderPassBeginInfo rpbi{};
     rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    rpbi.renderPass = window.render_pass();
-    rpbi.framebuffer = window.framebuffer(image);
-    rpbi.renderArea.extent = window.extent();
+    rpbi.renderPass = window.vulkan().render_pass();
+    rpbi.framebuffer = window.vulkan().framebuffer(image);
+    rpbi.renderArea.extent = window.vulkan().extent();
     rpbi.clearValueCount = 2;
     rpbi.pClearValues = clears;
     vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     if (draw_frame)
-        presenter.draw(cmd, window.extent(), {kGuestWidth, crop_448p ? 448u : kGuestHeight}, "");
+        presenter.draw(cmd, window.vulkan().extent(),
+                       {kGuestWidth, crop_448p ? 448u : kGuestHeight}, "");
     const auto actions =
         imgui.draw_overlay(cmd, {show_menu, paused, show_fps, fps_shown, speed_shown});
     vkCmdEndRenderPass(cmd);
-    if (!window.end_frame(image))
-        window.recreate_swapchain();
+    if (!window.vulkan().end_frame(image))
+        window.vulkan().recreate_swapchain();
     return actions;
 #else
     return std::nullopt;
@@ -967,7 +823,7 @@ std::optional<render::vk::ImGuiOverlay::Actions> Live::draw_window(bool show_men
 
 void Live::read_controls(dream::maple::ControllerState& pad1, dream::maple::ControllerState& pad2,
                          bool& coin1, bool& coin2) const {
-    using dream::render::vk::ArcadeAction;
+    using dream::render::ArcadeAction;
     auto read_player = [&](ArcadeAction base, bool include_sys) {
         const auto u = static_cast<unsigned>(base);
         const auto held_a = [&](unsigned off) {
@@ -1013,12 +869,12 @@ void Live::read_controls(dream::maple::ControllerState& pad1, dream::maple::Cont
 }
 
 void Live::load_arcade_input() {
-    auto map = dream::render::vk::ArcadeInputMap::defaults();
+    auto map = dream::render::ArcadeInputMap::defaults();
     if (!bindings_path.empty()) {
         std::ifstream in(bindings_path, std::ios::binary);
         if (in) {
             std::string text((std::istreambuf_iterator<char>(in)), {});
-            map = dream::render::vk::ArcadeInputMap::from_text(text);
+            map = dream::render::ArcadeInputMap::from_text(text);
         }
     }
     window.set_arcade_input(map);
@@ -1073,7 +929,7 @@ void Live::screenshot_to(const std::string& name) {
 #endif
 #ifdef DREAM_WITH_VULKAN
         if (!surface_)
-            read = window.read_pixels(px, w, h);
+            read = window.vulkan().read_pixels(px, w, h);
 #endif
         if (read) {
             if (FILE* pf = std::fopen(name.c_str(), "wb")) {
@@ -1171,9 +1027,9 @@ void Live::capture(const VideoState& display) {
                 status = target.active_sprite_level == target.requested_sprite_level
                              ? "active"
                              : "lower_level_pipeline";
-            else if (uses_sprite_tags(target.sprite_filter))
+            else if (render::uses_sprite_tags(target.sprite_filter))
                 status = target.requested_sprite_level ? "pipeline_unavailable" : "no_tagged_draws";
-            using render::vk::VideoFilter;
+            using render::VideoFilter;
             const char* filter_name = "Sprite filter";
             if (target.sprite_filter == VideoFilter::ScaleNxPlus)
                 filter_name = "ScaleNxPlus";

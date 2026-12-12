@@ -8,7 +8,7 @@
 
 #include "dream/render/input.h"
 
-namespace dream::render::vk {
+namespace dream::render {
 
 enum class ArcadeAction : unsigned {
     // Player 1
@@ -89,4 +89,4 @@ struct ArcadeInputMap {
     static ArcadeInputMap from_text(std::string_view text);
 };
 
-}  // namespace dream::render::vk
+}  // namespace dream::render

@@ -3,37 +3,33 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 
 namespace dream::boot {
 
 void print_usage(const char* argv0, std::FILE* out) {
+    std::string drivers;
+#ifdef DREAM_WITH_RENDERER
+    for (const auto backend : render::kBackends) {
+        const auto flag = std::string("--") + render::backend_key(backend);
+        char line[128];
+        std::snprintf(line, sizeof line, "  %-22s start with %s\n", flag.c_str(),
+                      render::backend_name(backend));
+        drivers += line;
+    }
+#endif
     std::fprintf(
         out,
-        "usage: %s --config GAME.toml [options]\n"
+        "usage: %s [--config GAME.toml] [options]\n"
         "\n"
-        "Runs a recompiled title. Without --window it runs headless and prints a report, which is\n"
-        "usually the faster way to find out what happened.\n"
+        "The default is the built-in game profile with portable data next to the executable.\n"
+        "With --config, runs headless unless a window or a renderer is requested.\n"
         "\n"
-        "Required:\n"
-        "  --config FILE          the game's TOML\n"
+        "  --config FILE          local TOML for the linked game\n"
         "\n"
         "Playing:\n"
         "  --window               open a window and play; implies sound\n"
-#ifdef DREAM_WITH_DX11
-        "  --dx11                 start with Direct3D 11\n"
-#endif
-#ifdef DREAM_WITH_VULKAN
-        "  --vulkan               start with Vulkan\n"
-#endif
-#ifdef DREAM_WITH_DX9
-        "  --dx9                  start with Direct3D 9Ex\n"
-#endif
-#ifdef DREAM_WITH_DX9_CLASSIC
-        "  --dx9classic           start with standard Direct3D 9\n"
-#endif
-#ifdef DREAM_WITH_OPENGL
-        "  --opengl               start with OpenGL 3.3\n"
-#endif
+        "%s"
         "  --scale N              fix internal rendering at N times 640x480 (1 to 4, steps of "
         "0.5)\n"
         "                         Defaults to following the window. xBRZ allows half steps.\n"
@@ -57,8 +53,8 @@ void print_usage(const char* argv0, std::FILE* out) {
         "Tab opens the menu, ~ pauses, 1 starts P1, 5 inserts a coin, F2 is Service and F3 is\n"
         "Test. F10 toggles the frame-rate counter, F11 captures the frame, F12 writes a\n"
         "screenshot, and Escape quits.\n"
-        "Runtime patch options are loaded from config.toml or patches.toml next to the game "
-        "config.\n"
+        "Runtime patch options use local/config.toml (portable: data/config.toml) or the "
+        "profile directory's patches.toml.\n"
         "\n"
         "How long to run:\n"
         "  --max-frames N         stop after N guest frames. Without it, and without\n"
@@ -108,8 +104,15 @@ void print_usage(const char* argv0, std::FILE* out) {
         "  --replay-only ADDR     restrict the replay check to one function\n"
         "  --validation           enable graphics API validation\n"
         "  --framebuffer-writeback  write rendered frames back into video memory\n",
-        argv0);
+        argv0, drivers.c_str());
 }
+
+#ifdef DREAM_WITH_RENDERER
+static render::Backend backend_flag(std::string_view arg) {
+    return arg.starts_with("--") ? render::parse_backend(arg.substr(2))
+                                 : render::Backend::Automatic;
+}
+#endif
 
 ParseResult parse_boot_args(int argc, char** argv, BootOptions& opt) {
     for (int i = 1; i < argc; ++i) {
@@ -144,7 +147,7 @@ ParseResult parse_boot_args(int argc, char** argv, BootOptions& opt) {
         else if (!std::strcmp(argv[i], "--present-mode") && i + 1 < argc) {
 #ifdef DREAM_WITH_RENDERER
             const char* m = argv[++i];
-            using PM = dream::render::vk::Window::PresentMode;
+            using PM = dream::render::Window::PresentMode;
             if (!std::strcmp(m, "mailbox"))
                 opt.present_mode = PM::Mailbox;
             else if (!std::strcmp(m, "immediate"))
@@ -184,12 +187,9 @@ ParseResult parse_boot_args(int argc, char** argv, BootOptions& opt) {
             opt.max_seconds = std::strtoull(argv[++i], nullptr, 0);
         else if (!std::strcmp(argv[i], "--window"))
             opt.window_mode = true;
-        else if (!std::strcmp(argv[i], "--dx11") || !std::strcmp(argv[i], "--vulkan") ||
-                 !std::strcmp(argv[i], "--dx9") || !std::strcmp(argv[i], "--dx9ex") ||
-                 !std::strcmp(argv[i], "--dx9classic") || !std::strcmp(argv[i], "--gl") ||
-                 !std::strcmp(argv[i], "--opengl")) {
 #ifdef DREAM_WITH_RENDERER
-            const auto backend = render::parse_backend(argv[i] + 2);
+        else if (const auto backend = backend_flag(argv[i]);
+                 backend != render::Backend::Automatic) {
             if (std::find(render::kBackends.begin(), render::kBackends.end(), backend) ==
                 render::kBackends.end()) {
                 std::fprintf(stderr, "This build does not include %s\n",
@@ -198,11 +198,9 @@ ParseResult parse_boot_args(int argc, char** argv, BootOptions& opt) {
             }
             opt.window_mode = true;
             opt.renderer_override = backend;
-#else
-            std::fprintf(stderr, "%s needs a build with the renderer\n", argv[i]);
-            return ParseResult::Error;
+        }
 #endif
-        } else if (!std::strcmp(argv[i], "--validation"))
+        else if (!std::strcmp(argv[i], "--validation"))
             opt.validation = true;
         else if (!std::strcmp(argv[i], "--unthrottled"))
             opt.unthrottled = true;

@@ -1,38 +1,29 @@
-// SDL3 window and input. The Vulkan build also owns its window swapchain here.
+// SDL3 window and input shared by every graphics backend.
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "dream/render/arcade_input.h"
 #include "dream/render/backend.h"
 #include "dream/render/input.h"
-#include "dream/render/vk/arcade_input.h"
-#ifdef DREAM_WITH_VULKAN
-#include "dream/render/vk/context.h"
-#include "dream/render/vk/resources.h"
-
-#include <vulkan/vulkan.h>
-#endif
 
 struct SDL_Window;
 struct SDL_Gamepad;
 
-namespace dream::render::vk {
+namespace dream::render {
 
-// The controls a Dreamcast pad offers, as the window sees them. SDL's key codes stop here: the
-// launcher maps these onto the Maple controller, so the keyboard layout lives in one place and the
-// runtime never learns what a keyboard is.
-//
-//   arrow keys   d-pad          Z X A S   the A, B, X and Y buttons
-//   return       start          Q W       the left and right analogue triggers
-//   F12          screenshot     F11       capture everything about this frame
-//   F1           the binding screen
-//   escape       quit, or back while the binding screen is up
-//
-// These are the launcher's own keys and are deliberately not bindable. Menu and Back in particular
-// are the way out of a layout that no longer works, so they cannot be rebound away.
+#ifdef DREAM_WITH_VULKAN
+namespace vk {
+class Swapchain;
+}
+#endif
+
+// Window shortcuts and menu navigation. ArcadeInputMap holds the configurable arcade controls.
 enum class Control : unsigned {
     Up,
     Down,
@@ -50,13 +41,13 @@ enum class Control : unsigned {
     ToggleFps,
     Menu,
     Back,
-    Coin,  // cart titles: the board's coin switch (fixed to 5, like the arcade panel)
+    Coin,
     Count
 };
 
 class Window {
 public:
-    Window() = default;
+    Window();
     ~Window();
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;
@@ -73,20 +64,16 @@ public:
     // error() set; a machine with no display is an ordinary failure, not an exception.
     bool create(const char* title, int width, int height, bool want_validation,
                 float aspect_ratio = 0.0f, Backend backend = kDefaultBackend);
+    bool is_open() const noexcept { return window_ != nullptr; }
+    static void show_error(const char* title, const char* message) noexcept;
     Backend backend() const noexcept { return backend_; }
     // Queue an aspect-ratio change for the SDL event thread.
     void set_aspect_ratio(std::uint32_t guest_w, std::uint32_t guest_h);
     void destroy();
 
 #ifdef DREAM_WITH_VULKAN
-    // Acquires the next image. Returns false when the swapchain needs rebuilding (a resize), in
-    // which case the caller should call recreate_swapchain() and try again.
-    bool begin_frame(std::uint32_t& image_index, VkCommandBuffer& cmd);
-    enum class FrameStatus { Ready, Busy, Recreate };
-    FrameStatus begin_frame(std::uint32_t& image_index, VkCommandBuffer& cmd,
-                            std::uint64_t timeout_ns);
-    bool end_frame(std::uint32_t image_index);
-    bool recreate_swapchain();
+    bool has_vulkan() const noexcept { return vulkan_ != nullptr; }
+    vk::Swapchain& vulkan() noexcept { return *vulkan_; }
 #endif
 
     // True while the user has not closed the window; pumps the event queue and refreshes the
@@ -105,10 +92,6 @@ public:
 
     // --- the guest pad, through the player's bindings ------------------------------------------
     //
-    // Control above is the launcher's own fixed keys (screenshot, capture, the menu). PadControl is
-    // what the player binds, and the two are separate so that rebinding the game's buttons can
-    // never take the menu key away and leave no way back.
-
     // Resolves the portable names in `b` to SDL codes once, here, rather than per frame.
     void set_bindings(const Bindings& b);
     const Bindings& bindings() const noexcept { return bindings_; }
@@ -140,21 +123,6 @@ public:
     // binding, because those mean different things to the caller.
     bool take_capture(Binding& out, bool& cancelled) noexcept;
 
-#ifdef DREAM_WITH_VULKAN
-    // Copies the last presented image into `out` as 8-bit RGB rows, top to bottom. For
-    // screenshots and for tests that want to look at what was drawn.
-    bool read_pixels(std::vector<std::uint8_t>& out, std::uint32_t& width, std::uint32_t& height);
-
-    Context& context() noexcept { return ctx_; }
-#endif
-#ifdef DREAM_WITH_VULKAN
-    std::uint32_t image_count() const noexcept {
-        return static_cast<std::uint32_t>(images_.size());
-    }
-    VkRenderPass render_pass() const noexcept { return render_pass_; }
-    VkFramebuffer framebuffer(std::uint32_t i) const noexcept { return framebuffers_[i]; }
-    VkExtent2D extent() const noexcept { return extent_; }
-#endif
     SDL_Window* sdl_window() const noexcept { return window_; }
     struct DrawableExtent {
         std::uint32_t width, height;
@@ -163,7 +131,7 @@ public:
         const auto size = drawable_size_.load();
         return {static_cast<std::uint32_t>(size >> 32), static_cast<std::uint32_t>(size)};
     }
-    const std::string& error() const noexcept { return error_; }
+    const std::string& error() const noexcept;
 
     // Optional hook receiving every raw SDL_Event (passed as const SDL_Event*) on the poll thread.
     void set_event_callback(void (*fn)(const void* sdl_event, void* user), void* user) noexcept {
@@ -178,27 +146,7 @@ private:
     Backend backend_ = kDefaultBackend;
     bool video_initialized_ = false, gamepads_initialized_ = false;
 #ifdef DREAM_WITH_VULKAN
-    bool create_swapchain();
-    void destroy_swapchain();
-    VkPresentModeKHR choose_present_mode() const;
-    std::uint64_t swapchain_size_ = 0;
-    Context ctx_;
-    VkSurfaceKHR surface_ = VK_NULL_HANDLE;
-    VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
-    VkFormat format_ = VK_FORMAT_UNDEFINED;
-    VkExtent2D extent_{};
-    std::vector<VkImage> images_;
-    std::vector<VkImageView> views_;
-    std::vector<VkFramebuffer> framebuffers_;
-    VkRenderPass render_pass_ = VK_NULL_HANDLE;
-    AttachmentImage depth_;
-    VkFormat depth_format_ = VK_FORMAT_UNDEFINED;
-    VkCommandPool pool_ = VK_NULL_HANDLE;
-    std::vector<VkCommandBuffer> cmds_;
-    std::vector<VkFence> fences_;
-    std::vector<VkSemaphore> acquired_, rendered_;
-    std::uint32_t frame_ = 0;
-    std::uint32_t last_presented_ = 0;
+    std::unique_ptr<vk::Swapchain> vulkan_;
 #endif
     bool held_[static_cast<unsigned>(Control::Count)]{};
     bool pressed_[static_cast<unsigned>(Control::Count)]{};
@@ -253,5 +201,6 @@ private:
 // beside whichever game happened to be running. Empty when SDL cannot name such a place, which the
 // caller should treat as "do not persist" rather than as a failure.
 std::string default_bindings_path();
+void sleep_precise_ns(std::uint64_t ns) noexcept;
 
-}  // namespace dream::render::vk
+}  // namespace dream::render

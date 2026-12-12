@@ -1,6 +1,7 @@
 // The binding model and its file format. A binding file outlives the SDL version that wrote it and
 // is the one thing here a user edits by hand, so the round trip and the failure behaviour are
 // pinned rather than assumed.
+#include "dream/render/arcade_input.h"
 #include "dream/render/input.h"
 
 #include "doctest.h"
@@ -112,4 +113,36 @@ TEST_CASE("an empty value unbinds deliberately, and survives a round trip") {
 TEST_CASE("a silly dead zone is clamped, not obeyed") {
     CHECK(Bindings::from_text("deadzone = 5000\n").deadzone_percent == 90);
     CHECK(Bindings::from_text("deadzone = -3\n").deadzone_percent == 0);
+}
+
+TEST_CASE("arcade controls keep independent player and system bindings") {
+    const auto map = ArcadeInputMap::defaults();
+    CHECK(map.get_device_binding(ArcadeAction::P1Coin, false).text() == "key:5");
+    CHECK(map.get_device_binding(ArcadeAction::P2Coin, false).text() == "key:6");
+    CHECK(map.get_device_binding(ArcadeAction::P1Start, false).text() == "key:1");
+    CHECK(map.get_device_binding(ArcadeAction::P2Start, false).text() == "key:2");
+    CHECK(map.get_device_binding(ArcadeAction::SysMenu, false).text() == "key:Tab");
+    for (unsigned i = 0; i < kArcadeActionCount; ++i) {
+        const auto action = static_cast<ArcadeAction>(i);
+        ArcadeAction parsed{};
+        REQUIRE(arcade_action_from_key(arcade_action_key(action), parsed));
+        CHECK(parsed == action);
+        CHECK(arcade_action_is_p2(action) ==
+              (action >= ArcadeAction::P2Up && action <= ArcadeAction::P2Coin));
+    }
+}
+
+TEST_CASE("arcade input round trips through legacy and TOML formats without a window") {
+    auto map = ArcadeInputMap::defaults();
+    map.set_device_binding(ArcadeAction::P1Btn1, false, {BindSource::Key, "Space", 1});
+    map.clear_device_binding(ArcadeAction::P2Btn6, true);
+    map.combos[1][2] = {{BindSource::Key, "F8", 1}, {BindSource::Button, "x", 1}, 0x29};
+    for (const auto& value : {map.to_text(), map.to_toml_input_section()}) {
+        const auto loaded = ArcadeInputMap::from_text(value);
+        CHECK(loaded.bindings == map.bindings);
+        CHECK(loaded.combos[1][2].kbd == map.combos[1][2].kbd);
+        CHECK(loaded.combos[1][2].pad == map.combos[1][2].pad);
+        CHECK(loaded.combos[1][2].mask == 0x29);
+        CHECK(loaded.combos[0][2].mask == 0);
+    }
 }

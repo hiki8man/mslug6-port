@@ -7,10 +7,6 @@
 #include <cstdint>
 #include <functional>
 
-namespace dream::render::vk {
-void sleep_precise_ns(std::uint64_t ns) noexcept;
-}
-
 namespace dream::boot {
 
 struct Live;

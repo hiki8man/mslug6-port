@@ -7,6 +7,14 @@ using namespace dream::render;
 constexpr std::array available{Backend::Direct3D11, Backend::Vulkan, Backend::Direct3D9Ex,
                                Backend::OpenGL};
 
+TEST_CASE("window thread: contexts and device resets stay on their owner") {
+    CHECK(requires_window_thread(Backend::OpenGL));
+    CHECK(requires_window_thread(Backend::Direct3D9Ex));
+    CHECK(requires_window_thread(Backend::Direct3D9));
+    CHECK_FALSE(requires_window_thread(Backend::Direct3D11));
+    CHECK_FALSE(requires_window_thread(Backend::Vulkan));
+}
+
 TEST_CASE("renderer selection: prefer the requested device and try each remaining backend once") {
     CHECK(backend_order(Backend::Automatic, available) == available);
     for (const auto first : available) {

@@ -19,7 +19,8 @@
 #include "dream/render/framebuffer.h"
 #include "dream/render/tsp.h"
 #include "dream/render/vk/renderer.h"
-#include "dream/render/vk/window.h"
+#include "dream/render/vk/swapchain.h"
+#include "dream/render/window.h"
 
 namespace {
 
@@ -186,15 +187,16 @@ int main(int argc, char** argv) {
                     (double)ymin, (double)ymax);
     }
 
-    dream::render::vk::Window window;
+    dream::render::Window window;
     if (!window.create("dream-recomp display list", 960, 720, validation, 0.0f,
                        dream::render::Backend::Vulkan)) {
         std::fprintf(stderr, "view: %s\n", window.error().c_str());
         return 1;
     }
+    auto& swapchain = window.vulkan();
     dream::render::vk::Renderer renderer;
     renderer.draw_all_lists = all_lists;
-    if (!renderer.create(window.context(), window.render_pass())) {
+    if (!renderer.create(swapchain.context(), swapchain.render_pass())) {
         std::fprintf(stderr, "view: %s\n", renderer.error().c_str());
         return 1;
     }
@@ -269,8 +271,8 @@ int main(int argc, char** argv) {
     while (window.poll() && (frames == 0 || drawn < frames)) {
         std::uint32_t image = 0;
         VkCommandBuffer cmd = VK_NULL_HANDLE;
-        if (!window.begin_frame(image, cmd)) {
-            if (!window.recreate_swapchain())
+        if (!swapchain.begin_frame(image, cmd)) {
+            if (!swapchain.recreate_swapchain())
                 break;
             continue;
         }
@@ -279,9 +281,9 @@ int main(int argc, char** argv) {
         clears[1].depthStencil = {0.0f, 0};  // the hardware's depth grows towards the viewer
         VkRenderPassBeginInfo rpbi{};
         rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-        rpbi.renderPass = window.render_pass();
-        rpbi.framebuffer = window.framebuffer(image);
-        rpbi.renderArea.extent = window.extent();
+        rpbi.renderPass = swapchain.render_pass();
+        rpbi.framebuffer = swapchain.framebuffer(image);
+        rpbi.renderArea.extent = swapchain.extent();
         rpbi.clearValueCount = 2;
         rpbi.pClearValues = clears;
         // The capture is immutable. Later swapchain frames may still be reading these pages.
@@ -290,17 +292,17 @@ int main(int argc, char** argv) {
         vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
         const VkViewport viewport{0.0f,
                                   0.0f,
-                                  static_cast<float>(window.extent().width),
-                                  static_cast<float>(window.extent().height),
+                                  static_cast<float>(swapchain.extent().width),
+                                  static_cast<float>(swapchain.extent().height),
                                   0.0f,
                                   1.0f};
-        const VkRect2D scissor{{0, 0}, window.extent()};
+        const VkRect2D scissor{{0, 0}, swapchain.extent()};
         vkCmdSetViewport(cmd, 0, 1, &viewport);
         vkCmdSetScissor(cmd, 0, 1, &scissor);
-        renderer.draw(cmd, frame, geometry, window.extent());
+        renderer.draw(cmd, frame, geometry, swapchain.extent());
         vkCmdEndRenderPass(cmd);
-        if (!window.end_frame(image))
-            window.recreate_swapchain();
+        if (!swapchain.end_frame(image))
+            swapchain.recreate_swapchain();
         if (drawn == 0)
             std::printf(
                 "drew %u polygons (%u textured, %u blended, %u punch-through), %u vertices, "
@@ -313,7 +315,7 @@ int main(int argc, char** argv) {
     if (screenshot) {
         std::vector<std::uint8_t> pixels;
         std::uint32_t w = 0, h = 0;
-        if (window.read_pixels(pixels, w, h)) {
+        if (swapchain.read_pixels(pixels, w, h)) {
             if (FILE* f = std::fopen(screenshot, "wb")) {
                 std::fprintf(f, "P6\n%u %u\n255\n", w, h);
                 std::fwrite(pixels.data(), 1, pixels.size(), f);

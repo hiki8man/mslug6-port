@@ -8,7 +8,8 @@
 #include <cstring>
 #include <vector>
 
-#include "dream/render/vk/window.h"
+#include "dream/render/vk/swapchain.h"
+#include "dream/render/window.h"
 
 #include "triangle_frag.h"
 #include "triangle_vert.h"
@@ -37,13 +38,14 @@ int main(int argc, char** argv) {
             validation = true;
     }
 
-    dream::render::vk::Window window;
+    dream::render::Window window;
     if (!window.create("dream-recomp renderer probe", 960, 720, validation, 0.0f,
                        dream::render::Backend::Vulkan)) {
         std::fprintf(stderr, "probe: %s\n", window.error().c_str());
         return 1;
     }
-    const auto& caps = window.context().caps();
+    auto& swapchain = window.vulkan();
+    const auto& caps = swapchain.context().caps();
     std::printf("device: %s\n", caps.device_name.c_str());
     std::printf("  fragment stores and atomics: %s (per-pixel transparency %s)\n",
                 caps.fragment_stores_and_atomics ? "yes" : "no",
@@ -54,7 +56,7 @@ int main(int argc, char** argv) {
     std::printf("  anisotropic filtering:       %s\n", caps.sampler_anisotropy ? "yes" : "no");
     std::printf("  max texture size:            %u\n", caps.max_texture_size);
 
-    VkDevice device = window.context().device();
+    VkDevice device = swapchain.context().device();
     VkShaderModule vs = make_module(device, triangle_vert, sizeof triangle_vert);
     VkShaderModule fs = make_module(device, triangle_frag, sizeof triangle_frag);
 
@@ -116,7 +118,7 @@ int main(int argc, char** argv) {
     gpci.pColorBlendState = &cb;
     gpci.pDynamicState = &dy;
     gpci.layout = layout;
-    gpci.renderPass = window.render_pass();
+    gpci.renderPass = swapchain.render_pass();
     VkPipeline pipeline = VK_NULL_HANDLE;
     if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gpci, nullptr, &pipeline) !=
         VK_SUCCESS) {
@@ -128,8 +130,8 @@ int main(int argc, char** argv) {
     while (window.poll() && (frames == 0 || drawn < frames)) {
         std::uint32_t image = 0;
         VkCommandBuffer cmd = VK_NULL_HANDLE;
-        if (!window.begin_frame(image, cmd)) {
-            if (!window.recreate_swapchain())
+        if (!swapchain.begin_frame(image, cmd)) {
+            if (!swapchain.recreate_swapchain())
                 break;
             continue;
         }
@@ -137,26 +139,26 @@ int main(int argc, char** argv) {
         clear.color = {{0.05f, 0.06f, 0.09f, 1.0f}};
         VkRenderPassBeginInfo rpbi{};
         rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-        rpbi.renderPass = window.render_pass();
-        rpbi.framebuffer = window.framebuffer(image);
-        rpbi.renderArea.extent = window.extent();
+        rpbi.renderPass = swapchain.render_pass();
+        rpbi.framebuffer = swapchain.framebuffer(image);
+        rpbi.renderArea.extent = swapchain.extent();
         rpbi.clearValueCount = 1;
         rpbi.pClearValues = &clear;
         vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
         const VkViewport viewport{0.0f,
                                   0.0f,
-                                  static_cast<float>(window.extent().width),
-                                  static_cast<float>(window.extent().height),
+                                  static_cast<float>(swapchain.extent().width),
+                                  static_cast<float>(swapchain.extent().height),
                                   0.0f,
                                   1.0f};
-        const VkRect2D scissor{{0, 0}, window.extent()};
+        const VkRect2D scissor{{0, 0}, swapchain.extent()};
         vkCmdSetViewport(cmd, 0, 1, &viewport);
         vkCmdSetScissor(cmd, 0, 1, &scissor);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         vkCmdDraw(cmd, 3, 1, 0, 0);
         vkCmdEndRenderPass(cmd);
-        if (!window.end_frame(image))
-            window.recreate_swapchain();
+        if (!swapchain.end_frame(image))
+            swapchain.recreate_swapchain();
         ++drawn;
     }
     std::printf("drew %d frames\n", drawn);

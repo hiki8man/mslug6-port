@@ -3,26 +3,24 @@
 #ifdef DREAM_WITH_RENDERER
 
 #include <array>
-#include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
-#include <deque>
-#include <future>
+#include <functional>
 #include <memory>
-#include <mutex>
+#include <optional>
 #include <string>
-#include <variant>
 #include <vector>
 
 #include "dream/render/display_list.h"
 #include "dream/render/framebuffer.h"
 #include "dream/render/sprite_filter.h"
-#include "dream/render/vk/imgui_overlay.h"
-#include "dream/render/vk/window.h"
+#include "dream/render/ui/overlay.h"
+#include "dream/render/video_options.h"
+#include "dream/render/window.h"
 #include "dream/runtime/maple/maple.h"
 #include "dream/runtime/mem/dc_memory.h"
 
+#include "boot/video/video_queue.h"
 #include "patches/patches.h"
 
 #ifdef DREAM_WITH_VULKAN
@@ -33,80 +31,9 @@
 
 namespace dream::boot {
 
-constexpr unsigned kVideoPageSize = 4096;
-constexpr std::size_t kRenderTargetCount = 8;
 #ifdef DREAM_WITH_VULKAN
 static_assert(kRenderTargetCount <= render::vk::Presenter::kMaxExternalViews);
 #endif
-using VideoPage = std::array<std::uint8_t, kVideoPageSize>;
-using VideoPages =
-    std::array<std::shared_ptr<const VideoPage>, dream::mem::DcMemory::kVramSize / kVideoPageSize>;
-
-// Published frames own their view of VRAM. Clean pages can be shared even when the consumer
-// skips a frame. The dirty bitmap and live VRAM belong to the emulation thread.
-class VideoSnapshots {
-public:
-    std::shared_ptr<const VideoPages> capture(dream::mem::DcMemory& memory);
-
-private:
-    std::shared_ptr<const VideoPages> pages_;
-};
-
-struct VideoState {
-    std::array<std::uint32_t, 0x2000 / sizeof(std::uint32_t)> regs{};
-    std::shared_ptr<const VideoPages> pages;
-    std::uint64_t frame = 0;
-};
-
-struct VideoRender {
-    VideoState state;
-    std::vector<std::uint32_t> stream;
-    std::uint32_t address = 0;
-    dream::mem::DcMemory* writeback = nullptr;  // borrowed while the producer waits
-    std::shared_ptr<std::promise<bool>> done;
-    std::vector<RenderBackgroundPatch> background_patches;
-    std::vector<std::uint32_t> sprite_groups;
-};
-
-using VideoWork = std::variant<VideoRender, VideoState>;
-
-class VideoQueue {
-public:
-    enum Request : unsigned { ToggleFps = 1, Screenshot = 2, Capture = 4 };
-    enum class TakeStatus { Work, Timeout, Closed };
-
-    bool enqueue(VideoRender draw);
-    void scan_out(VideoState display);
-    TakeStatus take_or_timeout(VideoWork& work, int timeout_ms);
-    void notify();
-    bool take(VideoWork& work);
-    void close(bool discard = false);
-
-    void publish_input(const dream::maple::ControllerState& pad1,
-                       const dream::maple::ControllerState& pad2, bool coin1, bool coin2);
-    dream::maple::ControllerState read_input(dream::maple::ControllerState& pad2, bool& coin1,
-                                             bool& coin2);
-
-    std::uint64_t skipped_renders = 0;
-    std::uint64_t skipped_presents = 0;
-    std::atomic<std::uint64_t> guest_cycles{0};
-    std::atomic<unsigned> requests{0};
-
-private:
-    std::mutex mutex_;
-    std::mutex input_mutex_;
-    std::condition_variable ready_;
-    std::deque<VideoWork> jobs_;
-    bool closed_ = false;
-    dream::maple::ControllerState input_{};
-    dream::maple::ControllerState input_p2_{};
-    std::uint16_t pressed_ = 0;
-    std::uint16_t pressed_p2_ = 0;
-    bool coin_ = false;
-    bool coin_pressed_ = false;
-    bool coin_p2_ = false;
-    bool coin_p2_pressed_ = false;
-};
 
 struct VideoStress {
     enum class Point { None, Baseline, Offscreen, Present, Logic };
@@ -134,7 +61,7 @@ struct Live {
         std::size_t filtered_sprite_quads = 0;
         unsigned requested_sprite_level = 0;
         unsigned active_sprite_level = 0;
-        render::vk::VideoFilter sprite_filter = render::vk::VideoFilter::Original;
+        render::VideoFilter sprite_filter = render::VideoFilter::Original;
         std::vector<std::uint32_t> stream;
         std::vector<std::uint32_t> sprite_groups;
         std::uint32_t address = 0;
@@ -143,19 +70,19 @@ struct Live {
         std::uint32_t width = 0, height = 0;
     };
 
-    explicit Live(dream::render::vk::Window& host_window);
+    explicit Live(dream::render::Window& host_window);
     ~Live();
 
     bool start(unsigned scale_steps, bool validation, const std::string& title,
                const Patches& patches, render::Backend backend = render::kDefaultBackend);
     void set_crop_448p(bool enabled);
-    void set_video_filter(dream::render::vk::VideoFilter filter);
+    void set_video_filter(dream::render::VideoFilter filter);
     void select_vram(const std::shared_ptr<const VideoPages>& pages);
     bool render(VideoRender& job);
-    dream::render::vk::ImGuiOverlay::Actions present(const VideoState& display,
+    dream::render::ui::ImGuiOverlay::Actions present(const VideoState& display,
                                                      std::uint64_t guest_cycles, unsigned requests,
                                                      bool show_menu = false);
-    dream::render::vk::ImGuiOverlay::Actions present_paused(bool show_menu, unsigned requests);
+    dream::render::ui::ImGuiOverlay::Actions present_paused(bool show_menu, unsigned requests);
 
     void read_controls(dream::maple::ControllerState& pad1, dream::maple::ControllerState& pad2,
                        bool& coin1, bool& coin2) const;
@@ -171,12 +98,12 @@ struct Live {
     static constexpr std::uint32_t kGuestWidth = 640;
     static constexpr std::uint32_t kGuestHeight = 480;
 
-    dream::render::vk::Window& window;
+    dream::render::Window& window;
 #ifdef DREAM_WITH_VULKAN
     dream::render::vk::Renderer renderer;
     dream::render::vk::Presenter presenter;
 #endif
-    dream::render::vk::ImGuiOverlay imgui;
+    dream::render::ui::ImGuiOverlay imgui;
     dream::render::DisplayList decoder;
 #ifdef DREAM_WITH_VULKAN
     dream::render::vk::FrameGeometry geometry;
@@ -213,7 +140,7 @@ private:
                     std::uint32_t width, std::uint32_t height, dream::mem::DcMemory& memory,
                     bool to_texture);
     void invalidate_textures(std::uint32_t begin, std::uint32_t end);
-    std::optional<render::vk::ImGuiOverlay::Actions> draw_window(bool show_menu, bool paused,
+    std::optional<render::ui::ImGuiOverlay::Actions> draw_window(bool show_menu, bool paused,
                                                                  bool capture_presented);
     static unsigned bytes_per_written_pixel(const dream::render::FramebufferInfo& info);
 
@@ -233,7 +160,7 @@ private:
                         const render::FramebufferInfo& target, RenderedTarget* slot,
                         bool valid_target, bool to_texture,
                         const std::function<void()>& textures_ready);
-    render::vk::VideoFilter video_filter_ = render::vk::VideoFilter::Original;
+    render::VideoFilter video_filter_ = render::VideoFilter::Original;
 #ifdef DREAM_WITH_VULKAN
     dream::render::vk::Offscreen scratch_;
     dream::render::vk::Offscreen* last_draw_ = nullptr;

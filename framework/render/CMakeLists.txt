@@ -11,6 +11,7 @@ add_library(dream_render STATIC
   src/fog.cpp
   src/overlay.cpp
   src/input.cpp
+  src/arcade_input.cpp
   src/input_menu.cpp
 )
 target_include_directories(dream_render PUBLIC include)
@@ -74,7 +75,18 @@ target_include_directories(dream_imgui SYSTEM PUBLIC ${_imgui_dir} ${_imgui_dir}
 target_link_libraries(dream_imgui PUBLIC SDL3::SDL3)
 target_compile_features(dream_imgui PUBLIC cxx_std_20)
 
-set(_window_sources src/vk/window.cpp src/vk/arcade_input.cpp src/vk/imgui_overlay.cpp)
+set(_window_sources
+  src/window.cpp
+  ui/devices.cpp
+  ui/overlay.cpp
+  ui/style.cpp
+  ui/widgets.cpp
+  ui/config.cpp
+  ui/menus/input.cpp
+  ui/menus/video.cpp
+  ui/menus/arcade.cpp
+  ui/menus/patches.cpp
+)
 set(_shader_dir ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 file(MAKE_DIRECTORY ${_shader_dir})
 
@@ -207,6 +219,7 @@ add_custom_target(dream_render_shaders DEPENDS ${_spv_headers})
 
 add_library(dream_render_vk STATIC
   src/vk/context.cpp
+  src/vk/swapchain.cpp
   ${_window_sources}
   src/vk/resources.cpp
   src/vk/renderer.cpp

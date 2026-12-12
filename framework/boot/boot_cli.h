@@ -6,7 +6,7 @@
 #include <string>
 
 #ifdef DREAM_WITH_RENDERER
-#include "dream/render/vk/window.h"
+#include "dream/render/window.h"
 #endif
 
 namespace dream::boot {
@@ -67,8 +67,7 @@ struct BootOptions {
 
 #ifdef DREAM_WITH_RENDERER
     std::optional<dream::render::Backend> renderer_override;
-    dream::render::vk::Window::PresentMode present_mode =
-        dream::render::vk::Window::PresentMode::Fifo;
+    dream::render::Window::PresentMode present_mode = dream::render::Window::PresentMode::Fifo;
 #endif
 };
 

@@ -27,8 +27,8 @@ void report_times(const char* label, std::vector<double>& samples) {
 
 WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSettings* arcade,
                       WindowRunState& state, const std::function<bool()>& run_guest) {
-    using render::vk::ArcadeAction;
-    using render::vk::Control;
+    using render::ArcadeAction;
+    using render::Control;
     enum Action : unsigned {
         Capture = 1,
         CancelCapture = 2,
@@ -63,7 +63,7 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
         state.close_requested = true;
         video.close(true);
     };
-    const auto post_actions = [&](const render::vk::ImGuiOverlay::Actions& act) {
+    const auto post_actions = [&](const render::ui::ImGuiOverlay::Actions& act) {
         if (act.crop_448p_changed)
             live.set_crop_448p(act.crop_448p_value);
         if (act.video_filter)
@@ -103,10 +103,7 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
         return live.stress.point == VideoStress::Point::Baseline && frame >= live.stress.first &&
                frame <= live.stress.last;
     };
-    // GL contexts are current on their creating thread. Both D3D9 devices need
-    // Reset/ResetEx to run on the SDL thread that owns the window.
-    const bool on_window_thread =
-        render::is_d3d9(live.window.backend()) || live.window.backend() == render::Backend::OpenGL;
+    const bool on_window_thread = render::requires_window_thread(live.window.backend());
     Clock::time_point next_paused_present{};
     using Status = VideoQueue::TakeStatus;
     const auto process_video = [&](int timeout_ms) {
@@ -246,9 +243,9 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
                     did_work = true;
                 }
                 if (!did_work)
-                    render::vk::sleep_precise_ns(1'000'000);
+                    render::sleep_precise_ns(1'000'000);
             } else {
-                render::vk::sleep_precise_ns(2'000'000);
+                render::sleep_precise_ns(2'000'000);
             }
         }
         if (on_window_thread && !state.close_requested.load()) {

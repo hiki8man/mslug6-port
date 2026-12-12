@@ -1,4 +1,4 @@
-#include "dream/render/vk/arcade_input.h"
+#include "dream/render/arcade_input.h"
 
 #include <algorithm>
 #include <cctype>
@@ -6,7 +6,7 @@
 
 #include "dream/runtime/i18n.h"
 
-namespace dream::render::vk {
+namespace dream::render {
 namespace {
 
 struct ActionMeta {
@@ -218,7 +218,7 @@ ArcadeInputMap ArcadeInputMap::defaults() {
 
 std::string ArcadeInputMap::to_text() const {
     std::ostringstream o;
-    o << "# Metal Slug 6 input bindings.\n"
+    o << "# Arcade input bindings.\n"
       << "format = arcade_v1\n"
       << "language = " << (language.empty() ? "en" : language) << "\n\n";
     for (unsigned i = 0; i < kArcadeActionCount; ++i) {
@@ -354,4 +354,4 @@ ArcadeInputMap ArcadeInputMap::from_text(std::string_view text) {
     return out;
 }
 
-}  // namespace dream::render::vk
+}  // namespace dream::render

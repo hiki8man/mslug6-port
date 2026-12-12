@@ -81,6 +81,12 @@ constexpr bool is_d3d9(Backend backend) {
     return backend == Backend::Direct3D9Ex || backend == Backend::Direct3D9;
 }
 
+// A GL context is current on the creating thread. D3D9 and D3D9Ex must
+// reset on the thread that owns their SDL window.
+constexpr bool requires_window_thread(Backend backend) noexcept {
+    return is_d3d9(backend) || backend == Backend::OpenGL;
+}
+
 constexpr bool supports_advanced_filters(Backend backend) {
     return backend == Backend::Vulkan || backend == Backend::Direct3D11;
 }
