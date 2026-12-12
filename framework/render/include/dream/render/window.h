@@ -141,6 +141,8 @@ public:
 
 private:
     void apply_window_aspect();
+    void toggle_fullscreen();
+    std::array<bool, 2> shortcut_enter_{};  // main Return and keypad Enter until release
 
     SDL_Window* window_ = nullptr;
     Backend backend_ = kDefaultBackend;

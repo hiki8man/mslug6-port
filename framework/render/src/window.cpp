@@ -7,6 +7,8 @@
 #include <utility>
 
 #include <SDL3/SDL.h>
+
+#include "window_shortcuts.h"
 #ifdef DREAM_WITH_VULKAN
 #include "dream/render/vk/swapchain.h"
 #endif
@@ -26,7 +28,7 @@ constexpr SDL_Scancode kScancodes[static_cast<unsigned>(Control::Count)] = {
     SDL_SCANCODE_UP,     SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT,
     SDL_SCANCODE_Z,      SDL_SCANCODE_X,    SDL_SCANCODE_A,    SDL_SCANCODE_S,
     SDL_SCANCODE_RETURN, SDL_SCANCODE_Q,    SDL_SCANCODE_W,    SDL_SCANCODE_F12,
-    SDL_SCANCODE_F11,    SDL_SCANCODE_F10,  SDL_SCANCODE_TAB,  SDL_SCANCODE_ESCAPE,
+    SDL_SCANCODE_UNKNOWN,    SDL_SCANCODE_F10,  SDL_SCANCODE_TAB,  SDL_SCANCODE_ESCAPE,
     SDL_SCANCODE_5,
 };
 
@@ -154,6 +156,16 @@ void Window::apply_window_aspect() {
     applied_aspect_ = requested;
 }
 
+void Window::toggle_fullscreen() {
+    // The SDL window owns the restored rectangle, monitor and maximized state.
+    // No display mode means borderless desktop fullscreen on this display.
+    const bool enter = !(SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN);
+    if ((enter && !SDL_SetWindowFullscreenMode(window_, nullptr)) ||
+        !SDL_SetWindowFullscreen(window_, enter)) {
+        std::fprintf(stderr, "SDL fullscreen: %s\n", SDL_GetError());
+    }
+}
+
 void Window::refresh_devices() {
     for (SDL_Gamepad* g : pads_)
         if (g)
@@ -231,8 +243,33 @@ bool Window::poll() {
     // A capture consumes the physical input that ends it, so the key being bound does not also
     // reach the game on the same frame.
     bool captured_this_poll = false;
+    bool capture_frame = false;
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
+        if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST)
+            shortcut_enter_.fill(false);
+        if (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) {
+            const SDL_Scancode sc = ev.key.scancode;
+            const bool enter = sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER;
+            const unsigned index = sc == SDL_SCANCODE_KP_ENTER ? 1u : 0u;
+            if (enter && shortcut_enter_[index]) {
+                if (ev.type == SDL_EVENT_KEY_UP)
+                    shortcut_enter_[index] = false;
+                continue;
+            }
+            if (ev.type == SDL_EVENT_KEY_DOWN) {
+                const auto cmd = window_shortcut(ev.key, capturing_ || captured_this_poll);
+                if (cmd != WindowShortcut::None) {
+                    if (enter)
+                        shortcut_enter_[index] = true;
+                    if (cmd == WindowShortcut::Fullscreen)
+                        toggle_fullscreen();
+                    if (cmd == WindowShortcut::Capture)
+                        capture_frame = true;
+                    continue;
+                }
+            }
+        }
         if (event_cb_)
             event_cb_(&ev, event_cb_user_);
         switch (ev.type) {
@@ -320,9 +357,15 @@ bool Window::poll() {
     // Read the whole keyboard rather than tracking key events: a frame wants the state as it is
     // now, and a key pressed and released between two polls should not be missed or repeated.
     const bool* keys = SDL_GetKeyboardState(nullptr);
+    const auto key_down = [&](int key) {
+        if (key == SDL_SCANCODE_F11 || (key == SDL_SCANCODE_RETURN && shortcut_enter_[0]) ||
+            (key == SDL_SCANCODE_KP_ENTER && shortcut_enter_[1]))
+            return false;
+        return keys && keys[key];
+    };
     for (unsigned i = 0; i < static_cast<unsigned>(Control::Count); ++i) {
         const bool was = held_[i];
-        bool now = keys && keys[kScancodes[i]];
+        bool now = key_down(kScancodes[i]);
         if (kNavButtons[i] != SDL_GAMEPAD_BUTTON_INVALID)
             for (SDL_Gamepad* g : pads_)
                 if (g && SDL_GetGamepadButton(g, kNavButtons[i]))
@@ -330,6 +373,8 @@ bool Window::poll() {
         held_[i] = now;
         pressed_[i] = now && !was;
     }
+
+    pressed_[static_cast<unsigned>(Control::Capture)] = capture_frame;
 
     // Seconds since the last poll, for the trigger ramp. Measured rather than assumed, so the ramp
     // takes the same wall time on a fast host as on a slow one.
@@ -347,7 +392,7 @@ bool Window::poll() {
         float analogue = 0.0f;
         // While capturing, the game gets nothing: a key held down to bind it must not also drive.
         if (!capturing_) {
-            if (keys && key_[i].source == BindSource::Key && keys[key_[i].code])
+            if (key_[i].source == BindSource::Key && key_down(key_[i].code))
                 digital_on = true;
             for (SDL_Gamepad* g : pads_) {
                 if (!g)
@@ -394,7 +439,7 @@ bool Window::poll() {
     // Evaluate multi-binding P1 / P2 / System arcade map.
     auto resolved_active = [&](const Resolved& r, std::size_t pad_idx) -> bool {
         if (r.source == BindSource::Key)
-            return keys && keys[r.code];
+            return key_down(r.code);
         if ((r.source == BindSource::Button || r.source == BindSource::Axis) &&
             pad_idx < pads_.size() && pads_[pad_idx]) {
             SDL_Gamepad* g = pads_[pad_idx];
@@ -532,6 +577,7 @@ void Window::destroy() {
         SDL_DestroyWindow(window_);
         window_ = nullptr;
     }
+    shortcut_enter_.fill(false);
     applied_aspect_ = 0;
     requested_aspect_.store(0);
     drawable_size_.store(0);
