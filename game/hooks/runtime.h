@@ -2,7 +2,8 @@
 
 #include <cstdint>
 
-// Handwritten entry points invoked by the translated program.
+// Shared by the translated program and its handwritten hook implementations.
+// Keep these declarations independent of the launcher and window backend.
 namespace dream {
 class Memory;
 namespace sh4 {
@@ -10,18 +11,22 @@ struct Ctx;
 }
 }  // namespace dream
 
-namespace dream::boot {
+namespace dream::mslug6::settings {
 
-void apply_mslug6_credit_rules(Memory& memory);
-bool mslug6_move_single_credit_counter(Memory& memory);
+void apply_credit_rules(Memory& memory);
+bool move_single_credit_counter(Memory& memory);
 
-std::uint32_t mslug6_opening_fade_colour() noexcept;
-std::uint32_t mslug6_rush_gauge_colour(std::uint32_t colour) noexcept;
-bool mslug6_skip_gameplay_overscan(Memory& memory);
-std::uint32_t mslug6_overscan_hud_row_offset() noexcept;
+}  // namespace dream::mslug6::settings
+
+namespace dream::mslug6::patches {
+
+std::uint32_t opening_fade_colour() noexcept;
+std::uint32_t rush_gauge_colour(std::uint32_t colour) noexcept;
+bool skip_gameplay_overscan(Memory& memory);
+std::uint32_t overscan_hud_row_offset() noexcept;
 void set_warning_countdown(bool active);
 void preload_section_112(sh4::Ctx& c, Memory& memory);
 bool reuse_section_112(sh4::Ctx& c, Memory& memory);
 void cancel_section_112_preload(sh4::Ctx& c, Memory& memory);
 
-}  // namespace dream::boot
+}  // namespace dream::mslug6::patches

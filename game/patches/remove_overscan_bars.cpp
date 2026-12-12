@@ -1,7 +1,10 @@
 #include <array>
 
-#include "display_dips.h"
 #include "dream/runtime/memory.h"
+
+#include "display_dips.h"
+#include "game/hooks/runtime.h"
+#include "game/patches/registry.h"
 #include "patches/patch.h"
 
 #ifdef DREAM_WITH_RENDERER
@@ -12,7 +15,7 @@
 #include "dream/render/tsp.h"
 #endif
 
-namespace dream::boot {
+namespace dream::mslug6::patches {
 namespace {
 
 constexpr std::array<std::string_view, 1> kLegacyOverscanKeys{"character_select_overscan"};
@@ -37,14 +40,14 @@ bool near(float value, float expected) {
     return std::abs(value - expected) < 2.0f;
 }
 
-bool textured_quad(const render::Polygon& quad, const TextureHash& texture_hash,
+bool textured_quad(const render::Polygon& quad, const boot::TextureHash& texture_hash,
                    std::uint64_t hash) {
     return quad.count == 4 && quad.pcw == 0x828c000a && quad.isp == 0xc8000000 &&
            quad.tile_clip == 0 && texture_hash(quad) == hash;
 }
 
 bool selector_wall(const render::Frame& frame, std::span<const render::Polygon> list,
-                   const TextureHash& texture_hash) {
+                   const boot::TextureHash& texture_hash) {
     if (list.size() < kWallHashes.size() + 2)
         return false;
     const auto vertices = std::span(frame.vertices);
@@ -124,14 +127,14 @@ void extend_wall(render::Frame& frame, std::vector<render::Polygon>& list) {
 
 #endif
 
-class RemoveOverscanBars final : public Patch {
+class RemoveOverscanBars final : public boot::Patch {
 public:
     RemoveOverscanBars()
         : Patch({"remove_overscan_bars", "patch.remove_overscan_bars",
                  "Remove the 480p masks and extend the character select wall.", true, false,
                  kLegacyOverscanKeys}) {}
 
-    bool configure(bool enabled, const PatchOptions& options) override {
+    bool configure(bool enabled, const boot::PatchOptions& options) override {
         enabled_ = enabled && options.game_id == "mslug6" && options.atomiswave &&
                    options.window_presentation;
         hud_row_offset = enabled_ ? 1u : 0u;
@@ -146,7 +149,8 @@ public:
     }
 
     void on_render_background(std::uint32_t, render::Frame& frame, const render::Polygon&,
-                              const TextureHash& texture_hash, bool show_overscan) const override {
+                              const boot::TextureHash& texture_hash,
+                              bool show_overscan) const override {
         if (!show_overscan)
             return;
         auto& list = frame.lists[static_cast<unsigned>(render::ListType::Translucent)];
@@ -161,18 +165,18 @@ private:
 
 }  // namespace
 
-bool mslug6_skip_gameplay_overscan(Memory& memory) {
+bool skip_gameplay_overscan(Memory& memory) {
     // The other branch in the mask routine draws the separate debug display layout.
     constexpr std::uint32_t kAlternateMask = 1u << 22;
-    return hud_row_offset != 0 && (memory.read32(mslug6::kDisplayDips) & kAlternateMask) == 0;
+    return hud_row_offset != 0 && (memory.read32(kDisplayDips) & kAlternateMask) == 0;
 }
 
-std::uint32_t mslug6_overscan_hud_row_offset() noexcept {
+std::uint32_t overscan_hud_row_offset() noexcept {
     return hud_row_offset;
 }
 
-std::unique_ptr<Patch> make_remove_overscan_bars_patch() {
+std::unique_ptr<boot::Patch> make_remove_overscan_bars_patch() {
     return std::make_unique<RemoveOverscanBars>();
 }
 
-}  // namespace dream::boot
+}  // namespace dream::mslug6::patches

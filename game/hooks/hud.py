@@ -19,7 +19,7 @@ def apply(source):
             raise ValueError(f"expected one gameplay mask call at 0x{address}")
         source = source.replace(
             call,
-            "        if (!::dream::boot::mslug6_skip_gameplay_overscan(m)) {\n"
+            "        if (!::dream::mslug6::patches::skip_gameplay_overscan(m)) {\n"
             f"    {call}"
             "        }\n",
         )
@@ -27,7 +27,7 @@ def apply(source):
     # The 640-pixel HUD has 40 columns. Mirror the 11-tile counter box around its centre.
     p1_column, row = divmod(61, 32)
     p2_tile = (40 - p1_column - 11) * 32 + row
-    offset = "::dream::boot::mslug6_overscan_hud_row_offset()"
+    offset = "::dream::mslug6::patches::overscan_hud_row_offset()"
     for instruction, old, base in (
         ("0x8c05dad4: mov #61,r0", 61, 61),
         ("0x8c05dad8: mov.w 0x8c05db24,r0", 797, p2_tile),
@@ -55,6 +55,6 @@ def apply(source):
         source = source.replace(
             original,
             site + read + "static_cast<std::int16_t>(m.read16(c.r[15] + "
-            "(::dream::boot::mslug6_move_single_credit_counter(m) ? 12u : 10u)))));\n",
+            "(::dream::mslug6::settings::move_single_credit_counter(m) ? 12u : 10u)))));\n",
         )
     return source

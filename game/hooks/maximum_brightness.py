@@ -11,7 +11,7 @@ def hook_rush_gauge(source):
         if source.count(original) != 1:
             raise ValueError(f"expected one Rush gauge colour store at 0x{pc}")
         source = source.replace(
-            original, site + write + "::dream::boot::mslug6_rush_gauge_colour(c.r[0]));\n"
+            original, site + write + "::dream::mslug6::patches::rush_gauge_colour(c.r[0]));\n"
         )
     return source
 
@@ -29,6 +29,6 @@ def apply(source):
         if source.count(original) != 2:
             raise ValueError(f"expected the opening fade colour load at 0x{pc} in both FP paths")
         source = source.replace(
-            original, site + "    c.r[4] = ::dream::boot::mslug6_opening_fade_colour();\n"
+            original, site + "    c.r[4] = ::dream::mslug6::patches::opening_fade_colour();\n"
         )
     return source

@@ -1,17 +1,18 @@
 #include "dream/runtime/system.h"
 
+#include "game/patches/registry.h"
 #include "patches/patch.h"
 
-namespace dream::boot {
+namespace dream::mslug6::patches {
 namespace {
 
-class DebugMenu final : public Patch {
+class DebugMenu final : public boot::Patch {
 public:
     DebugMenu()
         : Patch({"debug_menu", "patch.debug_menu",
                  "Enable the built-in debug menu (0x8c38693c = 0xFF).", false}) {}
 
-    bool configure(bool enabled, const PatchOptions& options) override {
+    bool configure(bool enabled, const boot::PatchOptions& options) override {
         enabled_ = enabled && options.game_id == "mslug6" && options.atomiswave;
         return enabled_;
     }
@@ -33,8 +34,8 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Patch> make_debug_menu_patch() {
+std::unique_ptr<boot::Patch> make_debug_menu_patch() {
     return std::make_unique<DebugMenu>();
 }
 
-}  // namespace dream::boot
+}  // namespace dream::mslug6::patches

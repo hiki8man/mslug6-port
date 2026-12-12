@@ -23,8 +23,8 @@ def guard_idle_calls(source):
 
 def mark_countdown(source):
     start = "    // 0x8c0cf32c: bra 0x8c0cf386\n"
-    source = replace(source, start, "    ::dream::boot::set_warning_countdown(true);\n" + start)
+    source = replace(source, start, "    ::dream::mslug6::patches::set_warning_countdown(true);\n" + start)
     for pc in ("8c0cf370", "8c0cf390"):
         label = f"L_{pc}:\n"
-        source = replace(source, label, label + "    ::dream::boot::set_warning_countdown(false);\n")
+        source = replace(source, label, label + "    ::dream::mslug6::patches::set_warning_countdown(false);\n")
     return source

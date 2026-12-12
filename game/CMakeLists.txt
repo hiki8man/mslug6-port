@@ -11,6 +11,7 @@ target_link_libraries(mslug6_native PUBLIC dream::runtime)
 dream_target_defaults(mslug6_native)
 
 set(_sources
+  i18n/translations.cpp
   settings/arcade_settings.cpp
   patches/debug_menu.cpp
   patches/loading_optimization.cpp

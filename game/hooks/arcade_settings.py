@@ -9,12 +9,12 @@ def apply(source):
     site = "    // 0x8c07a96e: mov.l 0x8c07a99c,r1\n    c.r[1] = 0x8c2ef834u;\n"
     if source.count(site) != 1:
         raise ValueError("expected a single read of the starting lives at 0x8c07a96e")
-    source = source.replace(site, "    ::dream::boot::apply_mslug6_credit_rules(m);\n" + site)
+    source = source.replace(site, "    ::dream::mslug6::settings::apply_credit_rules(m);\n" + site)
 
     # The hostage counters and Rush multiplier use 16-pixel FIX rows.
     # The shared weapon and Rush fill anchors use two output pixels per unit.
     # The fill's y coordinate is measured up from the bottom of the screen.
-    row = "::dream::boot::mslug6_overscan_hud_row_offset()"
+    row = "::dream::mslug6::patches::overscan_hud_row_offset()"
     for instruction, assignment, value, offset in (
         ("8c07bc3e: mov #60,r1", "c.r[1] =", 60, f"+ {row}"),
         ("8c07bc50: mov.w 0x8c07bcc6,r2", "c.r[2] =", 1148, f"+ {row}"),

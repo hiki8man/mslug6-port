@@ -2,12 +2,20 @@
 
 #include <filesystem>
 #include <initializer_list>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
 namespace dream::i18n {
+
+struct BuiltinRow {
+    const char* key;
+    const char* en;
+    const char* zh_cn;
+    const char* zh_tw;
+};
 
 struct LocaleInfo {
     std::string code;
@@ -20,6 +28,10 @@ struct LocaleInfo {
 class Catalog {
 public:
     Catalog();
+
+    // Supply built-in translations before menu construction. Existing translations,
+    // including any loaded from external locale files, take priority over defaults.
+    void add_defaults(std::span<const BuiltinRow> rows);
 
     void load_directory(const std::filesystem::path& dir);
     bool load_file(const std::filesystem::path& path);
@@ -48,7 +60,6 @@ private:
     };
     using Table = std::unordered_map<std::string, std::string, StringHash, std::equal_to<>>;
 
-    void register_builtin();
     Table& ensure_locale(std::string_view code, std::string_view name);
 
     std::vector<LocaleInfo> locales_;

@@ -1,0 +1,39 @@
+#include "game/i18n/translations.h"
+
+#include "dream/runtime/i18n.h"
+
+namespace dream::mslug6 {
+namespace {
+
+constexpr i18n::BuiltinRow kTranslations[] = {
+    // Game settings
+    {"arcade.violence", "Blood & Violence", "血腥效果", "血腥效果"},
+    {"arcade.hero", "Starting Lives", "初始生命数", "初始生命數"},
+    {"arcade.difficulty", "Difficulty", "难度", "難度"},
+    {"arcade.show_credits_difficulty", "Show Credits/Difficulty", "显示投币/难度", "顯示投幣/難度"},
+    {"arcade.hud_credits", "Show/Hide", "显示/隐藏", "顯示/隱藏"},
+    {"arcade.hud_difficulty", "Hide/Show", "隐藏/显示", "隱藏/顯示"},
+    {"arcade.hud_both", "Show/Show", "显示/显示", "顯示/顯示"},
+    {"arcade.hud_neither", "Hide/Hide", "隐藏/隐藏", "隱藏/隱藏"},
+    {"arcade.time", "Play Time", "关卡时间", "關卡時間"},
+    {"arcade.seconds", "{0} s", "{0} 秒", "{0} 秒"},
+    {"arcade.continue", "Allow Continue", "允许续关", "允許續關"},
+
+    // Patches
+    {"patch.maximum_brightness", "Force Maximum Brightness", "强制开启最大亮度",
+     "強制開啟最大亮度"},
+    {"patch.stage_2_boss_sky", "Stage 2 Boss Sky Fix", "第二关 Boss 天空修复",
+     "第二關 Boss 天空修正"},
+    {"patch.remove_overscan_bars", "Remove Black Borders", "去除黑边", "去除黑邊"},
+    {"patch.debug_menu", "Debug Menu", "调试菜单", "除錯選單"},
+    {"patch.loading_optimization", "Loading Optimization", "加载优化", "載入最佳化"},
+    {"patch.fast_section_112", "1-1-2 Map Preload", "1-1-2 地图预加载", "1-1-2 地圖預載"},
+};
+
+}  // namespace
+
+void register_translations() {
+    i18n::global().add_defaults(kTranslations);
+}
+
+}  // namespace dream::mslug6

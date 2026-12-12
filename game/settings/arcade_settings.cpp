@@ -1,4 +1,4 @@
-#include "boot/arcade_settings.h"
+#include "game/settings/arcade_settings.h"
 
 #include <algorithm>
 #include <array>
@@ -12,8 +12,9 @@
 #include "dream/runtime/system.h"
 
 #include "aw/aw_machine.h"
+#include "game/hooks/runtime.h"
 
-namespace dream::boot {
+namespace dream::mslug6::settings {
 namespace {
 
 using Group = ArcadeSettingGroup;
@@ -25,8 +26,8 @@ constexpr std::array kHudChoices{"arcade.hud_credits", "arcade.hud_difficulty", 
 constexpr std::uint8_t kShowDifficulty = 0x01u;
 constexpr std::uint8_t kShowCredits = 0x02u;
 constexpr std::uint8_t kHudFlagsMask = kShowCredits | kShowDifficulty;
-constexpr std::array<std::uint8_t, kHudChoices.size()> kHudFlags{
-    kShowCredits, kShowDifficulty, kHudFlagsMask, 0};
+constexpr std::array<std::uint8_t, kHudChoices.size()> kHudFlags{kShowCredits, kShowDifficulty,
+                                                                 kHudFlagsMask, 0};
 constexpr std::array kEntries{
     ArcadeSettingEntry{Group::Game, "arcade.hero", "arcade.next_game", 1, 99},
     ArcadeSettingEntry{Group::Game, "arcade.difficulty", "arcade.next_game", 1, 8},
@@ -142,9 +143,10 @@ bool save_setting(System& sys, const ArcadeSettingChange& change) {
     const auto& menu = kEntries[change.index];
     const auto& field = kFields[change.index];
     const bool hud = field.address == kSavedHudFlags;
-    const auto raw = hud ? kHudFlags[change.value]
-                         : static_cast<std::uint8_t>(field.encoded_first +
-                               (change.value - menu.first) / menu.step * field.encoded_step);
+    const auto raw =
+        hud ? kHudFlags[change.value]
+            : static_cast<std::uint8_t>(field.encoded_first + (change.value - menu.first) /
+                                                                  menu.step * field.encoded_step);
     if (menu.group == Group::Coin)
         return save_coin_setting(sys, raw);
 
@@ -167,7 +169,7 @@ bool save_setting(System& sys, const ArcadeSettingChange& change) {
     return true;
 }
 
-class Mslug6ArcadeSettings final : public ArcadeSettings {
+class Mslug6ArcadeSettings final : public boot::ArcadeSettings {
 public:
     std::span<const ArcadeSettingEntry> entries() const noexcept override { return kEntries; }
     void on_machine_ready(aw::Machine& machine) override { machine_ = &machine; }
@@ -258,11 +260,11 @@ private:
 
 }  // namespace
 
-bool mslug6_move_single_credit_counter(Memory& memory) {
+bool move_single_credit_counter(Memory& memory) {
     return (memory.read8(kLiveHudFlags) & kHudFlagsMask) == kHudFlagsMask;
 }
 
-void apply_mslug6_credit_rules(Memory& memory) {
+void apply_credit_rules(Memory& memory) {
     if (!settings_loaded(memory))
         return;
     for (const auto [source, target] :
@@ -274,8 +276,8 @@ void apply_mslug6_credit_rules(Memory& memory) {
     }
 }
 
-std::unique_ptr<ArcadeSettings> make_mslug6_arcade_settings() {
+std::unique_ptr<boot::ArcadeSettings> make_arcade_settings() {
     return std::make_unique<Mslug6ArcadeSettings>();
 }
 
-}  // namespace dream::boot
+}  // namespace dream::mslug6::settings

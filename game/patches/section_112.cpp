@@ -7,9 +7,11 @@
 #include "dream/runtime/sh4/ops.h"
 #include "dream/runtime/system.h"
 
+#include "game/hooks/runtime.h"
+#include "game/patches/registry.h"
 #include "patches/patch.h"
 
-namespace dream::boot {
+namespace dream::mslug6::patches {
 namespace {
 
 constexpr std::uint32_t kScriptCursor = 0x8c3fb844u;
@@ -81,7 +83,7 @@ bool is_map_archive(Memory& m, std::uint32_t name) {
 class Section112Patch;
 Section112Patch* active = nullptr;
 
-class Section112Patch final : public Patch {
+class Section112Patch final : public boot::Patch {
 public:
     Section112Patch()
         : Patch({"fast_section_112", "patch.fast_section_112",
@@ -91,7 +93,7 @@ public:
             active = nullptr;
     }
 
-    bool configure(bool enabled, const PatchOptions& options) override {
+    bool configure(bool enabled, const boot::PatchOptions& options) override {
         enabled_ =
             enabled && options.atomiswave && options.game_id == "mslug6" && !options.accurate_load;
         trace_ = enabled_ && std::getenv("DREAM_MSLUG6_112_TRACE") != nullptr;
@@ -220,8 +222,8 @@ void cancel_section_112_preload(sh4::Ctx& c, Memory& m) {
         active->cancel(c, m);
 }
 
-std::unique_ptr<Patch> make_section_112_patch() {
+std::unique_ptr<boot::Patch> make_section_112_patch() {
     return std::make_unique<Section112Patch>();
 }
 
-}  // namespace dream::boot
+}  // namespace dream::mslug6::patches

@@ -1,9 +1,11 @@
 #include "dream/runtime/system.h"
 
 #include "display_dips.h"
+#include "game/hooks/runtime.h"
+#include "game/patches/registry.h"
 #include "patches/patch.h"
 
-namespace dream::boot {
+namespace dream::mslug6::patches {
 namespace {
 
 constexpr std::uint32_t kFullBright = 0xffffffffu;
@@ -12,19 +14,18 @@ constexpr std::uint32_t kOpeningFadeColour = 0xffc0c0bfu;
 class MaximumBrightness;
 MaximumBrightness* active_maximum_brightness = nullptr;
 
-class MaximumBrightness final : public Patch {
+class MaximumBrightness final : public boot::Patch {
 public:
     MaximumBrightness()
         : Patch({"maximum_brightness", "patch.maximum_brightness",
-                 "Force maximum brightness for the scene, opening fades, and Rush gauge.",
-                 true}) {}
+                 "Force maximum brightness for the scene, opening fades, and Rush gauge.", true}) {}
 
     ~MaximumBrightness() override {
         if (active_maximum_brightness == this)
             active_maximum_brightness = nullptr;
     }
 
-    bool configure(bool enabled, const PatchOptions& options) override {
+    bool configure(bool enabled, const boot::PatchOptions& options) override {
         if (enabled && options.game_id == "mslug6" && options.atomiswave)
             active_maximum_brightness = this;
         else if (active_maximum_brightness == this)
@@ -42,9 +43,9 @@ public:
         // Because fn_8c05add0 clears 0x8c386938 to 0 before calling scene init in the same
         // frame, also upgrade 0x8c6e83e0 whenever it sits at the exact 75% default value
         // (preserving all darker fade-in / fade-out transitions).
-        const auto dips = sys.memory.read32(mslug6::kDisplayDips);
-        if (!(dips & mslug6::kMaximumBrightnessDip))
-            sys.memory.write32(mslug6::kDisplayDips, dips | mslug6::kMaximumBrightnessDip);
+        const auto dips = sys.memory.read32(kDisplayDips);
+        if (!(dips & kMaximumBrightnessDip))
+            sys.memory.write32(kDisplayDips, dips | kMaximumBrightnessDip);
 
         constexpr std::uint32_t kSceneModulation = 0x8c6e83e0u;
         constexpr std::uint32_t kDimDefault = 0xffc0c0c0u;
@@ -55,13 +56,13 @@ public:
 
 }  // namespace
 
-std::uint32_t mslug6_opening_fade_colour() noexcept {
+std::uint32_t opening_fade_colour() noexcept {
     // The opening scenes set FOG_COL_RAM separately from the scene modulation.
     // Keep each scene's fade table, which controls the transition timing.
     return active_maximum_brightness ? kFullBright : kOpeningFadeColour;
 }
 
-std::uint32_t mslug6_rush_gauge_colour(std::uint32_t colour) noexcept {
+std::uint32_t rush_gauge_colour(std::uint32_t colour) noexcept {
     if (!active_maximum_brightness)
         return colour;
 
@@ -73,8 +74,8 @@ std::uint32_t mslug6_rush_gauge_colour(std::uint32_t colour) noexcept {
     return (colour & 0xff0000ffu) | 0x00ff0000u | (bright_green << 8);
 }
 
-std::unique_ptr<Patch> make_maximum_brightness_patch() {
+std::unique_ptr<boot::Patch> make_maximum_brightness_patch() {
     return std::make_unique<MaximumBrightness>();
 }
 
-}  // namespace dream::boot
+}  // namespace dream::mslug6::patches

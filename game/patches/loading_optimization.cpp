@@ -6,13 +6,11 @@
 #include "dream/runtime/system.h"
 
 #include "aw/aw_machine.h"
+#include "game/hooks/runtime.h"
+#include "game/patches/registry.h"
 #include "patches/patch.h"
 
-namespace dream::sh4 {
-void set_idle_skip(bool enabled) noexcept;
-}
-
-namespace dream::boot {
+namespace dream::mslug6::patches {
 namespace {
 
 constexpr std::array<std::string_view, 3> kLegacyKeys{"fast_cart_dma", "idle_skip",
@@ -28,7 +26,7 @@ constexpr std::uint32_t kYieldStackBytes = 24;
 class LoadingOptimization;
 LoadingOptimization* warning_patch = nullptr;
 
-class LoadingOptimization final : public Patch {
+class LoadingOptimization final : public boot::Patch {
 public:
     LoadingOptimization()
         : Patch({"loading_optimization", "patch.loading_optimization",
@@ -40,7 +38,7 @@ public:
             warning_patch = nullptr;
     }
 
-    bool configure(bool enabled, const PatchOptions& options) override {
+    bool configure(bool enabled, const boot::PatchOptions& options) override {
         enabled = enabled && options.atomiswave;
         fast_load_ = enabled && !options.accurate_load;
         sh4::set_idle_skip(fast_load_);
@@ -111,8 +109,8 @@ void set_warning_countdown(bool active) {
         warning_patch->set_countdown(active);
 }
 
-std::unique_ptr<Patch> make_loading_optimization_patch() {
+std::unique_ptr<boot::Patch> make_loading_optimization_patch() {
     return std::make_unique<LoadingOptimization>();
 }
 
-}  // namespace dream::boot
+}  // namespace dream::mslug6::patches

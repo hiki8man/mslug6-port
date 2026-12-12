@@ -70,13 +70,6 @@ std::string normalize_code(std::string_view code) {
     return std::string(code);
 }
 
-struct BuiltinRow {
-    const char* key;
-    const char* en;
-    const char* zh_cn;
-    const char* zh_tw;
-};
-
 constexpr BuiltinRow kBuiltin[] = {
     // Main menu
     {"menu.input", "Input Settings", "按键设置", "按鍵設定"},
@@ -145,17 +138,6 @@ constexpr BuiltinRow kBuiltin[] = {
     {"arcade.game", "Game", "游戏", "遊戲"},
     {"arcade.system", "System", "系统", "系統"},
     {"arcade.coin", "Coin", "投币", "投幣"},
-    {"arcade.violence", "Blood & Violence", "血腥效果", "血腥效果"},
-    {"arcade.hero", "Starting Lives", "初始生命数", "初始生命數"},
-    {"arcade.difficulty", "Difficulty", "难度", "難度"},
-    {"arcade.show_credits_difficulty", "Show Credits/Difficulty", "显示投币/难度", "顯示投幣/難度"},
-    {"arcade.hud_credits", "Show/Hide", "显示/隐藏", "顯示/隱藏"},
-    {"arcade.hud_difficulty", "Hide/Show", "隐藏/显示", "隱藏/顯示"},
-    {"arcade.hud_both", "Show/Show", "显示/显示", "顯示/顯示"},
-    {"arcade.hud_neither", "Hide/Hide", "隐藏/隐藏", "隱藏/隱藏"},
-    {"arcade.time", "Play Time", "关卡时间", "關卡時間"},
-    {"arcade.seconds", "{0} s", "{0} 秒", "{0} 秒"},
-    {"arcade.continue", "Allow Continue", "允许续关", "允許續關"},
     {"arcade.language", "Game Language", "游戏语言", "遊戲語言"},
     {"arcade.attract", "Advertise Sound", "待机演示声音", "待機演示聲音"},
     {"arcade.free_play", "Free Play", "免费游玩（Free Play）", "免費遊玩（Free Play）"},
@@ -177,14 +159,6 @@ constexpr BuiltinRow kBuiltin[] = {
      "↑/↓ 選擇   ←/→ 調整   Esc 返回"},
 
     // Patches
-    {"patch.maximum_brightness", "Force Maximum Brightness", "强制开启最大亮度",
-     "強制開啟最大亮度"},
-    {"patch.stage_2_boss_sky", "Stage 2 Boss Sky Fix", "第二关 Boss 天空修复",
-     "第二關 Boss 天空修正"},
-    {"patch.remove_overscan_bars", "Remove Black Borders", "去除黑边", "去除黑邊"},
-    {"patch.debug_menu", "Debug Menu", "调试菜单", "除錯選單"},
-    {"patch.loading_optimization", "Loading Optimization", "加载优化", "載入最佳化"},
-    {"patch.fast_section_112", "1-1-2 Map Preload", "1-1-2 地图预加载", "1-1-2 地圖預載"},
     {"patch.saved_notice", "Saved — restart game to apply", "已保存，重启游戏后生效",
      "已儲存，重啟遊戲後生效"},
     {"patch.hint", "←/→/Enter Toggle Patch   Esc Back", "←/→/Enter 开关补丁   Esc 返回上一级",
@@ -211,16 +185,16 @@ constexpr BuiltinRow kBuiltin[] = {
     {"action.sys_screenshot", "Screenshot", "截图", "截圖"},
 
     // ROM extraction & decryption dialog / errors
-    {"rom.dialog_title", "Metal Slug 6 - ROM Required", "Metal Slug 6 - 需要放入 ROM",
-     "Metal Slug 6 - 需要放入 ROM"},
-    {"rom.dialog_missing", "No valid Metal Slug 6 (mslug6) ROM was found in the data folder.",
-     "未在 data 文件夹中找到有效的 Metal Slug 6 (mslug6) ROM。",
-     "未在 data 資料夾中找到有效的 Metal Slug 6 (mslug6) ROM。"},
+    {"rom.dialog_title", "Cartridge dump required", "需要卡带转储", "需要卡匣轉存檔"},
+    {"rom.dialog_missing", "No valid cartridge dump for this game was found in the data folder.",
+     "未在 data 文件夹中找到与本游戏匹配的卡带转储。",
+     "未在 data 資料夾中找到與本遊戲相符的卡匣轉存檔。"},
     {"rom.dialog_reason", "Reason: {0}", "原因：{0}", "原因：{0}"},
     {"rom.dialog_instruction",
-     "Place mslug6.zip (or the 5 raw ROM chip files) into the folder below, then click Confirm:",
-     "请将 mslug6.zip（或 5 个 ROM 芯片文件）放入以下目录后点击“确认”：",
-     "請將 mslug6.zip（或 5 個 ROM 晶片檔案）放入以下目錄後點擊「確認」："},
+     "Place a copy of your cartridge dump (ZIP or all raw chip files) in the folder below and "
+     "click Confirm.",
+     "请将自己的卡带转储副本（ZIP 或全部芯片文件）放入下方目录，然后点击“确认”。",
+     "請將自己的卡匣轉存副本（ZIP 或全部晶片檔案）放入下方目錄，然後點擊「確認」。"},
     {"rom.dialog_cleanup",
      "The source archive will be removed automatically after extraction and decryption succeed.",
      "转换完成后将自动清理原压缩包并启动游戏。", "轉換完成後將自動清理原壓縮檔並啟動遊戲。"},
@@ -231,24 +205,21 @@ constexpr BuiltinRow kBuiltin[] = {
      "{0} 檔案大小異常（{1} 位元組）"},
     {"rom.err_bad_crc", "{0}: CRC32 mismatch (got {1}, expected {2})",
      "{0} CRC32 不匹配（实测 {1}，期望 {2}）", "{0} CRC32 不符合（實測 {1}，預期 {2}）"},
-    {"rom.err_read_epr", "Cannot read ax3001p01.fmem1", "无法读取 ax3001p01.fmem1",
-     "無法讀取 ax3001p01.fmem1"},
-    {"rom.err_short_epr", "ax3001p01.fmem1 is truncated", "ax3001p01.fmem1 长度不完整",
-     "ax3001p01.fmem1 長度不完整"},
-    {"rom.err_bad_header", "Decrypted boot header check failed (not a Metal Slug 6 ROM)",
-     "解密后的引导头校验失败（非 Metal Slug 6 ROM）",
-     "解密後的引導檔頭校驗失敗（非 Metal Slug 6 ROM）"},
-    {"rom.err_bad_prog_size", "Invalid program size in ROM boot header", "ROM 引导头程序尺寸异常",
-     "ROM 引導檔頭程式大小異常"},
-    {"rom.err_open_payload", "Cannot write mslug6_payload.bin (check folder write permissions)",
-     "无法写入 mslug6_payload.bin（请检查目录写权限）",
-     "無法寫入 mslug6_payload.bin（請檢查目錄寫入權限）"},
-    {"rom.err_write_payload", "Failed to write mslug6_payload.bin", "写入 mslug6_payload.bin 失败",
-     "寫入 mslug6_payload.bin 失敗"},
+    {"rom.err_read_epr", "Cannot read {0}", "无法读取 {0}", "無法讀取 {0}"},
+    {"rom.err_short_epr", "{0} is truncated", "{0} 长度不完整", "{0} 長度不完整"},
+    {"rom.err_bad_header", "Decrypted boot header check failed", "解密后的引导头校验失败。",
+     "解密後的引導檔頭校驗失敗。"},
+    {"rom.err_bad_prog_size", "Unexpected program offset or size in the boot header",
+     "引导头中的程序偏移或大小与预期不符。", "引導檔頭中的程式偏移或大小與預期不符。"},
+    {"rom.err_open_payload", "Cannot write {0} (check folder write permissions)",
+     "无法写入 {0}（请检查目录写权限）", "無法寫入 {0}（請檢查目錄寫入權限）"},
+    {"rom.err_write_payload", "Failed to write {0}", "写入 {0} 失败", "寫入 {0} 失敗"},
     {"rom.err_open_zip", "Cannot open archive: {0}", "无法打开压缩包：{0}", "無法開啟壓縮檔：{0}"},
     {"rom.err_bad_zip", "Corrupted or unsupported archive: {0}", "压缩包损坏或格式不支持：{0}",
      "壓縮檔損壞或格式不支援：{0}"},
-    {"rom.err_zip_missing", "Archive is missing {0}", "压缩包中缺少 {0}", "壓縮檔中缺少 {0}"},
+    {"rom.err_zip_missing", "Archive has no matching chip for {0} (name, size and CRC32)",
+     "压缩包中未找到名称、大小和 CRC32 都匹配的 {0}。",
+     "壓縮檔中未找到名稱、大小和 CRC32 皆相符的 {0}。"},
     {"rom.err_create_out", "Cannot create output file: {0}", "无法创建输出文件：{0}",
      "無法建立輸出檔案：{0}"},
     {"rom.err_extract_fail", "Failed to extract: {0}", "解压失败：{0}", "解壓失敗：{0}"},
@@ -257,19 +228,21 @@ constexpr BuiltinRow kBuiltin[] = {
 }  // namespace
 
 Catalog::Catalog() {
-    register_builtin();
+    ensure_locale("en", "English");
+    ensure_locale("zh_CN", "简体中文");
+    ensure_locale("zh_TW", "繁體中文");
+    add_defaults(kBuiltin);
 }
 
-void Catalog::register_builtin() {
-    Table& en = ensure_locale("en", "English");
-    Table& zh_cn = ensure_locale("zh_CN", "简体中文");
-    Table& zh_tw = ensure_locale("zh_TW", "繁體中文");
-    for (const auto& row : kBuiltin) {
-        en[row.key] = row.en;
-        zh_cn[row.key] = row.zh_cn;
-        zh_tw[row.key] = row.zh_tw;
+void Catalog::add_defaults(std::span<const BuiltinRow> rows) {
+    Table& en = tables_.at("en");
+    Table& zh_cn = tables_.at("zh_CN");
+    Table& zh_tw = tables_.at("zh_TW");
+    for (const auto& row : rows) {
+        en.try_emplace(row.key, row.en);
+        zh_cn.try_emplace(row.key, row.zh_cn);
+        zh_tw.try_emplace(row.key, row.zh_tw);
     }
-    current_code_ = "en";
 }
 
 Catalog::Table& Catalog::ensure_locale(std::string_view code, std::string_view name) {
