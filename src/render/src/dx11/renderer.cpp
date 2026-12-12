@@ -37,6 +37,7 @@ struct DrawConstants {
     float alpha_ref, texture_step;
     float texture_uv_bounds[4];
     SpriteMask sprite_skip;
+    std::array<float, 4> sprite_tile;
 };
 
 struct DrawItem {
@@ -44,10 +45,6 @@ struct DrawItem {
     float depth;
     bool translucent, punch_through;
 };
-
-constexpr std::uint64_t texture_key(const Polygon& p) {
-    return (static_cast<std::uint64_t>(p.tcw) << 32) | (p.tsp & 63u);
-}
 
 D3D11_TEXTURE2D_DESC texture_desc(std::uint32_t width, std::uint32_t height) {
     D3D11_TEXTURE2D_DESC desc{};
@@ -296,8 +293,7 @@ ID3D11SamplerState* Renderer::sampler(std::uint32_t tsp, bool tiled) {
 }
 
 Renderer::Binding Renderer::texture(std::uint32_t tcw, std::uint32_t tsp, bool tiled) {
-    const std::uint64_t key = (static_cast<std::uint64_t>(tcw) << 32) | (tsp & 63u);
-    auto [it, inserted] = textures_.try_emplace(key);
+    auto [it, inserted] = textures_.try_emplace(SpriteAtlas::key(tcw, tsp));
     auto& entry = it->second;
     if (inserted && !describe_texture(tcw, tsp, 0, entry.info)) {
         entry.dirty = false;
@@ -332,32 +328,45 @@ Renderer::Binding Renderer::texture(std::uint32_t tcw, std::uint32_t tsp, bool t
             ++decoded;
         }
     }
-    return {entry.view.Get(), sampler(tsp, tiled), entry.hash};
+    return {entry.view.Get(), tiled, entry.hash};
 }
 
-void Renderer::prepare_textures(const Frame& frame) {
+bool Renderer::prepare_textures(const Frame& frame) {
+    bindings_.clear();
     if (textures_.size() >= 8192)
         textures_.clear();
-    struct Use {
-        std::uint32_t tcw, tsp;
-        bool tiled;
-    };
-    std::unordered_map<std::uint64_t, Use> use;
-    for (const auto& list : frame.lists)
-        for (const auto& p : list) {
-            if ((p.pcw & 8u) == 0)
-                continue;
-            auto& u = use[texture_key(p)];
-            u.tcw = p.tcw;
-            u.tsp = p.tsp;
-            u.tiled = u.tiled || polygon_tiles(frame, p);
+    // Filtered quads already have a GPU image. Another quad may still need
+    // the same source texture for an unfiltered draw or a failed filter.
+    atlas_.prepare(frame, vram_, palette_, transform_,
+                   [&](const Polygon& p) { return frame_sprites_.contains(p.first); });
+    constexpr UINT side = SpriteAtlas::kSide;
+    for (std::size_t i = 0; i < atlas_.page_count(); ++i) {
+        if (i == atlas_pages_.size()) {
+            auto desc = texture_desc(side, side);
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            AtlasPage page;
+            if (!check(device_->CreateTexture2D(&desc, nullptr, &page.image), "sprite atlas") ||
+                !check(device_->CreateShaderResourceView(page.image.Get(), nullptr, &page.view),
+                       "sprite atlas SRV"))
+                return false;
+            atlas_pages_.push_back(std::move(page));
         }
-    bindings_.clear();
-    for (const auto& [key, u] : use) bindings_[key] = texture(u.tcw, u.tsp, u.tiled);
+        context_->UpdateSubresource(atlas_pages_[i].image.Get(), 0, nullptr, atlas_.page(i).data(),
+                                    side * 4u, 0);
+    }
+    for (const auto& [key, entry] : atlas_.entries()) {
+        if (entry.packed()) {
+            bindings_[key] = {atlas_pages_[entry.page].view.Get(), false, entry.hash, entry.tile};
+            ++decoded;
+        } else {
+            bindings_[key] = texture(entry.tcw, entry.tsp, entry.tiled);
+        }
+    }
+    return true;
 }
 
 std::uint64_t Renderer::texture_hash(const Polygon& polygon) const {
-    const auto it = bindings_.find(texture_key(polygon));
+    const auto it = bindings_.find(SpriteAtlas::key(polygon));
     return it != bindings_.end() && it->second.view ? it->second.hash : 0;
 }
 
@@ -491,15 +500,21 @@ void Renderer::prepare_filtered_sprites(const Frame& frame) {
 
 bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSettings& fog,
                       float integer_texture_step, const std::function<void()>& textures_ready) {
-    prepare_textures(frame);
-    if (textures_ready)
-        textures_ready();
     ID3D11ShaderResourceView* empty = nullptr;
     context_->PSSetShaderResources(0, 1, &empty);
+    prepare_filtered_sprites(frame);
+    const bool premultiplied = sprite_filter_ == SpriteFilter::Xbrz;
+    auto* sprite_sampler =
+        frame_sprites_.empty() ? nullptr : sampler(premultiplied ? 1u << 13 : 0u, false);
+    if (!sprite_sampler)
+        frame_sprites_.clear();
+    if (!prepare_textures(frame))
+        return false;
+    if (textures_ready)
+        textures_ready();
     context_->OMSetRenderTargets(1, target.rtv.GetAddressOf(), target.depth.Get());
     context_->ClearRenderTargetView(target.rtv.Get(), kBlack);
     context_->ClearDepthStencilView(target.depth.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
-    prepare_filtered_sprites(frame);
     if (frame.vertices.empty())
         return true;
     std::span<const Vertex> vertices = frame.vertices;
@@ -572,9 +587,6 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
     ID3D11SamplerState* bound_sampler = nullptr;
     DrawConstants last_draw{};
     bool first_draw = true;
-    const bool premultiplied = sprite_filter_ == SpriteFilter::Xbrz;
-    auto* sprite_sampler =
-        frame_sprites_.empty() ? nullptr : sampler(premultiplied ? 1u << 13 : 0u, false);
     for (const auto& item : items) {
         const auto& p = *item.polygon;
         const bool write_depth = !item.translucent && (p.isp & (1u << 26)) == 0;
@@ -594,20 +606,25 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
             context_->OMSetBlendState(blend, nullptr, 0xffffffffu);
             bound_blend = blend;
         }
-        const auto it = bindings_.find(texture_key(p));
-        auto binding = (p.pcw & 8u) && it != bindings_.end() ? it->second : Binding{};
+        Binding binding;
+        ID3D11SamplerState* draw_sampler = nullptr;
         const auto sprite = frame_sprites_.find(p.first);
-        if (sprite != frame_sprites_.end() && sprite_sampler) {
+        if (sprite != frame_sprites_.end()) {
             binding.view = sprite->second.view;
-            binding.sampler = sprite_sampler;
+            draw_sampler = sprite_sampler;
+        } else if (p.pcw & 8u) {
+            if (const auto it = bindings_.find(SpriteAtlas::key(p)); it != bindings_.end()) {
+                binding = it->second;
+                draw_sampler = sampler(p.tsp, binding.tiled);
+            }
         }
         if (binding.view != bound_texture) {
             context_->PSSetShaderResources(0, 1, &binding.view);
             bound_texture = binding.view;
         }
-        if (binding.sampler != bound_sampler) {
-            context_->PSSetSamplers(0, 1, &binding.sampler);
-            bound_sampler = binding.sampler;
+        if (draw_sampler != bound_sampler) {
+            context_->PSSetSamplers(0, 1, &draw_sampler);
+            bound_sampler = draw_sampler;
         }
         DrawConstants draw{};
         draw.mode = tsp_shading_instruction(p.tsp) | (tsp_fog_control(p.tsp) << 7);
@@ -623,7 +640,10 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
         draw.clip[2] = p.clip_x1;
         draw.clip[3] = p.clip_y1;
         draw.alpha_ref = alpha_ref;
-        if (sprite != frame_sprites_.end() && sprite_sampler) {
+        draw.sprite_tile = binding.tile;
+        if (binding.tile[3] > 0.0f && !tsp_filter_mode(p.tsp))
+            draw.mode |= 4096u;
+        if (sprite != frame_sprites_.end()) {
             const auto& region = sprite->second.region;
             if (premultiplied)
                 draw.mode |= 1024u;

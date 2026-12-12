@@ -19,13 +19,15 @@ layout(push_constant) uniform Push {
     vec2 offset;
     int mode;         // bit 0-1 shading instruction, 2 textured, 3 ignore texture alpha,
                       // 4 offset colour, 5 alpha test, 6 use alpha, 7-8 fog control,
-                      // 9 colour clamp, 10 premultiplied sprite sampler, 11 sprite ownership mask
+                      // 9 colour clamp, 10 premultiplied sprite sampler, 11 sprite ownership mask,
+                      // 12 point-sampled atlas tile
     float alpha_ref;  // punch-through threshold, from the hardware's own register
     float texture_step;  // target pixels between integer-grid texture samples
     vec4 clip;        // user clip rectangle in guest pixels: x0, y0, x1, y1
     int clip_mode;    // 2: draw only inside it, 3: only outside, otherwise ignored
     vec4 texture_uv_bounds;  // polygon's texture region for extra taps or sprite ownership
     uvec4 sprite_skip[2];
+    vec4 sprite_tile;  // Origin in texels, inverse atlas side, tile side (zero for standalone).
 }
 push;
 
@@ -60,11 +62,22 @@ layout(location = 3) in vec2 v_pos;
 
 layout(location = 0) out vec4 o_colour;
 
+vec2 source_uv(vec2 uv) {
+    if (push.sprite_tile.w == 0.0)
+        return uv;
+    // Keep linear taps inside this tile. Resolve point samples before the
+    // larger atlas origin can round a coordinate across a texel boundary.
+    vec2 local = clamp(uv * push.sprite_tile.w, 0.5, push.sprite_tile.w - 0.5);
+    if ((push.mode & 4096) != 0)
+        local = floor(local) + 0.5;
+    return (push.sprite_tile.xy + local) * push.sprite_tile.z;
+}
+
 vec4 sample_grid_texel(vec3 uv_w, vec2 fallback_uv, vec2 dx, vec2 dy, vec4 bounds,
                        bool use_texture_alpha) {
     vec2 uv = uv_w.z > 0.0 ? uv_w.xy / uv_w.z : fallback_uv;
     uv = clamp(uv, bounds.xy, bounds.zw);
-    vec4 tap = textureGrad(tex, uv, dx, dy);
+    vec4 tap = textureGrad(tex, source_uv(uv), dx, dy);
     if (use_texture_alpha)
         tap.rgb *= tap.a;
     return tap;
@@ -81,7 +94,7 @@ vec4 sample_integer_texture_grid() {
     vec2 uv = v_uv.xy / v_uv.z;
     // Keep extra taps inside the region's edge texels. Sampling exactly at the far
     // edge of an atlas cell selects its neighbour even with nearest filtering.
-    vec2 extent = vec2(textureSize(tex, 0));
+    vec2 extent = push.sprite_tile.w > 0.0 ? push.sprite_tile.ww : vec2(textureSize(tex, 0));
     vec2 lo = push.texture_uv_bounds.xy;
     vec2 hi = push.texture_uv_bounds.zw;
     vec2 middle = (lo + hi) * 0.5;
@@ -89,8 +102,9 @@ vec4 sample_integer_texture_grid() {
     vec2 last = (ceil(hi * extent) - 0.5) / extent;
     vec4 bounds = vec4(min(max(lo, first), middle), max(min(hi, last), middle));
     // The original sampler still decides how each grid sample reads the guest texture.
-    vec2 dx = dFdxFine(uv) * step_size;
-    vec2 dy = dFdyFine(uv) * step_size;
+    float scale = push.sprite_tile.w > 0.0 ? push.sprite_tile.w * push.sprite_tile.z : 1.0;
+    vec2 dx = dFdxFine(uv) * step_size * scale;
+    vec2 dy = dFdyFine(uv) * step_size * scale;
     bool use_texture_alpha = (push.mode & 8) == 0;
     vec4 tl = sample_grid_texel(top_left, uv, dx, dy, bounds, use_texture_alpha);
     vec4 tr = sample_grid_texel(top_left + step_x, uv, dx, dy, bounds, use_texture_alpha);
@@ -139,7 +153,7 @@ void main() {
     if ((push.mode & 4) != 0) {
         vec4 texel = push.texture_step > 0.0
                          ? integer_grid_texel
-                         : texture(tex, uv);
+                         : texture(tex, source_uv(uv));
         if ((push.mode & 1024) != 0)
             texel.rgb = texel.a > 0.0 ? texel.rgb / texel.a : vec3(0.0);
         if ((push.mode & 8) != 0)

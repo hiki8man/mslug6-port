@@ -18,6 +18,7 @@ cbuffer Draw : register(b1) {
     float texture_step;
     float4 texture_uv_bounds;
     uint4 sprite_skip[2];
+    float4 sprite_tile;  // Origin in texels, inverse atlas side, tile side.
 };
 
 Texture2D<float4> source_texture : register(t0);
@@ -64,10 +65,23 @@ struct GeometryOutput {
     float depth : SV_Depth;
 };
 
+float2 source_uv(float2 uv) {
+    if (sprite_tile.w == 0.0)
+        return uv;
+    // Keep both bilinear taps inside the current tile. Resolve nearest texels
+    // before the atlas origin can round a local coordinate across a boundary.
+    float2 local = clamp(uv * sprite_tile.w, 0.5, sprite_tile.w - 0.5);
+    if ((mode & 4096) != 0)
+        local = floor(local) + 0.5;
+    return (sprite_tile.xy + local) * sprite_tile.z;
+}
+
 float4 sample_grid_texel(float3 uv_w, float2 fallback_uv, float2 dx, float2 dy, float4 bounds,
                          bool use_texture_alpha) {
     const float2 uv = uv_w.z > 0.0 ? uv_w.xy / uv_w.z : fallback_uv;
-    float4 tap = source_texture.SampleGrad(source_sampler, clamp(uv, bounds.xy, bounds.zw), dx, dy);
+    const float scale = sprite_tile.w > 0.0 ? sprite_tile.w * sprite_tile.z : 1.0;
+    float4 tap = source_texture.SampleGrad(source_sampler, source_uv(clamp(uv, bounds.xy, bounds.zw)),
+                                          dx * scale, dy * scale);
     if (use_texture_alpha)
         tap.rgb *= tap.a;
     return tap;
@@ -81,7 +95,7 @@ float4 sample_integer_texture_grid(Fragment f) {
     const float2 uv = f.uv.xy / f.uv.z;
     uint width, height;
     source_texture.GetDimensions(width, height);
-    const float2 extent = float2(width, height);
+    const float2 extent = sprite_tile.w > 0.0 ? sprite_tile.ww : float2(width, height);
     const float2 lo = texture_uv_bounds.xy, hi = texture_uv_bounds.zw;
     const float2 middle = (lo + hi) * 0.5;
     const float2 first = (floor(lo * extent) + 0.5) / extent;
@@ -126,7 +140,8 @@ GeometryOutput geometry_pixel(Fragment f) {
         base.a = 1.0;
     float4 colour = base;
     if ((mode & 4) != 0) {
-        float4 texel = texture_step > 0.0 ? grid_texel : source_texture.Sample(source_sampler, uv);
+        float4 texel = texture_step > 0.0 ? grid_texel
+                                         : source_texture.Sample(source_sampler, source_uv(uv));
         if ((mode & 1024) != 0)
             texel.rgb = texel.a > 0.0 ? texel.rgb / texel.a : 0.0;
         if ((mode & 8) != 0)

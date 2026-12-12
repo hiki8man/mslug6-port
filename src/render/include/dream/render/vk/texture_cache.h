@@ -1,11 +1,5 @@
-// Texture upload and caching (WP2.3 step 4). A guest texture is identified by the two hardware
-// words that describe it plus the palette window it uses; the cache decodes it once, uploads it,
-// and hands back a descriptor set the renderer can bind.
-//
-// Invalidation is deliberately coarse for now: the whole cache is dropped when the guest changes
-// palette memory or when the caller says video memory has moved on. Tracking which texels a write
-// touched is a later optimisation, and doing it wrong shows as textures that fail to update, which
-// is a far worse failure than decoding one again.
+// Persistent guest textures, per-frame sprite atlas pages and filtered sprites.
+// The three paths share staging space but have separate invalidation rules.
 #pragma once
 
 #include <array>
@@ -16,6 +10,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "dream/render/sprite_atlas.h"
 #include "dream/render/sprite_filter.h"
 #include "dream/render/texture.h"
 #include "dream/render/vk/context.h"
@@ -30,6 +25,7 @@ public:
     struct Binding {
         VkDescriptorSet set = VK_NULL_HANDLE;
         std::uint64_t content_hash = 0;
+        std::array<float, 4> tile{};
     };
     using SpriteFallback = render::SpriteFallback;
     struct SpriteScaleResult {
@@ -73,16 +69,11 @@ public:
     // never samples the buffer it just wrote. Returns the number dropped.
     std::size_t invalidate_range(std::uint32_t begin, std::uint32_t end);
 
-    // The descriptor set and uploaded content hash, or an empty binding on failure.
-    // `cmd` is a command buffer outside a render pass, used for the upload.
-    //
-    // `tiled` is whether any polygon in the frame actually samples this texture outside the unit
-    // square (dream::render::polygon_tiles). A texture that is only ever mapped once across its
-    // polygons is addressed clamp-to-edge whatever its TSP word says, because above the guest's
-    // resolution repeat addressing wraps the outermost half-texel to the opposite edge and outlines
-    // every quad. It is part of the key: the same texture can be tiled by one polygon and not by
-    // another, and the two need different samplers.
-    Binding get(VkCommandBuffer cmd, std::uint32_t tcw, std::uint32_t tsp, bool tiled);
+    // Called after sprite filtering, outside the render pass. Each skipped draw already
+    // has a scaled sprite. Another use of the same guest texture may still need a binding.
+    void prepare_frame(VkCommandBuffer cmd, const Frame& frame,
+                       const std::function<bool(const Polygon&)>& skip,
+                       std::unordered_map<std::uint64_t, Binding>& bindings);
     // Selects a 2x or 4x integer filter, or an xBRZ pipeline from 2x through 6x.
     // Call after the last draw using the sprite cache has completed.
     std::span<const std::uint8_t> sprite_vram() const noexcept { return {vram_, vram_size_}; }
@@ -104,7 +95,7 @@ public:
     // means a stray sample changes nothing.
     VkDescriptorSet fallback(VkCommandBuffer cmd);
 
-    std::size_t size() const noexcept { return entries_.size(); }
+    std::size_t size() const noexcept { return entries_.size() + atlas_pages_.size(); }
     std::uint32_t decoded = 0, failed = 0, hits = 0;
     // Textures dropped because the renderer wrote over them: a non-zero count means the title
     // really is rendering to a texture rather than merely double buffering.
@@ -131,9 +122,12 @@ private:
     };
 
     void free_entry(Entry& e);
+    void clear_guest_textures();
+    Binding get(VkCommandBuffer cmd, std::uint32_t tcw, std::uint32_t tsp, bool tiled);
+    bool upload_page(VkCommandBuffer cmd, std::size_t index);
     VkSampler sampler_for(std::uint32_t tsp, bool tiled);
     bool decode(const TextureInfo& info, std::uint64_t content_hash);
-    bool upload(VkCommandBuffer cmd, Entry& entry, const std::vector<std::uint32_t>& pixels);
+    bool upload(VkCommandBuffer cmd, Entry& entry, std::span<const std::uint32_t> pixels);
     bool create_image(Entry& entry, VkImageUsageFlags usage, bool sprite);
     bool bind_image(Entry& entry);
     void clear_scaled_sprites();
@@ -144,6 +138,8 @@ private:
     VkDescriptorSetLayout layout_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     std::unordered_map<std::uint64_t, Entry> entries_;
+    SpriteAtlas atlas_;
+    std::vector<Entry> atlas_pages_;
     std::unordered_map<std::uint64_t, Entry> scaled_sprites_;
     VkDescriptorSetLayout sprite_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool sprite_pool_ = VK_NULL_HANDLE;

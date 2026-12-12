@@ -60,6 +60,8 @@ struct SpriteScaleResult {
     std::size_t requested_bytes = 0;
 };
 
+// All bind calls for one source follow its successful scale call before the
+// next scale. The source pixels remain available through the last such bind.
 struct SpriteCallbacks {
     std::function<SpriteScaleResult(std::uint64_t key, unsigned width, unsigned height,
                                     std::span<const std::uint32_t> pixels)>

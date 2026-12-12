@@ -99,10 +99,12 @@ struct PushConstants {
     std::uint32_t clip_padding[3];
     float texture_uv_bounds[4];
     std::array<std::uint32_t, 8> sprite_skip;
+    std::array<float, 4> sprite_tile;
 };
 static_assert(offsetof(PushConstants, texture_uv_bounds) == 64);
 static_assert(offsetof(PushConstants, sprite_skip) == 80);
-static_assert(sizeof(PushConstants) == 112);
+static_assert(offsetof(PushConstants, sprite_tile) == 112);
+static_assert(sizeof(PushConstants) == 128);
 
 // The fog uniform block, std140. Each table entry is the factor where its stretch of depth starts
 // and where it ends; the end equals the next entry's start, and the shader interpolates between
@@ -133,13 +135,6 @@ FogUniform fog_uniform(const FogSettings& fog) {
         u.table[i / 2][(i & 1) * 2 + 1] = static_cast<float>(fog.delta[i]) / 255.0f;
     }
     return u;
-}
-
-// What identifies a texture within one frame: the control word, plus the TSP bits that carry the
-// size. Everything the sampler reads is decided per texture in prepare(), so it does not belong
-// here; two polygons that share these bits share the decoded image.
-constexpr std::uint64_t texture_key(const Polygon& p) {
-    return (static_cast<std::uint64_t>(p.tcw) << 32) | (p.tsp & 0x3Fu);
 }
 
 // Parameter control word and TSP fields the fragment shader needs.
@@ -412,35 +407,15 @@ void Renderer::prepare(VkCommandBuffer upload, const Frame& frame) {
     frame_sprites_.clear();
     sprite_fallbacks_.clear();
     fallback_set_ = textures_.fallback(upload);
-    // Two passes, because whether a texture is addressed with repeat or clamp is a property of
-    // every polygon that samples it, not of the first one seen. One strip that genuinely wraps is
-    // enough to need repeat for all of them; the union is the safe way round, since clamping
-    // something that does tile would lose the repetition, while repeating something that does not
-    // only costs the seam this is here to remove.
-    struct Use {
-        std::uint32_t tcw = 0, tsp = 0;
-        bool tiled = false;
-    };
-    std::unordered_map<std::uint64_t, Use> used;
     if (filter_sprites)
         prepare_sprites(upload, frame);
-    for (const auto& list : frame.lists)
-        for (const Polygon& p : list) {
-            if (!pcw_texture(p.pcw))
-                continue;
-            if (frame_sprites_.contains(p.first))
-                continue;
-            Use& u = used[texture_key(p)];
-            u.tcw = p.tcw;
-            u.tsp = p.tsp;
-            u.tiled = u.tiled || polygon_tiles(frame, p);
-        }
-    for (const auto& [key, u] : used)
-        frame_textures_[key] = textures_.get(upload, u.tcw, u.tsp, u.tiled);
+    textures_.prepare_frame(
+        upload, frame, [&](const Polygon& p) { return frame_sprites_.contains(p.first); },
+        frame_textures_);
 }
 
 std::uint64_t Renderer::texture_hash(const Polygon& polygon) const noexcept {
-    const auto it = frame_textures_.find(texture_key(polygon));
+    const auto it = frame_textures_.find(SpriteAtlas::key(polygon));
     return it == frame_textures_.end() || !it->second.set ? 0 : it->second.content_hash;
 }
 
@@ -530,11 +505,16 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
     std::stable_sort(items.begin() + static_cast<std::ptrdiff_t>(translucent_start), items.end(),
                      [](const Item& a, const Item& b) { return a.depth < b.depth; });
 
-    if (std::getenv("DREAM_DRAW_TRACE"))
+    // Reading the process environment for every strip dominates sprite-heavy frames.
+    const bool trace_draw = std::getenv("DREAM_DRAW_TRACE") != nullptr;
+    const bool trace_polygons = std::getenv("DREAM_POLY_TRACE") != nullptr;
+    const bool allow_blend = std::getenv("DREAM_NO_BLEND") == nullptr;
+    if (trace_draw)
         std::fprintf(stderr, "draw: polys=%zu opaque=%zu punch=%zu translucent=%zu verts=%zu\n",
                      frame.polygon_count(), frame.lists[0].size(), frame.lists[1].size(),
                      frame.lists[2].size(), frame.vertices.size());
     VkPipeline bound = VK_NULL_HANDLE;
+    VkDescriptorSet bound_texture = VK_NULL_HANDLE;
     for (const Item& item : items) {
         const Polygon& p = *item.poly;
         const auto sprite = frame_sprites_.find(p.first);
@@ -544,13 +524,13 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         // behind it that still have to be blended in.
         key.depth_write = (item.blended || isp_z_write_disable(p.isp)) ? 0u : 1u;
         key.cull_mode = isp_cull_mode(p.isp) & 3u;
-        key.blend = item.blended ? (std::getenv("DREAM_NO_BLEND") ? 0u : 1u) : 0u;
+        key.blend = item.blended && allow_blend ? 1u : 0u;
         key.src_blend = tsp_src_instr(p.tsp) & 7u;
         key.dst_blend = tsp_dst_instr(p.tsp) & 7u;
         key.padding = 0;
         VkPipeline pipeline = pipeline_for(key);
         if (!pipeline) {
-            if (std::getenv("DREAM_DRAW_TRACE"))
+            if (trace_draw)
                 std::fprintf(stderr,
                              "draw: no pipeline depth=%u write=%u cull=%u blend=%u src=%u dst=%u\n",
                              key.depth_mode, key.depth_write, key.cull_mode, key.blend,
@@ -564,13 +544,15 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         // A polygon whose texture could not be decoded draws untextured rather than not at all:
         // a flat shape in the right place says more during bring-up than a hole.
         VkDescriptorSet set = VK_NULL_HANDLE;
+        push.sprite_tile = {};
         if (sprite != frame_sprites_.end()) {
             set = sprite->second.set;
         } else if (pcw_texture(p.pcw)) {
-            const auto it = frame_textures_.find(texture_key(p));
-            if (it != frame_textures_.end())
+            const auto it = frame_textures_.find(SpriteAtlas::key(p));
+            if (it != frame_textures_.end()) {
                 set = it->second.set;
-            else if (std::getenv("DREAM_DRAW_TRACE"))
+                push.sprite_tile = it->second.tile;
+            } else if (trace_draw)
                 std::fprintf(stderr, "draw: no set for tcw=%08x tsp=%08x list-type=%u\n", p.tcw,
                              p.tsp, static_cast<unsigned>(p.pcw >> 24 & 7));
         }
@@ -604,16 +586,20 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
                     push.sprite_skip = binding.region.skip_texels;
                 }
             }
+            if (push.sprite_tile[3] > 0.0f && !tsp_filter_mode(p.tsp))
+                push.mode |= 4096;
             if (tsp_ignore_texture_alpha(p.tsp))
                 push.mode |= 8;
             ++textured_polygons;
+        } else {
+            set = fallback_set_;
+        }
+        if (set && set != bound_texture) {
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0,
                                     nullptr);
-        } else if (fallback_set_) {
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1,
-                                    &fallback_set_, 0, nullptr);
+            bound_texture = set;
         }
-        if (std::getenv("DREAM_POLY_TRACE")) {
+        if (trace_polygons) {
             float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
             for (std::uint32_t i = 0; i < p.count; ++i) {
                 const Vertex& q = frame.vertices[p.first + i];

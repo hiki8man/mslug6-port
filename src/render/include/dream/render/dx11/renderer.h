@@ -10,6 +10,7 @@
 
 #include "dream/render/display_list.h"
 #include "dream/render/fog.h"
+#include "dream/render/sprite_atlas.h"
 #include "dream/render/sprite_filter.h"
 #include "dream/render/texture.h"
 
@@ -74,8 +75,13 @@ private:
     };
     struct Binding {
         ID3D11ShaderResourceView* view = nullptr;
-        ID3D11SamplerState* sampler = nullptr;
+        bool tiled = false;
         std::uint64_t hash = 0;
+        std::array<float, 4> tile{};
+    };
+    struct AtlasPage {
+        ComPtr<ID3D11Texture2D> image;
+        ComPtr<ID3D11ShaderResourceView> view;
     };
 
     struct SpriteBinding {
@@ -89,7 +95,7 @@ private:
                                    std::span<const std::uint32_t> pixels);
     bool create_states();
     bool update_vertices(std::span<const Vertex> vertices);
-    void prepare_textures(const Frame& frame);
+    bool prepare_textures(const Frame& frame);
     Binding texture(std::uint32_t tcw, std::uint32_t tsp, bool tiled);
     ID3D11SamplerState* sampler(std::uint32_t tsp, bool tiled);
     ID3D11BlendState* blend_state(unsigned src, unsigned dst);
@@ -119,6 +125,8 @@ private:
     std::array<std::uint32_t, 1024> palette_{};
     std::unordered_map<std::uint64_t, Texture> textures_;
     std::unordered_map<std::uint64_t, Binding> bindings_;
+    SpriteAtlas atlas_;
+    std::vector<AtlasPage> atlas_pages_;
     std::vector<std::uint32_t> decoded_pixels_, presented_pixels_;
     std::unordered_map<std::uint64_t, ComPtr<ID3D11ShaderResourceView>> scaled_sprites_;
     std::unordered_map<std::uint32_t, SpriteBinding> frame_sprites_;

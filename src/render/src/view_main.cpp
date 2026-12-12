@@ -283,7 +283,9 @@ int main(int argc, char** argv) {
         rpbi.renderArea.extent = window.extent();
         rpbi.clearValueCount = 2;
         rpbi.pClearValues = clears;
-        renderer.prepare(cmd, frame);  // textures upload outside the render pass
+        // The capture is immutable. Later swapchain frames may still be reading these pages.
+        if (drawn == 0)
+            renderer.prepare(cmd, frame);
         vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
         const VkViewport viewport{0.0f,
                                   0.0f,

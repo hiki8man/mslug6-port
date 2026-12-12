@@ -211,7 +211,9 @@ std::optional<std::pair<int, int>> find_join(const Part& first, const Part& seco
 // The game's quads either span a standalone 16x16 texture or fetch a 16x16
 // tile of a palette atlas. The atlas UVs are inset by a quarter texel at each end.
 bool describe_tile(const Frame& frame, const Polygon& poly, Tile& tile) {
-    if (poly.count != 4 || !describe_texture(poly.tcw, poly.tsp, 0, tile.texture) ||
+    if (poly.count != 4 || !(poly.pcw & 8u) || poly.first > frame.vertices.size() ||
+        frame.vertices.size() - poly.first < 4 ||
+        !describe_texture(poly.tcw, poly.tsp, 0, tile.texture) ||
         tile.texture.format != PixelFormat::Palette4 || tile.texture.vq || tile.texture.mipmapped)
         return false;
     const auto* v = frame.vertices.data() + poly.first;
