@@ -34,6 +34,7 @@ bool ImGuiOverlay::handle_back() {
 void ImGuiOverlay::reset_to_root() {
     std::lock_guard lock(mutex_);
     page_ = Page::Main;
+    last_drawn_page_.reset();
     selected_ = {};
     capturing_ = {};
     patches_dirty_notice_ = false;
@@ -112,7 +113,8 @@ void ImGuiOverlay::draw_contents(const OverlayState& state, Actions& actions) {
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f),
                                 ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(panel_w, 0.0f), ImGuiCond_Always);
-        if (page_ == Page::Arcade)
+        if (page_ == Page::Arcade || page_ == Page::GameInput || page_ == Page::SystemInput ||
+            page_ == Page::ComboList || page_ == Page::ComboDetail)
             ImGui::SetNextWindowSizeConstraints(ImVec2(panel_w, 0.0f),
                                                 ImVec2(panel_w, io.DisplaySize.y * 0.96f));
 
@@ -121,6 +123,10 @@ void ImGuiOverlay::draw_contents(const OverlayState& state, Actions& actions) {
             ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
 
         if (ImGui::Begin("##MameMenu", nullptr, kFlags)) {
+            if (last_drawn_page_ != page_) {
+                last_drawn_page_ = page_;
+                ImGui::SetKeyboardFocusHere();
+            }
             switch (page_) {
                 case Page::Main:
                     draw_main_page(actions, scale);

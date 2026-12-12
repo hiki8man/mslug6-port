@@ -50,11 +50,13 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
         Live& live;
         const std::atomic<bool>& menu_open;
     } event_bridge{live, menu_open};
+    auto device_revision = live.window.device_revision();
+    live.imgui.sync_devices(live.window.input_devices());
     live.window.set_escape_quits(true);
     live.window.set_event_callback(
         [](const void* ev, void* user) {
             const auto& bridge = *static_cast<EventBridge*>(user);
-            if (bridge.menu_open.load() && !bridge.live.window.capturing())
+            if (bridge.menu_open.load())
                 bridge.live.imgui.enqueue_sdl_event(ev);
         },
         &event_bridge);
@@ -93,6 +95,7 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
 
     const auto set_menu_open = [&](bool open) {
         menu_open.store(open);
+        live.window.set_menu_open(open);
         live.window.set_escape_quits(false);
         rearm_escape = !open;
         video.notify();
@@ -180,30 +183,37 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
             }
             if (pending & Resume)
                 set_menu_open(false);
+            if (pending & CancelCapture)
+                live.window.cancel_capture();
+            if ((pending & Capture) && live.imgui.capture_pending())
+                live.window.begin_capture(live.imgui.capture_device());
             if (!live.window.poll()) {
                 request_close();
                 break;
             }
-            if (pending & Capture)
-                live.window.begin_capture();
-            if (pending & CancelCapture)
-                live.window.cancel_capture();
+            if (device_revision != live.window.device_revision()) {
+                device_revision = live.window.device_revision();
+                live.imgui.sync_devices(live.window.input_devices());
+            }
             render::Binding cap{};
             bool cap_cancelled = false;
-            if (live.window.take_capture(cap, cap_cancelled))
+            const bool captured = live.window.take_capture(cap, cap_cancelled);
+            if (captured)
                 live.imgui.finish_capture(cap, cap_cancelled);
-            if (pending & Bindings) {
+            if ((pending & Bindings) || (captured && !cap_cancelled)) {
                 live.window.set_arcade_input(live.imgui.take_arcade_input());
                 if (!live.bindings_path.empty())
                     live.save_arcade_input();
             }
 
-            const bool capturing = live.window.capturing() || live.imgui.capture_pending();
+            const bool capturing =
+                captured || live.window.capturing() || live.imgui.capture_pending();
             if (!capturing && live.window.arcade_pressed(ArcadeAction::SysPause)) {
                 state.paused.store(!state.paused.load());
                 video.notify();
             }
-            if (!capturing && live.window.arcade_pressed(ArcadeAction::SysMenu)) {
+            if (!capturing && (live.window.arcade_pressed(ArcadeAction::SysMenu) ||
+                               live.window.pad_menu_pressed())) {
                 const bool open = !menu_open.load();
                 if (open)
                     live.imgui.reset_to_root();

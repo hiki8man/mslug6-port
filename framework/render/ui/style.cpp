@@ -16,6 +16,7 @@ void ImGuiOverlay::create_ui_context() {
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.ConfigNavCursorVisibleAlways = true;
     apply_mame_style();
     apply_scaled_style(1.0f);
     load_cjk_font();
@@ -105,6 +106,7 @@ void ImGuiOverlay::load_cjk_font() {
     builder.AddRanges(io.Fonts->GetGlyphRangesChineseFull());
     const std::string glyph_text = dream::i18n::global().collect_glyph_text();
     builder.AddText(glyph_text.c_str());
+    builder.AddText("×○□△↑↓←→");
     builder.BuildRanges(&ranges);
 
     const char* candidates[] = {

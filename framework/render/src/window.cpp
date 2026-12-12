@@ -6,10 +6,9 @@
 #include <cstdio>
 #include <utility>
 
-#include <SDL3/SDL.h>
-
-#include "window_shortcuts.h"
 #include "input/controller_db.h"
+#include "window_shortcuts.h"
+#include <SDL3/SDL.h>
 #ifdef DREAM_WITH_VULKAN
 #include "dream/render/vk/swapchain.h"
 #endif
@@ -26,26 +25,13 @@ std::uint64_t pack_size(int width, int height) {
 // The keyboard layout, in Control order. Scancodes rather than key codes, so the physical key is
 // the same wherever the layout puts the letter on it.
 constexpr SDL_Scancode kScancodes[static_cast<unsigned>(Control::Count)] = {
-    SDL_SCANCODE_UP,     SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT,
-    SDL_SCANCODE_Z,      SDL_SCANCODE_X,    SDL_SCANCODE_A,    SDL_SCANCODE_S,
-    SDL_SCANCODE_RETURN, SDL_SCANCODE_Q,    SDL_SCANCODE_W,    SDL_SCANCODE_F12,
-    SDL_SCANCODE_UNKNOWN,    SDL_SCANCODE_F10,  SDL_SCANCODE_TAB,  SDL_SCANCODE_ESCAPE,
+    SDL_SCANCODE_UP,      SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT,
+    SDL_SCANCODE_Z,       SDL_SCANCODE_X,    SDL_SCANCODE_A,    SDL_SCANCODE_S,
+    SDL_SCANCODE_RETURN,  SDL_SCANCODE_Q,    SDL_SCANCODE_W,    SDL_SCANCODE_F12,
+    SDL_SCANCODE_UNKNOWN, SDL_SCANCODE_F10,  SDL_SCANCODE_TAB,  SDL_SCANCODE_ESCAPE,
     SDL_SCANCODE_5,
 };
 
-// The same controls on a pad, so somebody rebinding a pad does not have to reach for the keyboard
-// to do it. Fixed like the keys above and for the same reason: these are the way out of a layout
-// that no longer works. Back (select) opens the screen, south confirms, east goes back -- SDL's
-// positional names, so the physical button is the same whatever the face labels say. INVALID means
-// the control is keyboard-only: a screenshot is not something to hit by accident mid-race.
-constexpr SDL_GamepadButton kNavButtons[static_cast<unsigned>(Control::Count)] = {
-    SDL_GAMEPAD_BUTTON_DPAD_UP,    SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_LEFT,
-    SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_SOUTH,     SDL_GAMEPAD_BUTTON_EAST,
-    SDL_GAMEPAD_BUTTON_INVALID,    SDL_GAMEPAD_BUTTON_INVALID,   SDL_GAMEPAD_BUTTON_START,
-    SDL_GAMEPAD_BUTTON_INVALID,    SDL_GAMEPAD_BUTTON_INVALID,   SDL_GAMEPAD_BUTTON_INVALID,
-    SDL_GAMEPAD_BUTTON_INVALID,    SDL_GAMEPAD_BUTTON_INVALID,   SDL_GAMEPAD_BUTTON_BACK,
-    SDL_GAMEPAD_BUTTON_EAST,       SDL_GAMEPAD_BUTTON_INVALID,
-};
 }  // namespace
 
 Window::Window() = default;
@@ -170,22 +156,67 @@ void Window::toggle_fullscreen() {
 }
 
 void Window::refresh_devices() {
-    for (SDL_Gamepad* g : pads_)
-        if (g)
-            SDL_CloseGamepad(g);
     pads_.clear();
     devices_.clear();
     devices_.push_back("KEYBOARD");
-    int count = 0;
-    if (SDL_JoystickID* ids = SDL_GetGamepads(&count)) {
-        for (int i = 0; i < count; ++i) {
-            if (SDL_Gamepad* g = SDL_OpenGamepad(ids[i])) {
-                pads_.push_back(g);
-                const char* name = SDL_GetGamepadName(g);
-                devices_.push_back(name && *name ? name : "GAMEPAD");
-            }
-        }
-        SDL_free(ids);
+    if (gamepads_initialized_)
+        controllers_.refresh();
+    for (const auto& info : controllers_.devices()) {
+        devices_.push_back(info.name);
+        if (auto* pad = controllers_.gamepad(info.key))
+            pads_.push_back(pad);
+    }
+    ++device_revision_;
+}
+
+void Window::update_navigation(const bool* keys, bool blocked) {
+    // Keep navigation independent from the guest bindings, including on the
+    // very first visit to the menu with an unconfigured arcade stick.
+    std::array<bool, static_cast<unsigned>(Control::Count)> nav{};
+    bool menu = false;
+    for (const auto& info : controllers_.devices()) {
+        auto button = [&](const char* code) {
+            return controllers_.down(info.key, {BindSource::Button, code});
+        };
+        auto axis = [&](const char* code, int sign) {
+            return controllers_.down(info.key, {BindSource::Axis, code, sign});
+        };
+        menu |= info.raw ? button("raw_b8") && button("raw_b9")
+                         : button("guide") || (button("leftstick") && button("rightstick"));
+        if (!menu_open_)
+            continue;
+        const auto set = [&](Control c, bool yes) { nav[static_cast<unsigned>(c)] |= yes; };
+        const char* x = info.raw ? "raw_a0" : "leftx";
+        const char* y = info.raw ? "raw_a1" : "lefty";
+        set(Control::Up, button(info.raw ? "raw_h0_up" : "dpup") || axis(y, -1));
+        set(Control::Down, button(info.raw ? "raw_h0_down" : "dpdown") || axis(y, 1));
+        set(Control::Left, button(info.raw ? "raw_h0_left" : "dpleft") || axis(x, -1));
+        set(Control::Right, button(info.raw ? "raw_h0_right" : "dpright") || axis(x, 1));
+        set(Control::A, button(info.raw ? "raw_b0" : "a"));
+        set(Control::Back, button(info.raw ? "raw_b1" : "b"));
+    }
+    pad_menu_pressed_ = !blocked && menu && !pad_menu_held_;
+    pad_menu_held_ = menu;
+    for (unsigned i = 0; i < nav.size(); ++i) {
+        const bool now = nav[i] || keys[kScancodes[i]];
+        pressed_[i] = now && !held_[i] && !blocked;
+        held_[i] = now;
+        if (!menu_open_ || !event_cb_ || !pressed_[i] || !nav[i] ||
+            i > static_cast<unsigned>(Control::A))
+            continue;
+        // ImGui navigation and the inline lists already use keyboard arrows.
+        // Send a private tap only to the menu, never into SDL's global queue.
+        SDL_Event tap{};
+        tap.key.windowID = SDL_GetWindowID(window_);
+        tap.key.scancode =
+            i == static_cast<unsigned>(Control::A) ? SDL_SCANCODE_RETURN : kScancodes[i];
+        tap.key.key = SDL_GetKeyFromScancode(tap.key.scancode, SDL_KMOD_NONE, false);
+        tap.type = SDL_EVENT_KEY_DOWN;
+        tap.key.down = true;
+        event_cb_(&tap, event_cb_user_);
+        tap.type = SDL_EVENT_KEY_UP;
+        tap.key.down = false;
+        event_cb_(&tap, event_cb_user_);
     }
 }
 
@@ -221,31 +252,21 @@ void Window::set_bindings(const Bindings& b) {
     SDL_ClearError();
 }
 
-void Window::begin_capture() noexcept {
-    capturing_ = true;
-    captured_ = false;
-    capture_cancelled_ = false;
-    capture_ = Binding{};
+void Window::begin_capture(const std::string& device) {
+    capture_.begin(controllers_, device);
 }
 
 void Window::cancel_capture() noexcept {
-    capturing_ = false;
-    captured_ = false;
+    capture_.cancel();
 }
 
 bool Window::take_capture(Binding& out, bool& cancelled) noexcept {
-    if (!captured_)
-        return false;
-    captured_ = false;
-    out = capture_;
-    cancelled = capture_cancelled_;
-    return true;
+    return capture_.take(out, cancelled);
 }
 
 bool Window::poll() {
-    // A capture consumes the physical input that ends it, so the key being bound does not also
-    // reach the game on the same frame.
-    bool captured_this_poll = false;
+    const bool capture_poll = capturing();
+    bool refresh = false;
     bool capture_frame = false;
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
@@ -261,7 +282,7 @@ bool Window::poll() {
                 continue;
             }
             if (ev.type == SDL_EVENT_KEY_DOWN) {
-                const auto cmd = window_shortcut(ev.key, capturing_ || captured_this_poll);
+                const auto cmd = window_shortcut(ev.key, capture_poll);
                 if (cmd != WindowShortcut::None) {
                     if (enter)
                         shortcut_enter_[index] = true;
@@ -273,7 +294,8 @@ bool Window::poll() {
                 }
             }
         }
-        if (event_cb_)
+        if (event_cb_ && (!capture_poll || ev.type == SDL_EVENT_KEY_UP ||
+                          ev.type == SDL_EVENT_WINDOW_FOCUS_LOST))
             event_cb_(&ev, event_cb_user_);
         switch (ev.type) {
             case SDL_EVENT_QUIT:
@@ -297,56 +319,26 @@ bool Window::poll() {
                 break;
             case SDL_EVENT_GAMEPAD_ADDED:
             case SDL_EVENT_GAMEPAD_REMOVED:
-                // Hot-plug: rebuild the list and drop every held state. A pad yanked mid-race must
-                // release the accelerator rather than leave it held at its last value.
-                refresh_devices();
-                for (unsigned i = 0; i < kPadControlCount; ++i) {
-                    pad_held_[i] = false;
-                    pad_pressed_[i] = false;
-                    pad_value_[i] = 0.0f;
-                    ramp_[i] = 0.0f;
-                }
+            case SDL_EVENT_GAMEPAD_REMAPPED:
+            case SDL_EVENT_JOYSTICK_ADDED:
+            case SDL_EVENT_JOYSTICK_REMOVED:
+                refresh = true;
+                break;
+            case SDL_EVENT_WINDOW_FOCUS_LOST:
+                focused_ = false;
+                capture_.key_down(nullptr);
+                break;
+            case SDL_EVENT_WINDOW_FOCUS_GAINED:
+                focused_ = true;
                 break;
             case SDL_EVENT_KEY_DOWN:
-                if (capturing_ && !captured_this_poll) {
-                    captured_this_poll = true;
-                    captured_ = true;
-                    capturing_ = false;
-                    if (ev.key.key == SDLK_ESCAPE) {
-                        capture_cancelled_ = true;
-                    } else if (const char* n = SDL_GetScancodeName(ev.key.scancode); n && *n) {
-                        capture_ = Binding{BindSource::Key, n, 1};
-                    } else {
-                        capture_cancelled_ = true;
-                    }
-                } else if (ev.key.key == SDLK_ESCAPE && escape_quits_) {
+                if (capture_poll) {
+                    if (!ev.key.repeat)
+                        capture_.key_down(ev.key.key == SDLK_ESCAPE
+                                              ? nullptr
+                                              : SDL_GetScancodeName(ev.key.scancode));
+                } else if (ev.key.key == SDLK_ESCAPE && escape_quits_ && !ev.key.repeat) {
                     running_ = false;
-                }
-                break;
-            case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-                if (capturing_ && !captured_this_poll) {
-                    if (const char* n = SDL_GetGamepadStringForButton(
-                            static_cast<SDL_GamepadButton>(ev.gbutton.button));
-                        n && *n) {
-                        captured_this_poll = true;
-                        captured_ = true;
-                        capturing_ = false;
-                        capture_ = Binding{BindSource::Button, n, 1};
-                    }
-                }
-                break;
-            case SDL_EVENT_GAMEPAD_AXIS_MOTION:
-                // Well past any plausible dead zone, so resting drift never binds an axis by
-                // itself while the user is thinking about which button to press.
-                if (capturing_ && !captured_this_poll && std::abs(ev.gaxis.value) > 20000) {
-                    if (const char* n = SDL_GetGamepadStringForAxis(
-                            static_cast<SDL_GamepadAxis>(ev.gaxis.axis));
-                        n && *n) {
-                        captured_this_poll = true;
-                        captured_ = true;
-                        capturing_ = false;
-                        capture_ = Binding{BindSource::Axis, n, ev.gaxis.value < 0 ? -1 : 1};
-                    }
                 }
                 break;
             default:
@@ -357,27 +349,26 @@ bool Window::poll() {
     if (running_)
         apply_window_aspect();
 
-    // Read the whole keyboard rather than tracking key events: a frame wants the state as it is
-    // now, and a key pressed and released between two polls should not be missed or repeated.
-    const bool* keys = SDL_GetKeyboardState(nullptr);
-    const auto key_down = [&](int key) {
-        if (key == SDL_SCANCODE_F11 || (key == SDL_SCANCODE_RETURN && shortcut_enter_[0]) ||
-            (key == SDL_SCANCODE_KP_ENTER && shortcut_enter_[1]))
-            return false;
-        return keys && keys[key];
-    };
-    for (unsigned i = 0; i < static_cast<unsigned>(Control::Count); ++i) {
-        const bool was = held_[i];
-        bool now = key_down(kScancodes[i]);
-        if (kNavButtons[i] != SDL_GAMEPAD_BUTTON_INVALID)
-            for (SDL_Gamepad* g : pads_)
-                if (g && SDL_GetGamepadButton(g, kNavButtons[i]))
-                    now = true;
-        held_[i] = now;
-        pressed_[i] = now && !was;
-    }
+    // SDL sends both joystick and gamepad notifications for a mapped device.
+    // Reconcile once, after the complete batch, retaining unaffected handles.
+    if (refresh)
+        refresh_devices();
+    controllers_.update();
+    capture_.poll(controllers_);
 
+    std::array<bool, SDL_SCANCODE_COUNT> keyboard{};
+    int count = 0;
+    if (const bool* state = SDL_GetKeyboardState(&count); state && focused_)
+        std::copy_n(state, std::min(count, static_cast<int>(keyboard.size())), keyboard.begin());
+    keyboard[SDL_SCANCODE_F11] = false;
+    if (shortcut_enter_[0])
+        keyboard[SDL_SCANCODE_RETURN] = false;
+    if (shortcut_enter_[1])
+        keyboard[SDL_SCANCODE_KP_ENTER] = false;
+    const bool blocked = capture_poll || !focused_;
+    update_navigation(keyboard.data(), blocked);
     pressed_[static_cast<unsigned>(Control::Capture)] = capture_frame;
+    mapper_.update(controllers_, keyboard.data(), blocked, menu_open_);
 
     // Seconds since the last poll, for the trigger ramp. Measured rather than assumed, so the ramp
     // takes the same wall time on a fast host as on a slow one.
@@ -394,8 +385,8 @@ bool Window::poll() {
         bool digital_on = false;
         float analogue = 0.0f;
         // While capturing, the game gets nothing: a key held down to bind it must not also drive.
-        if (!capturing_) {
-            if (key_[i].source == BindSource::Key && key_down(key_[i].code))
+        if (!blocked) {
+            if (key_[i].source == BindSource::Key && keyboard[key_[i].code])
                 digital_on = true;
             for (SDL_Gamepad* g : pads_) {
                 if (!g)
@@ -439,112 +430,20 @@ bool Window::poll() {
         pad_value_[i] = value;
     }
 
-    // Evaluate multi-binding P1 / P2 / System arcade map.
-    auto resolved_active = [&](const Resolved& r, std::size_t pad_idx) -> bool {
-        if (r.source == BindSource::Key)
-            return key_down(r.code);
-        if ((r.source == BindSource::Button || r.source == BindSource::Axis) &&
-            pad_idx < pads_.size() && pads_[pad_idx]) {
-            SDL_Gamepad* g = pads_[pad_idx];
-            if (r.source == BindSource::Button)
-                return SDL_GetGamepadButton(g, static_cast<SDL_GamepadButton>(r.code));
-            const float raw =
-                static_cast<float>(SDL_GetGamepadAxis(g, static_cast<SDL_GamepadAxis>(r.code))) /
-                32767.0f;
-            const float half = r.sign < 0 ? -raw : raw;
-            return half > dead;
-        }
-        return false;
-    };
-
-    bool next_arcade[kArcadeActionCount]{};
-    if (!capturing_) {
-        for (unsigned i = 0; i < kArcadeActionCount; ++i) {
-            const auto action = static_cast<ArcadeAction>(i);
-            const std::size_t pad_idx = arcade_action_is_p2(action) ? 1u : 0u;
-            for (const Resolved& r : arcade_resolved_[i]) {
-                if (resolved_active(r, pad_idx)) {
-                    next_arcade[i] = true;
-                    break;
-                }
-            }
-        }
-        // Apply P1/P2 combo slots: holding a combo trigger activates all masked buttons (1..6).
-        for (int p = 0; p < 2; ++p) {
-            const unsigned btn_base =
-                static_cast<unsigned>(p == 0 ? ArcadeAction::P1Btn1 : ArcadeAction::P2Btn1);
-            for (unsigned c = 0; c < kComboSlotCount; ++c) {
-                const auto& slot = combo_resolved_[p][c];
-                if (!slot.mask)
-                    continue;
-                if (resolved_active(slot.kbd, static_cast<std::size_t>(p)) ||
-                    resolved_active(slot.pad, static_cast<std::size_t>(p))) {
-                    for (unsigned b = 0; b < 6; ++b) {
-                        if (slot.mask & (1u << b))
-                            next_arcade[btn_base + b] = true;
-                    }
-                }
-            }
-        }
-    }
-    for (unsigned i = 0; i < kArcadeActionCount; ++i) {
-        const bool was = arcade_held_[i];
-        arcade_held_[i] = next_arcade[i];
-        arcade_pressed_[i] = next_arcade[i] && !was;
-    }
     return running_;
 }
 
 void Window::set_arcade_input(const ArcadeInputMap& map) {
     arcade_map_ = map;
-    auto resolve_one = [](const Binding& b) -> Resolved {
-        Resolved r{};
-        if (b.source == BindSource::Key) {
-            const SDL_Scancode sc = SDL_GetScancodeFromName(b.code.c_str());
-            if (sc != SDL_SCANCODE_UNKNOWN) {
-                r.source = BindSource::Key;
-                r.code = static_cast<int>(sc);
-            }
-        } else if (b.source == BindSource::Button) {
-            const SDL_GamepadButton btn = SDL_GetGamepadButtonFromString(b.code.c_str());
-            if (btn != SDL_GAMEPAD_BUTTON_INVALID) {
-                r.source = BindSource::Button;
-                r.code = static_cast<int>(btn);
-            }
-        } else if (b.source == BindSource::Axis) {
-            const SDL_GamepadAxis ax = SDL_GetGamepadAxisFromString(b.code.c_str());
-            if (ax != SDL_GAMEPAD_AXIS_INVALID) {
-                r.source = BindSource::Axis;
-                r.code = static_cast<int>(ax);
-                r.sign = b.sign < 0 ? -1 : 1;
-            }
-        }
-        return r;
-    };
-    for (unsigned i = 0; i < kArcadeActionCount; ++i) {
-        auto& out = arcade_resolved_[i];
-        out.clear();
-        for (const Binding& b : map.bindings[i]) {
-            const Resolved r = resolve_one(b);
-            if (r.source != BindSource::None)
-                out.push_back(r);
-        }
-    }
-    for (int p = 0; p < 2; ++p) {
-        for (unsigned c = 0; c < kComboSlotCount; ++c) {
-            combo_resolved_[p][c].kbd = resolve_one(map.combos[p][c].kbd);
-            combo_resolved_[p][c].pad = resolve_one(map.combos[p][c].pad);
-            combo_resolved_[p][c].mask = map.combos[p][c].mask;
-        }
-    }
+    mapper_.configure(map);
 }
 
 bool Window::arcade_held(ArcadeAction a) const noexcept {
-    return arcade_held_[static_cast<unsigned>(a)];
+    return mapper_.held(a);
 }
 
 bool Window::arcade_pressed(ArcadeAction a) const noexcept {
-    return arcade_pressed_[static_cast<unsigned>(a)];
+    return mapper_.pressed(a);
 }
 
 bool Window::pad_held(PadControl c) const noexcept {
@@ -571,10 +470,11 @@ void Window::destroy() {
 #ifdef DREAM_WITH_VULKAN
     vulkan_.reset();
 #endif
-    for (SDL_Gamepad* g : pads_)
-        if (g)
-            SDL_CloseGamepad(g);
+    capture_.cancel();
+    controllers_.clear();
     pads_.clear();
+    focused_ = true;
+    menu_open_ = pad_menu_pressed_ = pad_menu_held_ = false;
     devices_.clear();
     if (window_) {
         SDL_DestroyWindow(window_);

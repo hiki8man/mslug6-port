@@ -15,6 +15,8 @@
 #include "dream/runtime/arcade_settings.h"
 #include "dream/runtime/patch_menu.h"
 
+#include "input/device.h"
+
 namespace dream::render::ui {
 
 // MAME-style overlay menu, visual fightstick input panel, MAME combo menu, pause dim & FPS HUD.
@@ -50,6 +52,8 @@ public:
     void enqueue_sdl_event(const void* sdl_event);
 
     void sync_arcade_input(const ArcadeInputMap& map);
+    void sync_devices(const std::vector<input::DeviceInfo>& devices);
+    std::string capture_device() const;
     void set_game_menu(std::string title, const std::vector<PatchMenuEntry>& entries);
     void sync_patch_value(std::string_view key, bool enabled);
     void set_arcade_settings(std::span<const ArcadeSettingEntry> entries);
@@ -114,6 +118,10 @@ private:
     void load_patches_from_file(const std::string& path);
 
     bool is_capturing() const noexcept { return capturing_.kind != TargetKind::None; }
+    const input::DeviceInfo* active_device(int slot) const;
+    bool device_available(int slot) const;
+    void draw_device_selector(Actions& actions, float scale, bool system);
+    void draw_binding_row(ArcadeAction action, int slot, Actions& actions, float scale);
     void begin_or_toggle_capture(const Target& target, Actions& actions);
     void draw_system_input_page(Actions& actions, float scale);
     void draw_game_input_page(Actions& actions, float scale);
@@ -150,8 +158,11 @@ private:
     bool backend_changed_ = false;
     bool patches_dirty_notice_ = false;
     Page page_ = Page::Main;
-    int player_tab_ = 0;       // 0 = 1P, 1 = 2P
-    int device_tab_ = 0;       // 0 = keyboard, 1 = gamepad
+    std::optional<Page> last_drawn_page_;
+    int player_tab_ = 0;  // 0 = 1P, 1 = 2P
+    std::vector<input::DeviceInfo> devices_;
+    std::string capture_device_;
+    std::uint32_t capture_instance_ = 0;
     int combo_edit_slot_ = 0;  // 0..3 on the combo detail page
     Target selected_{};
     Target capturing_{};

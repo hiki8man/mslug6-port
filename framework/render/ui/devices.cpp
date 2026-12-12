@@ -73,6 +73,7 @@ bool OverlayDevice::init(Window& window) {
         destroy();
         return false;
     }
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);
     initialized_ = true;
     if (!ImGui_ImplVulkan_CreateFontsTexture()) {
         destroy();
@@ -92,6 +93,7 @@ bool OverlayDevice::init(Window& window, ID3D11Device* device, ID3D11DeviceConte
         destroy();
         return false;
     }
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);
     initialized_ = true;
     return true;
 }
@@ -106,6 +108,7 @@ bool OverlayDevice::init_dx9(Window& window, IDirect3DDevice9* device) {
         destroy();
         return false;
     }
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);
     initialized_ = true;
     return true;
 }
@@ -121,6 +124,7 @@ bool OverlayDevice::init_opengl(Window& window) {
         destroy();
         return false;
     }
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);
     initialized_ = true;
     return true;
 }

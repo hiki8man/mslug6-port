@@ -12,6 +12,10 @@
 #include "dream/render/backend.h"
 #include "dream/render/input.h"
 
+#include "input/device_manager.h"
+#include "input/input_capture.h"
+#include "input/input_mapper.h"
+
 struct SDL_Window;
 struct SDL_Gamepad;
 
@@ -111,14 +115,18 @@ public:
 
     // "KEYBOARD" first, then one row per connected pad. Rebuilt on hot-plug.
     const std::vector<std::string>& devices() const noexcept { return devices_; }
-    bool gamepad_connected() const noexcept { return !pads_.empty(); }
+    bool gamepad_connected() const noexcept { return !controllers_.devices().empty(); }
+    const auto& input_devices() const noexcept { return controllers_.devices(); }
+    std::uint64_t device_revision() const noexcept { return device_revision_; }
+    void set_menu_open(bool open) { menu_open_ = open; }
+    bool pad_menu_pressed() const { return pad_menu_pressed_; }
 
     // Rebinding: the next physical input becomes a Binding rather than reaching the game. Escape
     // cancels. While capturing, pad_held() reports nothing, so the key being bound cannot also be
     // played.
-    void begin_capture() noexcept;
+    void begin_capture(const std::string& device = {});
     void cancel_capture() noexcept;
-    bool capturing() const noexcept { return capturing_; }
+    bool capturing() const noexcept { return capture_.active(); }
     // True once, on the poll that captured something. `cancelled` distinguishes escape from a
     // binding, because those mean different things to the caller.
     bool take_capture(Binding& out, bool& cancelled) noexcept;
@@ -169,15 +177,14 @@ private:
     Resolved key_[kPadControlCount]{};
     Resolved gpad_[kPadControlCount]{};
     ArcadeInputMap arcade_map_ = ArcadeInputMap::defaults();
-    std::array<std::vector<Resolved>, kArcadeActionCount> arcade_resolved_{};
-    struct ResolvedCombo {
-        Resolved kbd{};
-        Resolved pad{};
-        std::uint8_t mask = 0;
-    };
-    std::array<std::array<ResolvedCombo, kComboSlotCount>, 2> combo_resolved_{};
-    bool arcade_held_[kArcadeActionCount]{};
-    bool arcade_pressed_[kArcadeActionCount]{};
+    input::DeviceManager controllers_;
+    input::InputMapper mapper_;
+    input::InputCapture capture_;
+    std::uint64_t device_revision_ = 0;
+    bool menu_open_ = false, focused_ = true;
+    bool pad_menu_held_ = false, pad_menu_pressed_ = false;
+    void update_navigation(const bool* keys, bool blocked);
+
     bool pad_held_[kPadControlCount]{};
     bool pad_pressed_[kPadControlCount]{};
     float pad_value_[kPadControlCount]{};
@@ -186,14 +193,12 @@ private:
     float ramp_[kPadControlCount]{};
     std::uint64_t last_poll_ns_ = 0;
 
-    std::vector<SDL_Gamepad*> pads_;
+    std::vector<SDL_Gamepad*> pads_;  // Non-owning handles for the legacy Dreamcast pad API.
     std::vector<std::string> devices_;
     void refresh_devices();
 
-    bool capturing_ = false, captured_ = false, capture_cancelled_ = false;
     bool escape_quits_ = true;
     PresentMode wanted_present_ = PresentMode::Fifo;
-    Binding capture_{};
     void (*event_cb_)(const void*, void*) = nullptr;
     void* event_cb_user_ = nullptr;
 };
