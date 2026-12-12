@@ -1,7 +1,7 @@
 # Windows compatibility builds
 
 Build on a modern Windows development machine with MSVC, Ninja, CMake 3.24 or newer,
-Python 3.10 or newer and the Windows SDK including `fxc.exe`. Follow the
+Python 3.11 or newer and the Windows SDK including `fxc.exe`. Follow the
 [cartridge preparation instructions](../README.md#prepare-the-rom-data) first.
 Use separate build and package directories for each architecture.
 
@@ -29,12 +29,12 @@ to the directory containing `build/native/objs`.
 Use the **x64_x86 Cross Tools Command Prompt** for Visual Studio and launch PowerShell
 in it. Verify `$env:VSCMD_ARG_TGT_ARCH` is `x86`. Unpack the
 [SDL 3.4.22 source archive](https://github.com/libsdl-org/SDL/releases/tag/release-3.4.22)
-into a separate SDK directory. Set the source path below to that directory. This build
+into a separate SDK directory. Set the `SDL3_SOURCE` environment variable to that directory. This build
 uses DirectSound and disables SDL's own renderers. The application supplies its graphics
 backends. The standard x86 VC DLL can import APIs missing on XP.
 
 ```powershell
-$src = 'C:/SDK/SDL3-3.4.22'
+$src = $env:SDL3_SOURCE
 $prefix = Join-Path $PWD 'build-sdl-xp/install'
 cmake -S $src -B build-sdl-xp -G Ninja -DCMAKE_BUILD_TYPE=Release `
   "-DCMAKE_INSTALL_PREFIX=$prefix" -DCMAKE_TRY_COMPILE_CONFIGURATION=Release `
@@ -67,11 +67,13 @@ machine type, subsystem version and known incompatible direct imports. Run the c
 again if you replace a DLL. Use `win7` instead of `xp` for the x64 package.
 
 ```powershell
-python tools/check_windows_imports.py xp build-xp/src/game/mslug6_boot.exe build-xp/src/game/SDL3.dll
+python tools/check_windows_imports.py xp build-xp/game/mslug6_boot.exe build-xp/game/SDL3.dll
 ```
 
 The check covers known loader regressions. Test the packaged application on the target OS
 with the vendor's graphics driver. Check automatic selection, the Tab menu, audio, window
 resize and recovery after switching applications. Force traditional D3D9 with
 `--dx9classic`. The existing `--dx9` and `--dx9ex` options still select 9Ex first.
-Keep each package with its own SDL3 DLL and use a fresh output directory when packaging.
+Keep each package with its own SDL3 DLL. The packager reads `game/profile/project.json` in
+the build directory and refuses to overwrite a nonempty destination. The example uses a fresh
+`-OutDir`. Omitting it selects `dist/MetalSlug6-x86/` for this XP build.

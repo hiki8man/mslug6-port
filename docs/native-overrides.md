@@ -1,13 +1,13 @@
 # Native SH-4 Function Reimplementations & ADR 6 Fast Paths
 
-This document describes the `src/game/native/` native reimplementation architecture for *Metal Slug 6* (`ax3001`), the ADR 6 `PR=0, SZ=0` floating-point fast-path specialization in `dream-translate`, and the verified semantics of each overridden guest function — including the `0x8c05e6ce` (`sprite_radix_sort`) 2048-bucket vs. 256-bucket analysis.
+This document describes the `game/native/` native reimplementation architecture for *Metal Slug 6* (`ax3001`), the ADR 6 `PR=0, SZ=0` floating-point fast-path specialization in `dream-translate`, and the verified semantics of each overridden guest function — including the `0x8c05e6ce` (`sprite_radix_sort`) 2048-bucket vs. 256-bucket analysis.
 
 ---
 
 ## 1. Architecture & Policy
 
 - **Clean-room boundary (ADR 1)**: No proprietary Sega/Sammy SDK source code or headers may be committed. All native functions are clean-room C++ reimplementations written strictly from observed SH-4 disassembly and memory layout, using neutral module names.
-- **Directory layout (`src/game/native/`)**:
+- **Directory layout (`game/native/`)**:
   - `native.h` — unified declarations and runtime toggle (`set_enabled()` / `is_enabled()`, enabled by default; pass `--no-native` on the CLI for A/B comparison against pure recompiled SH-4 code).
   - `overrides.def` — **single source of truth** X-macro manifest (`NATIVE_OVERRIDE(<guest_entry_hex>, <cpp_handler_name>)`). Included by `native.h` and parsed directly by `dream-translate --hle-defs` (no duplicate TOML mapping).
   - `crt/shc_crt.cpp` — Hitachi SHC compiler runtime helpers (integer division/modulo, word-aligned block copy).
@@ -16,6 +16,7 @@ This document describes the `src/game/native/` native reimplementation architect
   - `game/render_ops.cpp` — *Metal Slug 6* game-specific hot loops (sprite radix sort, map object hit check).
 - **Zero-overhead dispatch & incremental rebuilds**:
   - `dream-translate` emits the forward declaration and guard locally beside each overridden function wrapper (rather than in the shared preamble), so both direct C++ calls and indirect `jsr` calls hit the native handler with zero hash-table lookup.
+  - `game/CMakeLists.txt` passes `HLE_DEFS` and `HLE_NAMESPACE` to `aw_add_game()`. `tools/translate.py` runs `game/hooks/apply.py` on the complete main unit before splitting. See [translation hooks](single-game.md#translation-hooks-run-before-splitting).
   - `tools/split_generated_unit.py` only overwrites a shard (`mslug6_part_XX.cpp`) when its content actually changes, so adding a new override in `overrides.def` only recompiles the affected shard(s).
 
 ---
@@ -83,7 +84,7 @@ This document describes the `src/game/native/` native reimplementation architect
 
 ## 4. ADR 6 `PR=0, SZ=0` Floating-Point Fast-Path Specialization
 
-In `src/translator/src/emit/emit.cpp`, functions whose entry `FPSCR.PR` or `FPSCR.SZ` is unknown and that emit `>= 8` runtime FP mode branches now also emit a specialized `static void <name>__fp0(Ctx& c, Memory& m)` clone analyzed with `entry = {PR=0, SZ=0}` (Katana's default single-precision mode).
+In `translator/src/emit/emit.cpp`, functions whose entry `FPSCR.PR` or `FPSCR.SZ` is unknown and that emit `>= 8` runtime FP mode branches now also emit a specialized `static void <name>__fp0(Ctx& c, Memory& m)` clone analyzed with `entry = {PR=0, SZ=0}` (Katana's default single-precision mode).
 
 - The public wrapper checks `if ((c.fpscr & (FPSCR_PR | FPSCR_SZ)) == 0)` once at function entry and dispatches to `__fp0`; non-zero `PR`/`SZ` or interrupt/task resumes (`resume_pc != 0`) fall through to the general `__resume` body.
 - Across *Metal Slug 6*, this emits **301** `__fp0` clones and eliminates all **852** runtime FP mode branches in the three largest map/render pipeline functions (`fn_8c0d08f2`: 520 → 0, `fn_8c0d6062`: 211 → 0, `fn_8c0cfcd8`: 121 → 0) without manually rewriting them.
@@ -92,5 +93,5 @@ In `src/translator/src/emit/emit.cpp`, functions whose entry `FPSCR.PR` or `FPSC
 
 ## 5. Verification & Testing
 
-- **Unit tests**: `src/runtime/tests/test_native.cpp` (built into `dream_runtime_tests`, 85/85 test cases passing) verifies all 18 native handlers, edge cases, register preservation, and the `--no-native` fallback toggle.
-- **A/B verification**: Run `MetalSlug6.exe --unthrottled --fps` vs. `MetalSlug6.exe --unthrottled --fps --no-native` (and optionally `--sample-every 50000 --sample-file samples.txt`) to verify identical behavior and measure host speedup.
+- [`game/tests/test_native.cpp`](../game/tests/test_native.cpp) checks native handlers, edge cases, register preservation and fallback behavior. Build `mslug6_native_tests` and run `ctest --test-dir build -R game.native --output-on-failure`.
+- **A/B verification**: Run `MetalSlug6.exe --unthrottled --fps` vs. `MetalSlug6.exe --unthrottled --fps --no-native` (and optionally `--sample 50000 --sample-file samples.txt`) to verify identical behavior and measure host speedup.

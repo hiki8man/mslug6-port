@@ -6,29 +6,24 @@ sound driver (Sega's Manatee in Crazy Taxi) into sound RAM, release the ARM from
 the driver through shared memory; the driver programs the mixer. ADR 10 chose to run this as it is:
 an ARM7 interpreter plus AICA emulation, both derived from Flycast (GPL-2.0, ADR 1).
 
-**Status 2026-09-12: Crazy Taxi plays music.** The ARM7 runs Manatee, the title uploads and keys
-channels, and the mixer produces continuous stereo audio (recorded with the launcher's `--wav`;
-about 60 dB below full scale, peaks near full scale, stereo, low-frequency-dominant, which is what
-its intro music should look like). SDL3 output is not wired yet: the mixer hands samples to
-`Aica::on_sample` and the launcher writes a WAV.
-
-The silence before this was not an AICA or BIOS bug at all: the title was sitting on a screen
-waiting for the Start button, which a headless run never pressed. `crazytaxi_boot --press
-start@300,start@600,...` holds a button for eight frames from the given frame; with that the boot
-loads three times as much from the disc, keys three channels and plays. Diagnosing this cost most
-of a day of BIOS reverse-engineering, so: **when a headless title looks stalled but still renders
-every frame and reads the disc, suspect input before emulation.**
+The Atomiswave build uses 8 MB of sound RAM. Windowed runs send the mix to SDL3.
+Use `--wav` for a recording, including in a headless build. For a scripted test, see
+the [Metal Slug 6 input example](atomiswave.md#where-this-build-stands). A game that
+continues rendering in silence may be waiting for input.
 
 ## Files
 
-- `runtime/aica/arm7.{h,cpp}`: the ARM7 core. The decode/execute table `arm7_ops.inc` is Flycast's
+Implementations live in [`framework/runtime/src/aica/`](../framework/runtime/src/aica/), with
+[public headers](../framework/runtime/include/dream/runtime/aica/) in the runtime include tree.
+
+- `arm7.cpp`: the ARM7 core. The decode/execute table `arm7_ops.inc` is Flycast's
   copy of the VisualBoyAdvance interpreter, included verbatim; the class around it supplies the
   register file (Flycast's layout, banked copies included), mode switches, SWI/undefined/FIQ entry,
   the memory bus and the e68k interrupt latch. No Thumb (the ARM7DI has none).
-- `runtime/aica/aica.{h,cpp}`: the 32 KB register block seen by the SH-4 at 0x00700000 and by the
+- `aica.cpp`: the 32 KB register block seen by the SH-4 at 0x00700000 and by the
   ARM at 0x00800000, the three timers, both interrupt controllers, the ARM reset register and the
   44.1 kHz sample tick.
-- `runtime/aica/rtc.h`: the real-time clock at 0x00710000 (WP2.2).
+- `rtc.h`: the real-time clock at 0x00710000 (WP2.2).
 
 ## Model
 
@@ -54,7 +49,7 @@ every frame and reads the disc, suspect input before emulation.**
 
 ## Verification
 
-`runtime/tests/test_arm7.cpp`: hand-assembled ARM programs in sound RAM (data processing with
+`framework/runtime/tests/test_arm7.cpp`: hand-assembled ARM programs in sound RAM (data processing with
 flags, loads/stores including bytes, a counted loop, STM/LDM through r13, SWI through the vector
 with `movs pc, lr`, FIQ from the SH-4-side SCPU source at a SCILV level with INTREQ acknowledge),
 timer wrap and prescale, MCIEB gating of the SH-4 line, ARMRST semantics and the scheduled tick.
@@ -63,7 +58,7 @@ not done yet. On Crazy Taxi the driver runs 29 million instructions in the first
 services 19,000 FIQs from 13,000 timer interrupts, and the title proceeds past its handshake into
 rendering (347 renders in 600 frames).
 
-## Sound generation (`runtime/aica/mixer.{h,cpp}`)
+## Sound generation (`mixer.cpp`)
 
 A close port of Flycast's `sgc_if.cpp` and `dsp_interp.cpp`: 64 channels with PCM16/PCM8/ADPCM
 (both the looping and the 4-sample-aligned stream variants) and noise sources, the loop rules
@@ -72,37 +67,28 @@ pitch LFOs, the resonant low-pass filter, TL/DISDL/DIPAN/IMXL attenuation throug
 the 128-step effects DSP with its ring buffer in sound RAM and the EFSDL/EFPAN effect returns, and
 the master volume and 18-bit DAC options. The monitor registers (MSLC-selected EG/SGC/LP and CA,
 with Flycast's LEA-3 clamp) are refreshed on read. Differences from Flycast: the lookup tables are
-generated once by `tools/aica/gen_tables.py` into `mixer_tables.inc` so every host mixes
+stored in `mixer_tables.inc` so every host mixes
 bit-identically (ADR 16); no CDDA, MIDI or VMU-beep inputs; the register images are bit-field
 structs on the AICA register bytes.
 
-Tests (`runtime/tests/test_mixer.cpp`): a keyed-on looping PCM channel plays and releases to
+Tests (`framework/runtime/tests/test_mixer.cpp`): a keyed-on looping PCM channel plays and releases to
 silence, panning, the noise source, DSP start on a non-empty programme, and determinism.
 
-## G2 bus DMA (`runtime/holly/g2dma.{h,cpp}`)
+## G2 bus DMA (`framework/runtime/src/holly/g2dma.cpp`)
 
 The four channels at 0x005F7800 (AICA, EXT1, EXT2, DEV) with STAG/STAR/LEN/DIR/TSEL/EN/ST/SUSP,
 immediate copy and a timed end-of-DMA interrupt on the 25 MHz 16-bit bus, as in Flycast's
 `Write_SB_ADST`. Crazy Taxi does not use it in the first 30 seconds (it uploads with CPU stores).
 
-## Playback (`audio/`, WP2.5)
+## Playback (`framework/audio/`)
 
-`dream::audio::Sink` opens the default device as 16-bit stereo at 44.1 kHz and takes the samples the
-mixer hands to `Aica::on_sample`. `crazytaxi_boot --audio` turns it on, `--window` implies it, and
-`--no-audio` turns it off for a run that is only being measured.
+`dream::audio::Sink` opens the default device as 16-bit stereo at 44.1 kHz and takes the
+samples delivered by `Aica::on_sample`. Use `--audio` for a headless run with sound,
+`--window` to play with sound or `--no-audio` for a silent benchmark.
 
-The whole difficulty is that the AICA produces a sample per tick of the *guest's* virtual clock
-while the device consumes on the *host's* real clock, and those are not the same clock. The sink is
-deliberately a queue and not a resampler: the launcher already paces the guest against the wall
-clock when there is a window, so the rates agree to within a frame's jitter and the queue only has
-to absorb that. Samples are sent in blocks of 512 frames, and a block is dropped rather than queued
-when more than `high_water` samples are already waiting, which is about a fifth of a second. A queue
-that only grows is audible for the rest of the run; one dropped block is audible once.
-
-The counters say which situation a run was in. Windowed and paced, Crazy Taxi plays 286,584 samples
-with **none dropped** and about 5,000 queued, at 1.0x real time. The same run headless and
-unthrottled runs at 5x real time and drops four samples in five, which is the sink reporting
-honestly that the guest outran the device rather than letting the delay grow.
+The SDL3 playback ratio stays at 1.0. The sink queues 512 stereo frames at a time and
+drops a block if more than 8,192 frames are already waiting. This caps latency during
+unthrottled runs. A sustained guest slowdown can still drain the queue.
 
 Playback is optional in exactly the way the renderer is: without SDL3 the library is not built,
 `--audio` says so, and `--wav FILE` still records what the mixer produced.
@@ -114,5 +100,4 @@ dead subsystem and the run segfaulted on exit, after a clean report. It now quit
 ## Not done
 
 The register-to-wave-memory internal DMA, MIDI, hardware-triggered G2 DMA (TSEL), and the ARM7
-oracle cross-check. Resampling: if a title needs the guest to run at a rate the device cannot
-follow, the dropped count will say so and that is the point to write one.
+oracle cross-check.

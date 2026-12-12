@@ -25,7 +25,7 @@ it).
 
 ## Register model
 
-Guest registers live in the context struct (`runtime/include/dream/runtime/sh4/ctx.h`), and the
+Guest registers live in the context struct (`framework/runtime/include/dream/runtime/sh4/ctx.h`), and the
 emitter accesses them as `c.r[n]`. No register caching in host locals in v1: it doubles the
 emitter's complexity for a gain the host compiler largely recovers on its own once the function is
 inlined into a few hundred lines of straight-line C++. Revisit after WP1.5 numbers exist.
@@ -60,7 +60,7 @@ patch their own tables, so the default is the read and the fold is an optimisati
 
 ## Computed jumps
 
-`braf Rn` and `jmp @Rn` are first tried as switch dispatch (`analysis/switch.cpp`): walk back from the
+`braf Rn` and `jmp @Rn` are first tried as switch dispatch (`translator/src/analysis/switch.cpp`): walk back from the
 jump to the indexed load that produced the register (`mov.{b,w,l} @(r0,Rm),Rn`, possibly followed
 by an `add` for table-relative entries), find the table base as a constant in either r0 or Rm
 (`mova`, `mov.l @(disp,pc)`, or a copy of one), then read entries while they resolve to even
@@ -131,8 +131,7 @@ the guest PC, both register files and the last few instructions.
 - No large locals in `ops.h` helpers or their `.cpp` backends (the FSCA table once lived on the
   stack and overflowed Windows's 1 MB default). Tables go in static storage, filled on first use.
 - Approximate instructions (`fsca`, `fsrra`, `fipr`, `ftrv`) follow Flycast's evaluation exactly,
-  not the mathematically best answer; the differential harness is the arbiter
-  (`docs/differential-harness.md`).
+  not the mathematically best answer; the differential harness checks the result.
 - Every inexact operation must be a run-time operation: the compiler is told the rounding mode is
   dynamic (`-frounding-math`, `/fp:strict`) so it cannot fold under round-to-nearest.
 
@@ -156,7 +155,7 @@ C++ `return` would instead unwind into the caller's host frame with the other ta
 an interrupt handler whose `rte` resumes a different context, and to Katana's startup `rte` that
 enters the first task.
 
-The contract, all in `runtime/include/dream/runtime/sh4/abi.h`:
+The contract, all in `framework/runtime/include/dream/runtime/sh4/abi.h`:
 
 - Every emitted function body is the **resume entry** `static void NAME__resume(Ctx&, Memory&,
   uint32_t resume_pc)`; `NAME(c, m)` calls it with 0. The body starts with
@@ -186,11 +185,11 @@ deep with a different stack), `p9_rte` (RTE as a jump), all three replay modes a
 Function entries and loop back-edges emit `if (c.cycles >= c.next_event) deliver_irq(c, m);`. The
 runtime sets `next_event` to the next scheduler deadline (or to `cycles` while a pending interrupt is
 masked); the bare harness sets it to UINT64_MAX on the first poll. `write_sr` zeroes it when BL or
-IMASK change. See `docs/runtime-interrupts.md` for what `deliver_irq` does.
+IMASK change. See `framework/runtime/src/sh4/abi_bare.cpp` for what `deliver_irq` does.
 
 ## The dev interpreter mirrors the lowering
 
-`runtime/src/devinterp/interpreter.cpp` (WP2.7, ADR 2) is the run-time form of `lower()`,
+`framework/runtime/src/devinterp/interpreter.cpp` (WP2.7, ADR 2) is the run-time form of `lower()`,
 `lower_fp_mode()` and `emit_delayed()`: one `case` per opcode, the same `ops.h` helpers, the same
 delay-slot ordering (branch operands and PR captured before the slot; the slot's own address for its
 PC-relative forms), the same illegal-slot fault. When a lowering here changes, change the matching

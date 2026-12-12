@@ -11,7 +11,7 @@ for older Windows API support. The package includes its
 
 ## MAME (BSD-3-Clause)
 
-Portions of `src/aw/` express behaviour from these MAME sources:
+Portions of `framework/aw/` express behaviour from these MAME sources:
 
 - `src/mame/sega/awboard.cpp` — Atomiswave ROM board registers and the cartridge cipher.
   Copyright Olivier Galibert, Andreas Naive.
@@ -49,11 +49,11 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Vendored dependencies
 
-- `src/render/shaders/sprite_scale_nx_plus.comp` implements the Scale2x pixel selection rules with
+- `framework/render/shaders/sprite_scale_nx_plus.comp` implements the Scale2x pixel selection rules with
   ScaleNxPlus subpixel interpolation. Its 4× path adds a classic Scale2x step before Plus.
   It blends premultiplied RGBA and stores straight RGBA for point sampling during sprite draws.
   [Scale2x algorithm](https://www.scale2x.it/algorithm) · [ScaleNxPlus reference](https://github.com/Hawkynt/C--FrameworkExtensions/blob/89c3f77fb80bef1b0b5c37e44e638816a03d6541/System.Drawing.Extensions/ColorProcessing/Resizing/Rescalers/ScaleNxPlus.cs)
-- `src/render/shaders/sprite_xbrz.comp` uses the GPL-2.0-or-later
+- `framework/render/shaders/sprite_xbrz.comp` uses the GPL-2.0-or-later
   [PPSSPP 2×](https://github.com/hrydgard/ppsspp/blob/master/assets/shaders/tex_2xbrz.csh) and
   [4× texture shaders](https://github.com/hrydgard/ppsspp/blob/master/assets/shaders/tex_4xbrz.csh)
   by the DeSmuME team and Hyllian. This adaptation writes premultiplied RGBA to cached Vulkan
@@ -69,6 +69,6 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Game data
 
-No game data is distributed with this repository. The cart chips, the decrypted payload and the
-flash image all come from the owner's own ROM dump and are read from `src/game/` (or `data/` in
-portable release builds) at run time.
+No game data is distributed with this repository. The owner supplies a lawful cartridge dump.
+Source builds use `local/rom/` and `local/extracted/`. Portable builds prepare files under
+`data/`. The board stores persistent flash and SRAM in the respective `nvram/` directory.

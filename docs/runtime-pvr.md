@@ -1,6 +1,6 @@
 # PowerVR core, headless part (WP2.3)
 
-`runtime/pvr/core.{h,cpp}` is everything of the graphics chip that a game's frame loop needs before
+`framework/runtime/src/pvr/core.cpp` is everything of the graphics chip that a game's frame loop needs before
 a single pixel is drawn: the register block, the Tile Accelerator's parameter parser with its
 list-complete interrupts, render start/done timing, and the texture and YUV upload paths. The
 renderer (Vulkan through MoltenVK, ADR 9) comes after the MoltenVK spike and consumes the parameter

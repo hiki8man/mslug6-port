@@ -2,7 +2,7 @@
 
 A PC static recompilation port of **Metal Slug 6** (Atomiswave `ax3001`), built on **dream-recomp**, a Sega Dreamcast static recompilation framework. The port adds Atomiswave cartridge support and a choice of Direct3D, Vulkan and OpenGL renderers. It uses SDL3 for audio and input and Dear ImGui for a MAME-style menu.
 
-The port already supports a full playthrough, and development is ongoing.
+The port supports a full playthrough and remains under active development. This checkout builds one game. For the framework layout and how to start a different port, see [One game per checkout](docs/single-game.md).
 
 > **AI-Assisted Development Notice:** This project was developed with extensive use of AI.
 >
@@ -14,9 +14,10 @@ The port already supports a full playthrough, and development is ongoing.
 - **MAME-style settings menu (`Tab`)** for input, video, arcade settings, and patches, with English, Simplified Chinese, and Traditional Chinese interfaces. [Arcade settings guide](docs/atomiswave.md#arcade-settings)
 - **Video settings** include optional 448p overscan cropping and two modes on every renderer, Original and Linear Softening. Vulkan and Direct3D 11 also support ScaleNxPlus and xBrz. ScaleNxPlus scales sprites on the GPU at 2× for 1× internal rendering and at 4× for higher integer internal resolutions. The finished frame is scaled linearly to the window. xBrz automatically selects a GPU sprite scaling factor from 2× to 6× based on the viewport and internal resolution. [Sprite filter details](docs/runtime-render.md#metal-slug-6-sprite-filters)
 - **Window shortcuts** include Pause (`~`) and the frame-rate and emulation-speed display (`F10`).
-- **`config.toml`** stores interface language, video settings, input bindings, and patch preferences. It automatically imports legacy `patches.toml` and `bindings.txt` when needed.
+- **`config.toml`** stores interface language, video settings, input bindings, and patch preferences. The menu can import legacy `patches.toml` and `bindings.txt` from the same directory when `config.toml` is missing.
 - **Runtime patches**
   - **Force Maximum Brightness** (`maximum_brightness`) applies the game's maximum-brightness setting, including startup logos, the opening animation, and the Rush gauge.
+  - **Remove Black Borders** (`remove_overscan_bars`) removes the top and bottom masks, fills the character select background, and disables 448p cropping while active.
   - **Stage 2 Boss Sky Fix** (`stage_2_boss_sky`) matches the backdrop to the sky tiles on the boss slope and repairs visible tile seams.
   - **Debug Menu** (`debug_menu`) unlocks the game's built-in debug menu.
   - **Loading Optimization** (`loading_optimization`) speeds up cartridge transfers and reduces idle-thread overhead while preserving the boot warning countdown.
@@ -46,48 +47,56 @@ also pass `--dx11`, `--vulkan`, `--dx9`, or `--opengl`.
 ## Repository Layout
 
 ```text
-mslug6-port/
-├── .github/workflows/ci.yml   # Linux (GCC + Vulkan/ImGui), Windows, clang-format CI
-├── cmake/                     # Shared compiler/determinism flags
-├── docs/                      # Atomiswave notes, core architecture docs, third-party licenses
-├── src/
-│   ├── audio/                 # SDL3 audio sink
-│   ├── aw/                    # Atomiswave ROM board cipher, G1 DMA, flash, arcade controls
-│   ├── game/                  # Metal Slug 6 config (mslug6.toml, patches.toml, symbols.tsv)
-│   ├── render/                # PVR renderers and MAME-style Dear ImGui overlay
-│   ├── runtime/               # SH-4 runtime, AICA, Holly, Maple, boot launcher & patches
-│   └── translator/            # SH-4 → C++ static recompiler (dream-translate)
-├── tests/                     # SH-4 emitter & unit tests
-├── third_party/               # Dear ImGui, doctest, toml++, libchdr (with miniz)
-└── tools/                     # Build helpers & Windows release packager
+framework/
+├── aw/              Atomiswave board, flash, cartridge bus and arcade controls
+├── rom/             Portable dump verification and first-launch preparation
+├── runtime/         SH-4 execution, AICA, PVR, memory and other devices
+├── audio/           SDL3 audio output
+├── render/          Shared SDL window and input, graphics devices, presentation and UI
+├── boot/            Profile checks, board setup, guest execution and video queue
+└── patches/         Shared patch interface and lifecycle
+game/                Metal Slug 6 profile, hooks, patches, settings and translations
+translator/          SH-4 to C++ translator
+cmake/               Shared build rules, including aw_add_game()
+tools/               Project setup, preparation, translation and packaging
+tests/               SH-4 translation tests
+third_party/         Vendored dependencies and notices
+docs/                Architecture and build guides
+local/               Your dump, generated payload and settings (ignored by Git)
 ```
 
 ## Building from Source
 
-Use CMake 3.24 or newer, Python 3.10 or newer, and a C++20 toolchain. Windowed builds need
+Use CMake 3.24 or newer, Python 3.11 or newer and a C++20 toolchain. Windowed builds need
 SDL3. Builds that include Vulkan also need Vulkan development files and `glslc`.
+Run the commands from the repository root. Use a fresh build directory after moving from
+the old `src/` layout. See [Migrating local files](docs/single-game.md#migrating-local-files)
+to keep your existing settings.
 
 ### Prepare the ROM data
 
-Place the individual chip files from your own lawful cartridge dump in `src/game/cart/`. If your
-dump is in a ZIP, extract the chip files into that directory before running the preparation tool.
-The tool reports any missing files.
-
-The preparation tool uses NumPy. From the repository root, install NumPy in your Python environment
-and generate the local translation payload in `src/game/extracted/` before configuring CMake. CMake
-needs the payload to add the `mslug6_boot` target.
+Metal Slug 6 already has a [game profile](game/game.toml) and a
+[cartridge manifest](game/cartridge.toml). Place the loose chips or one ZIP of your own
+lawful cartridge dump in `local/rom/`. Keep the original chip filenames inside the ZIP.
 
 ```sh
 python -m pip install numpy
-python tools/prepare_ms6.py --roms src/game/cart
+python tools/prepare.py
 ```
+
+You can also pass `--roms` with a directory or ZIP path. The tool checks the chips and
+boot header, keeps your input files, and writes the program to
+`local/extracted/mslug6_payload.bin`. Run it **before configuring CMake**. If you configured
+without a payload, run the configure command again to add the `mslug6_boot` target.
+Without a dump you can still build the framework and the handwritten game adapter.
+For a framework-only checkout, configure with `-DAW_BUILD_GAME=OFF`.
 
 ### Linux
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDREAM_RENDERER=ON
 cmake --build build --target mslug6_boot --parallel
-./build/src/game/mslug6_boot --config src/game/mslug6.toml --window
+./build/game/mslug6_boot --config game/game.toml --window
 ```
 
 ### Windows
@@ -97,35 +106,36 @@ Windows XP SP3, see [Windows compatibility builds](docs/build-windows-compat.md)
 Keep the two SDL3 DLLs in separate package folders.
 
 Use an x64 Developer PowerShell for Visual Studio with Ninja, the Vulkan SDK, and Windows SDK
-`fxc`. Set `$SDL3Root` to the SDL3 development package for Visual C++. The existing `DREAM_VULKAN_DX11` option now builds all four
-renderers. The launcher loads graphics libraries on demand. A compatible Direct3D or OpenGL
+`fxc`. Set the `SDL3_ROOT` environment variable to the SDL3 development package directory for
+Visual C++. The `DREAM_VULKAN_DX11` option builds all four renderers. The launcher loads graphics libraries on demand. A compatible Direct3D or OpenGL
 driver can run the game without a Vulkan loader.
 
 ```powershell
-$SDL3Root = 'C:\SDK\SDL3'
 cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DDREAM_RENDERER=ON `
   -DDREAM_VULKAN_DX11=ON -DDREAM_WINDOWS_COMPAT=win7 -DDREAM_WERROR=OFF `
-  -DDREAM_WIN32_GUI=ON "-DSDL3_DIR=$SDL3Root/cmake"
+  -DDREAM_WIN32_GUI=ON "-DSDL3_DIR=$env:SDL3_ROOT/cmake"
 cmake --build build-win --target mslug6_boot --parallel
-.\build-win\src\game\mslug6_boot.exe --config src/game/mslug6.toml --window
+.\build-win\game\mslug6_boot.exe --config game/game.toml --window
 ```
 
 ### Package the Windows build
 
-After building `mslug6_boot`, run the packager. It defaults to `dist/MetalSlug6/` for x64 and
-`dist/MetalSlug6-x86/` for the XP build. It recreates the
-selected output directory. Use a fresh `-OutDir` to preserve an existing package and its `data/`
-directory, including NVRAM.
+After building `mslug6_boot`, run the packager. It reads the game name and executable
+from the generated `build-win/game/profile/project.json`. The default output is
+`dist/MetalSlug6/` for x64 or `dist/MetalSlug6-x86/` for XP. The destination must be
+empty or absent. To keep multiple builds, choose a fresh `-OutDir` for each one.
 
 ```powershell
 pwsh -File tools/package_release.ps1 -BuildDir build-win -OutDir dist/MetalSlug6-release
 ```
 
-Run the resulting `MetalSlug6.exe` with your cartridge dump in its `data/` folder. [Package setup](#running-the-windows-package)
+The packager creates an empty `data/` directory. Follow [Package setup](#running-the-windows-package)
+to run the game. The two launch modes use separate data directories.
 
-The packaged game stores its BIOS flash and TEST settings in `data/nvram/`. A source build
-stores them in `src/game/nvram/`. The launcher can import images from an existing `save/` directory
-next to `nvram/`.
+| Launch mode | Cartridge files | Menu settings | BIOS flash and TEST settings |
+| --- | --- | --- | --- |
+| Source build with `--config game/game.toml` | `local/rom/` | `local/config.toml` | `local/nvram/` |
+| Portable launch without `--config` | `data/cart/` after setup | `data/config.toml` | `data/nvram/` |
 
 ## License & Third-Party Notices
 
@@ -141,4 +151,4 @@ Licensed under **GPL-2.0** (see [LICENSE](LICENSE)). See [docs/THIRD-PARTY.md](d
 - **[kofxi-port](https://github.com/LetramChi/kofxi-port) (LetramChi)** — An independent Atomiswave static recompilation port of The King of Fighters XI.
 - **Andrea Mazzoleni** for the Scale2x rules and **Hawkynt** for the ScaleNxPlus reference implementation. [Scale2x](https://www.scale2x.it/algorithm) · [ScaleNxPlus](https://github.com/Hawkynt/C--FrameworkExtensions/blob/89c3f77fb80bef1b0b5c37e44e638816a03d6541/System.Drawing.Extensions/ColorProcessing/Resizing/Rescalers/ScaleNxPlus.cs)
 - **The DeSmuME team and Hyllian** for the xBRZ texture shaders adapted from PPSSPP, and **Zenju** for the xBRZ algorithm and corner coverage weights. [Shader and scaler attribution](docs/THIRD-PARTY.md#vendored-dependencies)
-- **GSC2007** — For the [Rev. 3 SOCD handling](src/runtime/boot/boot_socd.h) for simultaneous opposite cardinal directions. It gives the last direction priority and inserts one neutral frame when reversing directions.
+- **GSC2007** — For the [Rev. 3 SOCD handling](framework/boot/boot_socd.h) for simultaneous opposite cardinal directions. It gives the last direction priority and inserts one neutral frame when reversing directions.

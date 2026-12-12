@@ -1,10 +1,13 @@
 # Runtime memory model (WP2.1)
 
-`runtime/include/dream/runtime/mem/dc_memory.h` implements the `dream::Memory` interface the emitted
+`framework/runtime/include/dream/runtime/mem/dc_memory.h` implements the `dream::Memory` interface the emitted
 code calls with guest virtual addresses. It owns the byte-addressable regions and dispatches
 everything else to devices registered by the later Phase 2 work packages.
 
 ## Map
+
+This is the base Dreamcast map. See the [Atomiswave memory map](atomiswave.md#memory-map-what-the-guest-sees)
+for the cartridge board, flash and larger sound RAM used by this port.
 
 Virtual address `a`; physical `a & 0x1FFFFFFF`; area = physical bits 28:26.
 

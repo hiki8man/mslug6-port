@@ -2,22 +2,39 @@
 
 The Dreamcast draws through the PowerVR2's Tile Accelerator: the game writes a stream of
 parameters (polygon headers, vertices, sprites, modifier volumes) into a FIFO, groups them into
-five display lists, and then asks the hardware to render a frame. `runtime/pvr/` already models
-that stream, the register block and the timing (`docs/runtime-pvr.md`); this document covers
+five display lists, and then asks the hardware to render a frame. `framework/runtime/src/pvr/` already models
+that stream, the register block and the timing ([PVR core](runtime-pvr.md)); this document covers
 turning the captured stream into a picture.
 
 ## Shape of the code
 
-Two libraries, split so that most of the work is testable without a GPU:
+**`dream::render`** decodes display lists and textures and can be tested without a GPU.
+**`dream::render_window`** adds SDL3, the menu and the configured graphics backends.
+Every backend uses the same [`dream::render::Window`](../framework/render/include/dream/render/window.h)
+and [arcade input map](../framework/render/include/dream/render/arcade_input.h).
 
-- **`dream::render`** (`render/src/display_list.cpp`) is device-independent: display-list decoding
-  and texture decoding. No Vulkan, no window. Built and unit-tested on every CI runner.
-- **`dream::render_window`** adds SDL3, the menu, and the configured renderers. On Windows,
-  `DREAM_VULKAN_DX11=ON` includes Direct3D 11, Vulkan, Direct3D 9Ex, and OpenGL 3.3 in one
-  executable. The Vulkan-only and Direct3D 11-only builds still work independently. Headless
-  builds link only the device-independent renderer.
+1. [Guest callbacks](../framework/boot/video/guest_video.cpp) queue draw requests and
+   display snapshots separately. Unchanged VRAM pages can be shared across snapshots.
+   The guest waits for render-to-texture and explicit framebuffer writebacks.
+2. [`boot_video.cpp`](../framework/boot/boot_video.cpp) maps guest framebuffer addresses
+   to target slots. A shared [draw plan](../framework/render/include/dream/render/frontend/draw_plan.h)
+   selects internal resolution and sprite filtering.
+3. [`frontend::Device`](../framework/render/include/dream/render/frontend/device.h)
+   owns the GPU targets and handles drawing, presentation and readback. Direct3D and
+   OpenGL share [`SurfaceDevice`](../framework/render/frontend/device.cpp).
+   [`VulkanDevice`](../framework/render/frontend/device_vulkan.cpp) manages Vulkan
+   commands and synchronization.
+4. The [presenter](../framework/render/include/dream/render/frontend/presenter.h) draws
+   the [menu and counters](../framework/render/ui/) directly on the same backbuffer.
+   [ImGuiOverlay](../framework/render/include/dream/render/ui/overlay.h) holds menu
+   state and actions. Each graphics device owns its [OverlayDevice](../framework/render/ui/devices.cpp)
+   and releases the ImGui driver resources before destroying the device.
+   The [game profile](../game/game.cpp) supplies arcade settings, patch entries and
+   sprite annotations.
 
-The launcher reads `[video].backend` from `config.toml`. The default `auto` order is `dx11`,
+The launcher reads `[video].backend` from `local/config.toml` when launched with
+`--config game/game.toml` and from `data/config.toml` in portable mode.
+The default `auto` order is `dx11`,
 `vulkan`, `dx9`, then `opengl`. A command-line override takes priority over the saved preference.
 Each failed attempt releases its graphics resources and SDL window before the next attempt.
 A guest reset reuses the active backend. Applying a new preference restarts the game, recreates
@@ -32,11 +49,10 @@ Traditional D3D9 uses an additional swap chain for resize. After device loss the
 window thread releases default-pool targets and menu resources before Reset and
 rebuilds them on recovery. Skipped writebacks leave the previous VRAM contents intact.
 
-Direct3D 11, Direct3D 9Ex, and OpenGL share render-target selection, readback, and presentation
-logic in `boot_video.cpp`. Vulkan manages its own command buffers and presentation fences.
-Vulkan and Direct3D 11 draw on a graphics thread. Direct3D 9Ex and OpenGL draw on the SDL
-window thread to keep the device and context on their creating thread. Guest execution remains
-on a separate thread in all four cases.
+[`boot_window.cpp`](../framework/boot/boot_window.cpp) runs guest execution on a
+separate thread. Vulkan and Direct3D 11 process the video queue on a graphics thread.
+Direct3D 9, Direct3D 9Ex and OpenGL use the SDL window thread to keep the device or
+context on the thread that created it.
 
 `dream_render_probe` opens a window, draws a triangle and prints the device's capabilities. It is
 not a test (it needs a display); run it by hand to check a new machine.
@@ -45,7 +61,7 @@ not a test (it needs a display); run it by hand to check a new machine.
 
 ADR 9 chose Vulkan with the renderer ported from Flycast. One backend covers all three hosts, and
 shaders compile once to SPIR-V at build time (`glslc`, wrapped into headers by
-`render/cmake/wrap_spirv.cmake`) so a release build carries no shader source.
+`framework/render/cmake/wrap_spirv.cmake`) so a release build carries no shader source.
 
 - **Linux and Windows** have native Vulkan drivers; nothing special.
 - **macOS has no native Vulkan.** The loader talks to MoltenVK, which translates to Metal. Two
@@ -72,7 +88,7 @@ devices so the one that can do per-pixel sorting wins, and reports what it found
     anisotropic filtering:       yes
     max texture size:            16384
 
-## Display-list decoding (`render/display_list.{h,cpp}`)
+## Display-list decoding (`display_list.cpp`)
 
 The hardware receives 32-byte parameter chunks. Each is a polygon header (which opens a strip and
 sets the render state), a sprite header, a modifier-volume header, a vertex, or an end-of-list
@@ -100,7 +116,7 @@ Points worth knowing, each of which cost a test to establish:
 - **A modifier-volume vertex is a whole triangle**, nine floats spanning both halves of a 64-byte
   parameter, not a strip vertex.
 
-Tested two ways (`render/tests/test_display_list.cpp`). Hand-built streams cover each parameter
+Tested two ways (`framework/render/tests/test_display_list.cpp`). Hand-built streams cover each parameter
 form, so a failure points at the decoder rather than at a capture. And a captured Crazy Taxi frame
 (`crazytaxi_boot --dump-ta FILE`, owner-supplied data so the test skips on CI) is decoded and
 cross-checked against the *runtime's* independent parameter parser, which was written for timing
@@ -112,7 +128,7 @@ captured frame:
     2096 vertices, 0 modifier triangles, depth 0.01 .. 10.0
     screen extent x -640..1280, y 0..448
 
-## Drawing a frame (`render/vk/renderer.{h,cpp}`)
+## Drawing a frame (`framework/render/src/vk/renderer.cpp`)
 
 Opaque geometry, untextured, with the hardware's depth and culling. Three things are worth knowing:
 
@@ -136,7 +152,7 @@ showed that the frame spans x -640..1280, three screens wide, with only 26 of 52
 screen. The screen itself holds one large UI panel, which draws as a white rectangle until textures
 exist.
 
-## Textures (`render/texture.{h,cpp}`, `render/vk/texture_cache.{h,cpp}`)
+## Textures (`texture.cpp`, `vk/texture_cache.cpp`)
 
 A texture is described by two hardware words, and four things vary independently: the pixel format
 (three 16-bit encodings, YUV 4:2:2, a bump map, or a 4- or 8-bit palette index), the layout
@@ -157,12 +173,9 @@ Worth knowing:
 - **Only plain 16-bit textures may be in scan order.** An indexed or compressed texture is twiddled
   whatever the bit says.
 
-The cache keys on the two words, decodes and uploads once, and hands back a descriptor set.
-Invalidation is deliberately coarse: everything is dropped when palette memory changes. Tracking
-which texels a write touched is a later optimisation, and getting it wrong shows as textures that
-never update, which is a far worse failure than decoding one again. A polygon whose texture cannot
-be decoded draws untextured rather than not at all, because a flat shape in the right place says
-more during bring-up than a hole does.
+The Vulkan texture cache uses the texture parameters to find entries. It tracks writes
+to VRAM and palette banks so a changed tile can be updated without discarding unrelated
+textures. See [`texture_cache.cpp`](../framework/render/src/vk/texture_cache.cpp).
 
 How a texture and the vertex colour combine is the TSP word's shading instruction: decal replaces
 the colour, modulate multiplies it, and the two "alpha" variants also use the vertex colour's
@@ -176,12 +189,13 @@ the live window draws it exactly: the flames keep their shape, and the copyright
 
 ## Metal Slug 6 Sprite Filters
 
-Choose a filter under **Tab → Video Settings → Filter**. All filters apply to tagged game
-sprites, including characters, enemies, and sprite effects. HUD and map textures follow the
-regular rendering path. Vulkan and Direct3D 11 cache filtered sprites by decoded pixels,
-including palette colors. Direct3D 9Ex and OpenGL support Original and Linear Softening.
-If the saved filter requires compute shaders, these two backends use Original and keep the
-saved choice until you explicitly select another filter.
+Choose a filter under **Tab → Video Settings → Filter**. The [game adapter](../game/render/sprite_draws.cpp)
+tags characters, enemies and sprite effects for filtering. HUD and map textures follow the
+regular rendering path. An adapter without sprite tagging exposes only Original.
+Vulkan and Direct3D 11 cache filtered sprites by decoded pixels, including palette colors.
+Both Direct3D 9 variants and OpenGL support Original and Linear Softening. When a saved
+filter requires compute shaders, they use Original and keep the saved choice until you
+explicitly select another filter.
 
 - **Original** uses each draw's PVR texture settings. Automatic internal resolution is the
   largest integer multiple of 640×480 that fits the viewport, with a range of 1× to 4×. The
@@ -232,8 +246,8 @@ letters. The 32-byte case also carries its face colour, in words 4 to 7, the wor
 one leaves unused; substituting white there washed the polygon out. Sizes follow
 `TaTypeLut::poly_header_type_size` in Flycast's `core/hw/pvr/ta.cpp`.
 
-**The TSP word's field positions are pinned by a test** (`render/tests/test_tsp.cpp`) against
-Flycast's `union TSP`, and `render/tsp.h` is the one place they are written down. Four of them were
+**The TSP word's field positions are pinned by a test** (`framework/render/tests/test_tsp.cpp`) against
+Flycast's `union TSP`, and `framework/render/include/dream/render/tsp.h` is the one place they are written down. Four of them were
 a bit or two out for a while: "ignore the texture's alpha" and "use alpha" were each read one bit
 high, and the u and v mirror flags four bits low. The visible result was solid red rectangles over
 Crazy Taxi's logo, because a tile's transparent parts were drawn opaque, and the filter mode was
@@ -253,7 +267,7 @@ rendering used for years and is right for everything but intersecting transparen
 Taxi frame so far contains one, so the code would be unverifiable. It is listed in "Not done"
 rather than written blind.
 
-## Fog (`render/fog.{h,cpp}`)
+## Fog (`fog.cpp`)
 
 The hardware fogs a pixel by its depth, and it does it with a 128-entry table rather than a formula,
 so a title can shape the curve however it likes. Two modes are in real use and they are not
@@ -287,7 +301,7 @@ it, the far layers take the stage's orange haze and the near geometry stays clea
 `dream_render_view FILE --stats --regs FILE.vram.regs` prints which fog modes, blend modes and
 modifier volumes a captured frame uses.
 
-## The background plane (`render/background.{h,cpp}`)
+## The background plane (`background.cpp`)
 
 Every frame sits on one polygon that fills the screen behind it, and it is in no display list: the
 title writes it into the parameter buffer itself and points `ISP_BACKGND_T` at it. A renderer that
@@ -312,7 +326,7 @@ the positions it was given and covers the screen with room to spare, which is wh
 does. The polygon is given depth mode "always" and no culling, since it is behind everything and
 has no winding of its own. Reference: Flycast's `FillBGP` in `core/hw/pvr/ta_vtx.cpp`.
 
-## The display framebuffer (`render/framebuffer.{h,cpp}`)
+## The display framebuffer (`framebuffer.cpp`)
 
 The framebuffer is the pixels the video hardware scans out, and everything ends up there whichever
 path drew it. The Tile Accelerator writes a rendered frame into it, and a title can also write
@@ -350,8 +364,8 @@ framebuffer's.
 
 ## A live run (WP2.3 step 6)
 
-`crazytaxi_boot --window` opens a window and plays. The guest still nominates what is shown: at
-vertical blank the address in `FB_R_SOF1` decides. What differs is where those pixels come from.
+`mslug6_boot --config game/game.toml --window` starts a windowed run from a source build.
+At vertical blank, the guest selects the display buffer with `FB_R_SOF1`.
 
 | The guest is displaying | What is shown |
 | --- | --- |
@@ -383,12 +397,10 @@ overwritten. The control that settles it is a render with no write-back at all, 
 `dream_render_view` does on the same capture, and there the logo is complete. **A control has to
 remove the suspected cause, not just one of its consequences.**
 
-**Rendering happens offscreen, at the guest's resolution times `--scale`.** Separating the render
-size from the window size is what makes an increased internal resolution one argument rather than a
-redesign: `--scale 4` draws at 2560x1920, and because the window is shown the rendered image rather
-than a copy squeezed back through the guest's pixel format, the extra resolution actually reaches
-the screen. The readback is synchronous, because the guest is blocked on the render anyway, which
-is what the hardware makes it do.
+**Offscreen rendering.** The default internal resolution follows the window. Use
+`--scale` to fix a scale for a run. See [sprite filters](#metal-slug-6-sprite-filters)
+for the scaling rules. Normal Vulkan presentation samples the offscreen image directly.
+Diagnostics and guest framebuffer writes can request readback.
 
 **Sizing the written frame.** `FB_X_CLIP` and `FB_Y_CLIP` give the region the hardware is allowed
 to write, so they size it better than the display registers do. Note that `FB_W_LINESTRIDE` is at
@@ -413,23 +425,11 @@ so the window keeps the last frame until the next one is drawn. Rez renders a 25
 way between its frames. Without the write-back, the texture kept stale bytes, which showed as
 stripes across Area 1.
 
-**Input.** The window maps a keyboard and any connected pad onto the Maple controller through the
-player's own bindings (`render/input.h`), both live at once. The defaults are the layout the
-launcher always had: arrow keys for the d-pad, `Z` `X` `A` `S` for A, B, X and Y, return for start,
-`Q` and `W` for the analogue triggers. The d-pad also drives the analogue stick, because a title
-that steers with the stick and ignores the d-pad is otherwise unplayable from a keyboard; that is a
-real binding now rather than something hidden in the launcher, so it can be changed. A pad's stick
-and triggers reach the guest as values rather than as flags, past a dead zone, and a digital trigger
-ramps to full over about 150 ms so a keyboard accelerator is not only ever fully down or fully up.
-
-The launcher's own keys are separate and deliberately not bindable (`Control` in `vk/window.h`):
-`F1` or a pad's select button opens the binding screen, `F12` screenshots, `F11` captures, `F10`
-toggles the counter, escape quits -- or backs out, while the screen is up. Keeping them apart is
-what stops a layout somebody has broken from also being a layout they cannot escape. The screen
-itself (`render/input_menu.h`) is drawn over the frame and stops the guest while it is open, so a
-control cannot be captured and played at the same time; the paused time is given back to the pacing
-below, or the run would sprint to catch up on closing. `--press` still works alongside all of it,
-and a scripted press wins while it is held.
+**Input.** The window maps keyboard and gamepad input to the arcade controls.
+See [the default bindings](atomiswave.md#inputs). Press `Tab` for the settings menu,
+`~` to pause, `F10` for the counter, `F11` for a capture or `F12` for a screenshot.
+The [input menu](../framework/render/ui/menus/input.cpp) lets players change bindings
+while the guest is paused. A scripted `--press` takes priority while held.
 
 **Pacing.** The guest clock is the reference: the vertical-blank handler sleeps while the host is
 ahead of it and never speeds anything up to catch up, because a frame that took too long is gone
@@ -454,6 +454,5 @@ caught.
    `--framebuffer-writeback` until the written region can be worked out precisely enough to be
    safe. A render to texture is the exception: it is always written back.
 
-Enhancements (internal resolution, widescreen, texture replacement) follow step 4 and are per-game
-settings in the title's TOML, since what is safe differs by title. A framerate uplift is *not* a
-renderer change: a title's simulation is tied to its own timing, so it is separate per-game work.
+Video preferences are stored in the user configuration. Changing the renderer or filter
+keeps the title's guest clock and simulation timing intact.
