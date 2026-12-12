@@ -8,7 +8,7 @@
 
 #include "dream/render/input.h"
 #include "dream/render/vk/arcade_input.h"
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
 #include "dream/render/vk/context.h"
 #include "dream/render/vk/resources.h"
 
@@ -76,7 +76,7 @@ public:
     void set_aspect_ratio(std::uint32_t guest_w, std::uint32_t guest_h);
     void destroy();
 
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
     // Acquires the next image. Returns false when the swapchain needs rebuilding (a resize), in
     // which case the caller should call recreate_swapchain() and try again.
     bool begin_frame(std::uint32_t& image_index, VkCommandBuffer& cmd);
@@ -138,14 +138,14 @@ public:
     // binding, because those mean different things to the caller.
     bool take_capture(Binding& out, bool& cancelled) noexcept;
 
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
     // Copies the last presented image into `out` as 8-bit RGB rows, top to bottom. For
     // screenshots and for tests that want to look at what was drawn.
     bool read_pixels(std::vector<std::uint8_t>& out, std::uint32_t& width, std::uint32_t& height);
 
     Context& context() noexcept { return ctx_; }
 #endif
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
     std::uint32_t image_count() const noexcept {
         return static_cast<std::uint32_t>(images_.size());
     }
@@ -173,7 +173,7 @@ private:
     void apply_window_aspect();
 
     SDL_Window* window_ = nullptr;
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
     bool create_swapchain();
     void destroy_swapchain();
     VkPresentModeKHR choose_present_mode() const;

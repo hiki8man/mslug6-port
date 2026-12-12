@@ -94,57 +94,73 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
         video.notify();
     };
 
+    std::vector<double> render_times, present_times;
+    const auto measure = [&](std::uint64_t frame) {
+        return live.stress.point == VideoStress::Point::Baseline && frame >= live.stress.first &&
+               frame <= live.stress.last;
+    };
+#ifdef DREAM_WITH_OPENGL
+    Clock::time_point next_paused_present{};
+#endif
+    using Status = VideoQueue::TakeStatus;
+    const auto process_video = [&](int timeout_ms) {
+        VideoWork work;
+        const auto status = video.take_or_timeout(work, timeout_ms);
+        if (status == Status::Closed)
+            return status;
+        if (status == Status::Work) {
+            if (auto* draw = std::get_if<VideoRender>(&work)) {
+                const bool sample = measure(draw->state.frame);
+                const auto start = sample ? Clock::now() : Clock::time_point{};
+                const bool result = live.render(*draw);
+                if (sample && result)
+                    render_times.push_back(
+                        std::chrono::duration<double, std::milli>(Clock::now() - start).count());
+                if (draw->done)
+                    draw->done->set_value(result);
+            } else if (!state.paused.load()) {
+                const auto& display = std::get<VideoState>(work);
+                const bool sample = measure(display.frame);
+                const auto start = sample ? Clock::now() : Clock::time_point{};
+                const auto before = live.presented;
+                const auto overlay_actions =
+                    live.present(display, video.guest_cycles.load(), video.requests.exchange(0),
+                                 menu_open.load());
+                if (sample && live.presented != before)
+                    present_times.push_back(
+                        std::chrono::duration<double, std::milli>(Clock::now() - start).count());
+                post_actions(overlay_actions);
+            }
+        }
+        if (state.paused.load() && !state.close_requested.load()) {
+#ifdef DREAM_WITH_OPENGL
+            const auto now = Clock::now();
+            if (now < next_paused_present)
+                return status;
+            next_paused_present = now + std::chrono::milliseconds(16);
+#endif
+            post_actions(live.present_paused(menu_open.load(), video.requests.exchange(0)));
+        }
+        return status;
+    };
+
     std::thread graphics, emulation;
     try {
+#ifndef DREAM_WITH_OPENGL
         graphics = std::thread([&] {
             try {
-                std::vector<double> render_times, present_times;
-                const auto measure = [&](std::uint64_t frame) {
-                    return live.stress.point == VideoStress::Point::Baseline &&
-                           frame >= live.stress.first && frame <= live.stress.last;
-                };
-                VideoWork work;
-                for (;;) {
-                    const auto status = video.take_or_timeout(work, state.paused.load() ? 16 : 50);
-                    if (status == VideoQueue::TakeStatus::Closed)
-                        break;
-                    if (status == VideoQueue::TakeStatus::Work) {
-                        if (auto* draw = std::get_if<VideoRender>(&work)) {
-                            const bool sample = measure(draw->state.frame);
-                            const auto start = sample ? Clock::now() : Clock::time_point{};
-                            const bool result = live.render(*draw);
-                            if (sample && result)
-                                render_times.push_back(
-                                    std::chrono::duration<double, std::milli>(Clock::now() - start)
-                                        .count());
-                            if (draw->done)
-                                draw->done->set_value(result);
-                        } else if (!state.paused.load()) {
-                            const auto& display = std::get<VideoState>(work);
-                            const bool sample = measure(display.frame);
-                            const auto start = sample ? Clock::now() : Clock::time_point{};
-                            const auto before = live.presented;
-                            const auto actions =
-                                live.present(display, video.guest_cycles.load(),
-                                             video.requests.exchange(0), menu_open.load());
-                            if (sample && live.presented != before)
-                                present_times.push_back(
-                                    std::chrono::duration<double, std::milli>(Clock::now() - start)
-                                        .count());
-                            post_actions(actions);
-                        }
-                    }
-                    if (state.paused.load() && !state.close_requested.load())
-                        post_actions(
-                            live.present_paused(menu_open.load(), video.requests.exchange(0)));
+                while (process_video(state.paused.load() ? 16 : 50) != Status::Closed) {
                 }
-                report_times("draw", render_times);
-                report_times("present", present_times);
+            } catch (const std::exception& error) {
+                std::fprintf(stderr, "graphics thread: %s\n", error.what());
+                video_failed = true;
+                request_close();
             } catch (...) {
                 video_failed = true;
                 request_close();
             }
         });
+#endif
         state.pacing_start = std::chrono::steady_clock::now();
         emulation = std::thread([&] {
             video.close(run_guest());
@@ -214,8 +230,27 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
                     live.read_controls(input1, input2, coin1, coin2);
                 video.publish_input(input1, input2, coin1, coin2);
             }
+#ifdef DREAM_WITH_OPENGL
+            // SDL_GL_SwapWindow belongs on the SDL event thread. Process a small
+            // batch of queued frames between input polls, while the guest runs independently.
+            bool did_work = false;
+            for (unsigned i = 0; i < 4; ++i) {
+                if (process_video(0) != Status::Work)
+                    break;
+                did_work = true;
+            }
+            if (!did_work)
+                render::vk::sleep_precise_ns(1'000'000);
+#else
             render::vk::sleep_precise_ns(2'000'000);
+#endif
         }
+#ifdef DREAM_WITH_OPENGL
+        if (!state.close_requested.load()) {
+            while (process_video(0) == Status::Work) {
+            }
+        }
+#endif
     } catch (const std::exception& e) {
         std::fprintf(stderr, "window thread: %s\n", e.what());
         video_failed = true;
@@ -228,6 +263,8 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
         emulation.join();
     if (graphics.joinable())
         graphics.join();
+    report_times("draw", render_times);
+    report_times("present", present_times);
     if (video_failed.load())
         return WindowExit::Failed;
     if (restart)

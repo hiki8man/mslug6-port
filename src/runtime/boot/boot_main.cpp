@@ -174,7 +174,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
             return 2;
         }
         live->imgui.set_game_menu(game.title, patches.menu_entries());
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
         live->enable_sprite_tags = profile_matches ? game.enable_sprite_tags : nullptr;
         live->imgui.set_sprite_filters_available(live->enable_sprite_tags != nullptr);
 #endif

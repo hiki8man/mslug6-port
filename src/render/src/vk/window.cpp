@@ -6,14 +6,14 @@
 #include <cstdio>
 
 #include <SDL3/SDL.h>
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
 #include <SDL3/SDL_vulkan.h>
 #endif
 
 namespace dream::render::vk {
 
 namespace {
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
 constexpr std::uint32_t kFramesInFlight = 2;
 #endif
 
@@ -62,7 +62,17 @@ bool Window::create(const char* title, int width, int height, bool want_validati
         error_ = std::string("SDL_Init: ") + SDL_GetError();
         return false;
     }
-#ifdef DREAM_WITH_DX11
+#ifdef DREAM_WITH_OPENGL
+    if (!SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3) ||
+        !SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3) ||
+        !SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE) ||
+        !SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1)) {
+        error_ = std::string("SDL_GL_SetAttribute: ") + SDL_GetError();
+        return false;
+    }
+    (void)want_validation;
+    constexpr SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL;
+#elif defined(DREAM_WITH_DX11)
     (void)want_validation;
     constexpr SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE;
 #else
@@ -81,7 +91,7 @@ bool Window::create(const char* title, int width, int height, bool want_validati
     refresh_devices();
     set_bindings(Bindings::defaults());
     set_arcade_input(ArcadeInputMap::defaults());
-#ifdef DREAM_WITH_DX11
+#ifndef DREAM_WITH_VULKAN
     return true;
 #else
     std::uint32_t ext_count = 0;
@@ -166,7 +176,7 @@ void Window::apply_window_aspect() {
     applied_aspect_ = requested;
 }
 
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
 // FIFO is the only mode the specification requires a surface to support, so everything else is
 // asked for and accepted only if the surface offers it. Silently falling back is deliberate: this
 // is reached from a measurement flag, and a benchmark option that can refuse to open a window is
@@ -723,7 +733,7 @@ bool Window::pressed(Control c) const noexcept {
     return pressed_[static_cast<unsigned>(c)];
 }
 
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
 bool Window::begin_frame(std::uint32_t& image_index, VkCommandBuffer& cmd) {
     return begin_frame(image_index, cmd, UINT64_MAX) == FrameStatus::Ready;
 }
@@ -861,7 +871,7 @@ bool Window::read_pixels(std::vector<std::uint8_t>& out, std::uint32_t& width,
 
 #endif
 void Window::destroy() {
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
     if (ctx_.device()) {
         vkDeviceWaitIdle(ctx_.device());
         destroy_swapchain();

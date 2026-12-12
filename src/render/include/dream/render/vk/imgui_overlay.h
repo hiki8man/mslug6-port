@@ -17,7 +17,7 @@
 #ifdef DREAM_WITH_DX11
 struct ID3D11Device;
 struct ID3D11DeviceContext;
-#else
+#elif defined(DREAM_WITH_VULKAN)
 #include <vulkan/vulkan.h>
 #endif
 
@@ -86,7 +86,7 @@ public:
     void reset_to_root();
     ArcadeInputMap take_arcade_input() const;
 
-#ifdef DREAM_WITH_DX11
+#ifndef DREAM_WITH_VULKAN
     Actions draw_overlay(const OverlayState& state);
 #else
     Actions draw_overlay(VkCommandBuffer cmd, const OverlayState& state);
@@ -134,7 +134,7 @@ private:
     };
 
     Window* window_ = nullptr;
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
 #endif
     bool initialized_ = false;

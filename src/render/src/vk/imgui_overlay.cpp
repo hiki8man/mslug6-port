@@ -16,6 +16,8 @@
 #include <imgui.h>
 #ifdef DREAM_WITH_DX11
 #include <backends/imgui_impl_dx11.h>
+#elif defined(DREAM_WITH_OPENGL)
+#include <backends/imgui_impl_opengl3.h>
 #else
 #include <backends/imgui_impl_vulkan.h>
 #endif
@@ -139,7 +141,7 @@ ImGuiOverlay::~ImGuiOverlay() {
     destroy();
 }
 
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
 bool ImGuiOverlay::init(Window& window) {
     if (initialized_)
         return true;
@@ -212,12 +214,27 @@ bool ImGuiOverlay::init(Window& window, ID3D11Device* device, ID3D11DeviceContex
     initialized_ = true;
     return true;
 }
+#elif defined(DREAM_WITH_OPENGL)
+bool ImGuiOverlay::init(Window& window) {
+    window_ = &window;
+    create_ui_context();
+    if (!ImGui_ImplSDL3_InitForOpenGL(window.sdl_window(), SDL_GL_GetCurrentContext()) ||
+        !ImGui_ImplOpenGL3_Init("#version 330 core")) {
+        if (ImGui::GetIO().BackendPlatformUserData)
+            ImGui_ImplSDL3_Shutdown();
+        ImGui::DestroyContext();
+        window_ = nullptr;
+        return false;
+    }
+    initialized_ = true;
+    return true;
+}
 #endif
 
 void ImGuiOverlay::destroy() {
     if (!window_)
         return;
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
     auto& ctx = window_->context();
     if (ctx.device())
         vkDeviceWaitIdle(ctx.device());
@@ -225,6 +242,8 @@ void ImGuiOverlay::destroy() {
     if (initialized_) {
 #ifdef DREAM_WITH_DX11
         ImGui_ImplDX11_Shutdown();
+#elif defined(DREAM_WITH_OPENGL)
+        ImGui_ImplOpenGL3_Shutdown();
 #else
         ImGui_ImplVulkan_Shutdown();
 #endif
@@ -232,7 +251,7 @@ void ImGuiOverlay::destroy() {
         ImGui::DestroyContext();
         initialized_ = false;
     }
-#ifndef DREAM_WITH_DX11
+#ifdef DREAM_WITH_VULKAN
     if (pool_ && ctx.device()) {
         vkDestroyDescriptorPool(ctx.device(), pool_, nullptr);
         pool_ = VK_NULL_HANDLE;
@@ -1029,7 +1048,7 @@ void ImGuiOverlay::draw_arcade_settings_page(Actions& actions, float scale) {
     draw_centered_text(tr("arcade.hint"), ImVec4(0.68f, 0.76f, 0.90f, 0.92f));
 }
 
-#ifdef DREAM_WITH_DX11
+#ifndef DREAM_WITH_VULKAN
 ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(const OverlayState& state) {
 #else
 ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const OverlayState& state) {
@@ -1060,8 +1079,10 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
 
 #ifdef DREAM_WITH_DX11
     ImGui_ImplDX11_NewFrame();
+#elif defined(DREAM_WITH_OPENGL)
+    ImGui_ImplOpenGL3_NewFrame();
 #else
-    ImGui_ImplVulkan_NewFrame();
+ImGui_ImplVulkan_NewFrame();
 #endif
     ImGui_ImplSDL3_NewFrame();
 
@@ -1223,9 +1244,9 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
                     std::ranges::find(kVideoFilters, filter, &VideoFilterOption::mode);
                 bool foc_filter = false;
                 ImGui::BeginDisabled(!sprite_filters_available_);
-                const bool click_filter =
-                    mame_row("##video_filter", dream::i18n::tr("video.filter"), scale,
-                             dream::i18n::tr(current->label), sprite_filters_available_, &foc_filter);
+                const bool click_filter = mame_row(
+                    "##video_filter", dream::i18n::tr("video.filter"), scale,
+                    dream::i18n::tr(current->label), sprite_filters_available_, &foc_filter);
                 ImGui::EndDisabled();
                 const bool left_filter = foc_filter && ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
                 if (sprite_filters_available_ &&
@@ -1277,8 +1298,10 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
     ImGui::Render();
 #ifdef DREAM_WITH_DX11
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+#elif defined(DREAM_WITH_OPENGL)
+    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 #else
-    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
+ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
 #endif
     return actions;
 }
