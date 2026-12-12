@@ -1,6 +1,6 @@
 # Metal Slug 6 PC Port (Atomiswave Static Recompilation)
 
-A PC static recompilation port of **Metal Slug 6** (Atomiswave `ax3001`), built on **dream-recomp**, a Sega Dreamcast static recompilation framework. This port extends the framework to support Atomiswave cartridge hardware and includes Vulkan and Direct3D 11 rendering, SDL3 audio and input, and a MAME-style Dear ImGui menu.
+A PC static recompilation port of **Metal Slug 6** (Atomiswave `ax3001`), built on **dream-recomp**, a Sega Dreamcast static recompilation framework. The port adds Atomiswave cartridge support and a choice of Direct3D, Vulkan and OpenGL renderers. It uses SDL3 for audio and input and Dear ImGui for a MAME-style menu.
 
 The port already supports a full playthrough, and development is ongoing.
 
@@ -12,7 +12,7 @@ The port already supports a full playthrough, and development is ongoing.
 
 - **Static recompilation** of the game's SH-4 code to C++20 at build time, with Atomiswave hardware emulation and PVR rendering.
 - **MAME-style settings menu (`Tab`)** for input, video, arcade settings, and patches, with English, Simplified Chinese, and Traditional Chinese interfaces. [Arcade settings guide](docs/atomiswave.md#arcade-settings)
-- **Video settings** include Original, Linear Softening, ScaleNxPlus, xBrz, and optional 448p overscan cropping. ScaleNxPlus scales sprites on the GPU at 2× for 1× internal rendering and at 4× for higher integer internal resolutions. The finished frame is scaled linearly to the window. xBrz automatically selects a GPU sprite scaling factor from 2× to 6× based on the viewport and internal resolution. [Sprite filter details](docs/runtime-render.md#metal-slug-6-sprite-filters)
+- **Video settings** include optional 448p overscan cropping and two modes on every renderer, Original and Linear Softening. Vulkan and Direct3D 11 also support ScaleNxPlus and xBrz. ScaleNxPlus scales sprites on the GPU at 2× for 1× internal rendering and at 4× for higher integer internal resolutions. The finished frame is scaled linearly to the window. xBrz automatically selects a GPU sprite scaling factor from 2× to 6× based on the viewport and internal resolution. [Sprite filter details](docs/runtime-render.md#metal-slug-6-sprite-filters)
 - **Window shortcuts** include Pause (`~`) and the frame-rate and emulation-speed display (`F10`).
 - **`config.toml`** stores interface language, video settings, input bindings, and patch preferences. It automatically imports legacy `patches.toml` and `bindings.txt` when needed.
 - **Runtime patches**
@@ -33,9 +33,15 @@ The port already supports a full playthrough, and development is ongoing.
 3. Start `MetalSlug6.exe`. On first launch, it extracts and verifies the chip files and prepares
    them for play. After successful preparation, it removes the copy of the ZIP from `data/`.
 
-In the combined Windows build, open **Tab → Video Settings** to choose Auto, Vulkan, or Direct3D 11.
-Auto tries Vulkan first and falls back to Direct3D 11 if Vulkan fails to initialize. Both backends
-offer the same sprite filters. Choose **Apply renderer and restart game** to switch immediately.
+In the combined Windows build, open **Tab → Video Settings**, select a renderer, then choose
+**Apply renderer and restart game**.
+
+**Automatic** on x64 tries Direct3D 11, Vulkan, Direct3D 9Ex, then OpenGL 3.3.
+The x86 compatibility build tries Direct3D 11, Direct3D 9Ex, traditional Direct3D 9, then
+OpenGL 3.3. Use `--dx9classic` to try traditional Direct3D 9 first on x86. A manual choice goes first.
+If it fails to initialize, the launcher tries the remaining backends once each in the same order.
+The menu shows the active renderer and keeps your saved preference. For a single launch you can
+also pass `--dx11`, `--vulkan`, `--dx9`, or `--opengl`.
 
 ## Repository Layout
 
@@ -58,8 +64,8 @@ mslug6-port/
 
 ## Building from Source
 
-Use CMake 3.24 or newer, Python 3.10 or newer, and a C++20 toolchain. Windowed builds also need the
-Vulkan development files, `glslc`, and the SDL3 development package.
+Use CMake 3.24 or newer, Python 3.10 or newer, and a C++20 toolchain. Windowed builds need
+SDL3. Builds that include Vulkan also need Vulkan development files and `glslc`.
 
 ### Prepare the ROM data
 
@@ -86,23 +92,28 @@ cmake --build build --target mslug6_boot --parallel
 
 ### Windows
 
+The x64 package targets Windows 7 SP1 and later. For the separate x86 SSE2 build targeting
+Windows XP SP3, see [Windows compatibility builds](docs/build-windows-compat.md).
+Keep the two SDL3 DLLs in separate package folders.
+
 Use an x64 Developer PowerShell for Visual Studio with Ninja, the Vulkan SDK, and Windows SDK
-`fxc`. Set `$SDL3Root` to the SDL3 development package for Visual C++. The combined executable
-loads Vulkan at runtime when selected and can run on a Direct3D 11 feature level 11_0 device
-without the Vulkan loader.
+`fxc`. Set `$SDL3Root` to the SDL3 development package for Visual C++. The existing `DREAM_VULKAN_DX11` option now builds all four
+renderers. The launcher loads graphics libraries on demand. A compatible Direct3D or OpenGL
+driver can run the game without a Vulkan loader.
 
 ```powershell
 $SDL3Root = 'C:\SDK\SDL3'
 cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DDREAM_RENDERER=ON `
-  -DDREAM_VULKAN_DX11=ON -DDREAM_WIN32_GUI=ON "-DSDL3_DIR=$SDL3Root/cmake"
+  -DDREAM_VULKAN_DX11=ON -DDREAM_WINDOWS_COMPAT=win7 -DDREAM_WERROR=OFF `
+  -DDREAM_WIN32_GUI=ON "-DSDL3_DIR=$SDL3Root/cmake"
 cmake --build build-win --target mslug6_boot --parallel
-Copy-Item -LiteralPath (Join-Path $SDL3Root 'lib/x64/SDL3.dll') -Destination 'build-win/src/game/SDL3.dll'
 .\build-win\src\game\mslug6_boot.exe --config src/game/mslug6.toml --window
 ```
 
 ### Package the Windows build
 
-After building `mslug6_boot`, run the packager. It defaults to `dist/MetalSlug6/` and recreates the
+After building `mslug6_boot`, run the packager. It defaults to `dist/MetalSlug6/` for x64 and
+`dist/MetalSlug6-x86/` for the XP build. It recreates the
 selected output directory. Use a fresh `-OutDir` to preserve an existing package and its `data/`
 directory, including NVRAM.
 

@@ -28,6 +28,7 @@ if(DREAM_DX11 AND (NOT DREAM_RENDERER OR NOT WIN32))
   message(FATAL_ERROR "DREAM_DX11 requires a Windows build with DREAM_RENDERER enabled")
 endif()
 
+include(cmake/WindowsCompat.cmake)
 include(cmake/DreamTargetDefaults.cmake)
 
 if(DREAM_BUILD_TESTS)

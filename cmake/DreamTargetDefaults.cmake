@@ -11,6 +11,13 @@
 function(dream_target_defaults tgt)
   target_compile_features(${tgt} PUBLIC cxx_std_20)
   if(MSVC)
+    get_target_property(_type ${tgt} TYPE)
+    if(DREAM_WINDOWS_THUNK AND _type STREQUAL "EXECUTABLE")
+      target_sources(${tgt} PRIVATE "${DREAM_WINDOWS_THUNK}")
+      # WIN32_EXECUTABLE can be assigned after this helper is called.
+      target_link_options(${tgt} PRIVATE
+        "/SUBSYSTEM:$<IF:$<BOOL:$<TARGET_PROPERTY:WIN32_EXECUTABLE>>,WINDOWS,CONSOLE>,${DREAM_WINDOWS_VERSION}")
+    endif()
     target_compile_options(${tgt} PRIVATE
       /W4 /permissive- /Zc:preprocessor /Zc:__cplusplus /utf-8
       /fp:strict /fp:except-

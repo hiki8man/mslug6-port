@@ -1,0 +1,77 @@
+# Windows compatibility builds
+
+Build on a modern Windows development machine with MSVC, Ninja, CMake 3.24 or newer,
+Python 3.10 or newer and the Windows SDK including `fxc.exe`. Follow the
+[cartridge preparation instructions](../README.md#prepare-the-rom-data) first.
+Use separate build and package directories for each architecture.
+
+| Release target | CPU | Automatic renderer order |
+| --- | --- | --- |
+| Windows 7 SP1 x64 | x86-64 | Direct3D 11, Vulkan, Direct3D 9Ex, OpenGL 3.3 |
+| Windows XP SP3 x86 | x86 with SSE2 | Direct3D 11, Direct3D 9Ex, Direct3D 9, OpenGL 3.3 |
+
+These are compatibility targets. The original systems still need hardware testing.
+Windows XP skips the missing DX11 and 9Ex interfaces. Traditional D3D9 requires Shader
+Model 3.0, hardware vertex processing and dynamic textures. OpenGL needs a driver
+providing a 3.3 core context. Windows 7 can use DX11 on a feature level 11_0 adapter.
+
+## Shared build settings
+
+The [x64 build](../README.md#windows) defaults to `DREAM_WINDOWS_COMPAT=win7` in a
+fresh combined MSVC build directory. Use `native` to opt out of compatibility linking.
+The compatibility configurations link the static MSVC runtime. CMake downloads
+[YY-Thunks 1.2.3](https://www.nuget.org/packages/YY-Thunks/1.2.3) and verifies its SHA-256.
+For offline builds, unpack the NuGet package and set `FETCHCONTENT_SOURCE_DIR_YY_THUNKS`
+to the directory containing `build/native/objs`.
+
+## Build the x86 SDL3 DLL
+
+Use the **x64_x86 Cross Tools Command Prompt** for Visual Studio and launch PowerShell
+in it. Verify `$env:VSCMD_ARG_TGT_ARCH` is `x86`. Unpack the
+[SDL 3.4.22 source archive](https://github.com/libsdl-org/SDL/releases/tag/release-3.4.22)
+into a separate SDK directory. Set the source path below to that directory. This build
+uses DirectSound and disables SDL's own renderers. The application supplies its graphics
+backends. The standard x86 VC DLL can import APIs missing on XP.
+
+```powershell
+$src = 'C:/SDK/SDL3-3.4.22'
+$prefix = Join-Path $PWD 'build-sdl-xp/install'
+cmake -S $src -B build-sdl-xp -G Ninja -DCMAKE_BUILD_TYPE=Release `
+  "-DCMAKE_INSTALL_PREFIX=$prefix" -DCMAKE_TRY_COMPILE_CONFIGURATION=Release `
+  "-DCMAKE_SHARED_LINKER_FLAGS=/SUBSYSTEM:WINDOWS,5.01" `
+  -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_LIBC=OFF `
+  -DSDL_TESTS=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_EXAMPLES=OFF `
+  -DSDL_VULKAN=OFF -DSDL_GPU=OFF -DSDL_RENDER=OFF `
+  -DSDL_OPENGLES=OFF -DSDL_OPENGL=ON -DSDL_WASAPI=OFF `
+  -DSDL_DIRECTX=ON -DSDL_CAMERA=OFF -DSDL_XINPUT=ON
+cmake --build build-sdl-xp --parallel 4
+cmake --install build-sdl-xp
+```
+
+## Build the x86 launcher
+
+From the same shell, in the repository root, use the following commands.
+This configuration does not look for the Vulkan SDK or loader.
+
+```powershell
+cmake -S . -B build-xp -G Ninja -DCMAKE_BUILD_TYPE=Release `
+  -DCMAKE_TRY_COMPILE_CONFIGURATION=Release -DDREAM_WINDOWS_COMPAT=xp `
+  -DDREAM_RENDERER=ON -DDREAM_WIN32_GUI=ON -DDREAM_WERROR=OFF `
+  "-DSDL3_DIR=$prefix/cmake"
+cmake --build build-xp --target mslug6_boot --parallel 4
+pwsh -File tools/package_release.ps1 -BuildDir build-xp -OutDir dist/MetalSlug6-x86-release
+```
+
+The build copies the matching SDL3 DLL next to the executable and checks both files for
+machine type, subsystem version and known incompatible direct imports. Run the check
+again if you replace a DLL. Use `win7` instead of `xp` for the x64 package.
+
+```powershell
+python tools/check_windows_imports.py xp build-xp/src/game/mslug6_boot.exe build-xp/src/game/SDL3.dll
+```
+
+The check covers known loader regressions. Test the packaged application on the target OS
+with the vendor's graphics driver. Check automatic selection, the Tab menu, audio, window
+resize and recovery after switching applications. Force traditional D3D9 with
+`--dx9classic`. The existing `--dx9` and `--dx9ex` options still select 9Ex first.
+Keep each package with its own SDL3 DLL and use a fresh output directory when packaging.

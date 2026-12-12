@@ -3,6 +3,12 @@
 This build started from dream-recomp (GPL-2.0, see `LICENSE`) and carries no code from the KOF XI
 port. The hardware descriptions it was written against are third-party and are listed here.
 
+## YY-Thunks (MIT)
+
+The Windows compatibility builds link [YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks)
+for older Windows API support. The package includes its
+[MIT license](../third_party/YY-Thunks-LICENSE.txt).
+
 ## MAME (BSD-3-Clause)
 
 Portions of `src/aw/` express behaviour from these MAME sources:

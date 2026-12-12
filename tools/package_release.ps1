@@ -7,9 +7,17 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+$cache = Join-Path $RepoRoot "$BuildDir\CMakeCache.txt"
+$compat = if (Test-Path -LiteralPath $cache) {
+    (Select-String -LiteralPath $cache -Pattern '^DREAM_WINDOWS_COMPAT:STRING=(win7|xp)$' |
+        Select-Object -First 1 -ExpandProperty Line) -replace '^.*=', ''
+}
+if ($compat -eq 'xp' -and !$PSBoundParameters.ContainsKey('OutDir')) {
+    $OutDir = 'dist\MetalSlug6-x86'
+}
 $ExeSrc = Join-Path $RepoRoot "$BuildDir\src\game\mslug6_boot.exe"
 $SdlSrc = Join-Path $RepoRoot "$BuildDir\src\game\SDL3.dll"
-if (!(Test-Path $SdlSrc)) {
+if (!$compat -and !(Test-Path $SdlSrc)) {
     $SdlSrc = Join-Path $RepoRoot "third_party\win-deps\sdl3\SDL3-3.4.22\lib\x64\SDL3.dll"
 }
 $Dest = Join-Path $RepoRoot $OutDir
@@ -60,6 +68,10 @@ Set-Content -Path (Join-Path $Dest "README.txt") -Value $Readme -Encoding UTF8
 $ImGuiLic = Join-Path $RepoRoot "third_party\imgui\LICENSE.txt"
 if (Test-Path $ImGuiLic) {
     Copy-Item $ImGuiLic (Join-Path $Dest "LICENSE-imgui.txt")
+}
+if ($compat) {
+    Copy-Item -LiteralPath (Join-Path $RepoRoot "third_party\YY-Thunks-LICENSE.txt") `
+        -Destination (Join-Path $Dest "LICENSE-YY-Thunks.txt")
 }
 
 Write-Host "Release package ready at: $Dest"

@@ -25,6 +25,7 @@ if(NOT EXISTS ${_mslug6_bin})
   return()  # nobody's dump here: nothing to translate
 endif()
 
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(_gen ${CMAKE_CURRENT_BINARY_DIR}/gen)
 file(MAKE_DIRECTORY ${_gen})
 
@@ -153,6 +154,17 @@ target_link_libraries(mslug6_boot PRIVATE dream::boot dream::translator mslug6_n
 dream_target_defaults(mslug6_boot)
 if(TARGET dream::render_window)
   target_sources(mslug6_boot PRIVATE sprite_draws.cpp)
+  if(DREAM_WINDOWS_THUNK AND (DREAM_VULKAN_DX11 OR DREAM_XP_WINDOW))
+    if(NOT TARGET SDL3::SDL3-shared)
+      message(FATAL_ERROR "The Windows compatibility package requires shared SDL3")
+    endif()
+    add_custom_command(TARGET mslug6_boot POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SDL3::SDL3-shared>"
+              "$<TARGET_FILE_DIR:mslug6_boot>/SDL3.dll"
+      COMMAND ${Python3_EXECUTABLE} "${DREAM_ROOT}/tools/check_windows_imports.py" ${DREAM_WINDOWS_COMPAT}
+              "$<TARGET_FILE:mslug6_boot>" "$<TARGET_FILE_DIR:mslug6_boot>/SDL3.dll"
+      VERBATIM)
+  endif()
 endif()
 if(WIN32 AND DREAM_WIN32_GUI)
   set_target_properties(mslug6_boot PROPERTIES WIN32_EXECUTABLE TRUE)
