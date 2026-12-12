@@ -1,5 +1,6 @@
 add_library(dream_boot STATIC
   boot_main.cpp
+  guest_run.cpp
   boot_cli.cpp
   boot_debug.cpp
   boot_diagnostics.cpp
@@ -18,7 +19,8 @@ if(TARGET dream::render_window OR DREAM_BUILD_TESTS)
 endif()
 
 if(TARGET dream::render_window)
-  target_sources(dream_boot PRIVATE boot_video.cpp boot_window.cpp)
+  target_sources(dream_boot PRIVATE boot_video.cpp boot_window.cpp
+    window_run.cpp video/guest_video.cpp)
   target_link_libraries(dream_boot PUBLIC dream::render_window PRIVATE dream_video_queue)
   target_compile_definitions(dream_boot PUBLIC DREAM_WITH_RENDERER)
 endif()
