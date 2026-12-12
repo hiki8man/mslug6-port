@@ -1,29 +1,14 @@
 #!/usr/bin/env python3
 """Add the credit settings, Rush gauge colours, and bottom HUD hooks."""
 
-import argparse
-from pathlib import Path
-
-from hook_mslug6_maximum_brightness import hook_rush_gauge
+from maximum_brightness import hook_rush_gauge
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("source", type=Path)
-    parser.add_argument("output", type=Path)
-    args = parser.parse_args()
-    source = args.source.read_text(encoding="utf-8")
-    include = '#include "dream/runtime/sh4/abi.h"\n'
-    declaration = (
-        "namespace dream::boot {\n"
-        "void apply_mslug6_credit_rules(::dream::Memory&);\n"
-        "std::uint32_t mslug6_overscan_hud_row_offset() noexcept;\n"
-        "}\n"
-    )
-    site = "    c.r[1] = 0x8c2ef834u;\n"
-    if source.count(include) != 1 or source.count(site) != 1:
+def apply(source):
+    # Another routine reads this address too. Match the instruction, not the split unit.
+    site = "    // 0x8c07a96e: mov.l 0x8c07a99c,r1\n    c.r[1] = 0x8c2ef834u;\n"
+    if source.count(site) != 1:
         raise ValueError("expected a single read of the starting lives at 0x8c07a96e")
-    source = source.replace(include, include + declaration)
     source = source.replace(site, "    ::dream::boot::apply_mslug6_credit_rules(m);\n" + site)
 
     # The hostage counters and Rush multiplier use 16-pixel FIX rows.
@@ -42,8 +27,4 @@ def main():
         if source.count(original) != 1:
             raise ValueError(f"expected one bottom HUD anchor at 0x{instruction}")
         source = source.replace(original, location + f"{value}u {offset};\n")
-    args.output.write_text(hook_rush_gauge(source), encoding="utf-8", newline="\n")
-
-
-if __name__ == "__main__":
-    main()
+    return hook_rush_gauge(source)

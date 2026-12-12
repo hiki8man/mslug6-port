@@ -17,6 +17,7 @@ struct DeferredRte {
     void* patch = nullptr;
 };
 
+void set_idle_skip(bool enabled) noexcept;
 void set_deferred_rte(DeferredRte config) noexcept;
 bool deferred_rte_pending(const Ctx& c) noexcept;
 

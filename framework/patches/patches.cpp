@@ -67,18 +67,17 @@ Patches::Patches(std::span<const PatchFactory> factories) {
 
 Patches::~Patches() = default;
 
-bool Patches::configure(const std::filesystem::path& game_config, const PatchOptions& options,
+bool Patches::configure(const std::filesystem::path& settings_path,
+                        const std::filesystem::path& profile_dir, const PatchOptions& options,
                         std::string& error) {
     if (patches_.empty())
         return true;
 
     PatchSettings settings;
-    const auto dir = game_config.parent_path();
-    const auto unified = dir / "config.toml";
-    const auto legacy = dir / "patches.toml";
+    const auto legacy = profile_dir / "patches.toml";
     std::error_code ec;
-    if (std::filesystem::exists(unified, ec)) {
-        if (!read_config(unified, settings, error, false))
+    if (std::filesystem::exists(settings_path, ec)) {
+        if (!read_config(settings_path, settings, error, false))
             return false;
     } else if (!read_config(legacy, settings, error, true)) {
         return false;

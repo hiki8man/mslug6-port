@@ -151,7 +151,7 @@ def main():
     d = sub.add_parser("decrypt")
     d.add_argument("src")
     d.add_argument("dst")
-    d.add_argument("--key", default="0x82")
+    d.add_argument("--key", help="board key (default: game/cartridge.toml)")
     d.add_argument("--base-word", default="0")
     h = sub.add_parser("header")
     h.add_argument("src")
@@ -165,7 +165,11 @@ def main():
         show_header(args.src)
         return 0
 
-    key = int(args.key, 0)
+    if args.key is None:
+        from awtool.cartridge import load_cartridge
+        key = load_cartridge(pathlib.Path(__file__).resolve().parents[1] / "game/cartridge.toml")["key"]
+    else:
+        key = int(args.key, 0)
     cipher = AWCipher(key)
     data = pathlib.Path(args.src).read_bytes()
     out = cipher.decrypt_bytes(data, int(args.base_word, 0))

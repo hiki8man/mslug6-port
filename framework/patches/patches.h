@@ -51,7 +51,8 @@ public:
     explicit Patches(std::span<const PatchFactory> factories);
     ~Patches();
 
-    bool configure(const std::filesystem::path& game_config, const PatchOptions& options,
+    bool configure(const std::filesystem::path& settings_path,
+                   const std::filesystem::path& profile_dir, const PatchOptions& options,
                    std::string& error);
     std::vector<PatchMenuEntry> menu_entries() const;
     bool requires_full_height() const;

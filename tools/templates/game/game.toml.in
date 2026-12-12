@@ -1,0 +1,19 @@
+[game]
+id = "{game_id}"
+title = {title}
+executable = "{game_id}"
+region = {region}
+
+[binary]
+path = "../local/extracted/{game_id}_payload.bin"
+load_address = {load_address:#010x}
+link_address = {load_address:#010x}
+entry = {entry:#010x}
+
+[functions]
+# Add any indirect call targets discovered during testing here.
+extra = []
+
+[atomiswave]
+cart = "../local/rom"
+flash = "../local/nvram/aw_flash.bin"

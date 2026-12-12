@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
 """Align the arcade HUD and bypass the gameplay masks in 480p."""
 
-import argparse
-from pathlib import Path
-
 
 def replace_position(source, instruction, original, replacement):
     site = f"    // {instruction}\n"
@@ -13,26 +10,8 @@ def replace_position(source, instruction, original, replacement):
     return source.replace(old, site + f"    {replacement}\n")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path)
-    parser.add_argument("output", type=Path)
-    args = parser.parse_args()
-    source = args.source.read_text(encoding="utf-8")
-
-    include = '#include "dream/runtime/sh4/abi.h"\n'
+def apply(source):
     read = "    c.r[0] = static_cast<std::uint32_t>(static_cast<std::int32_t>("
-    if source.count(include) != 1:
-        raise ValueError("expected the SH-4 ABI include in the HUD unit")
-    declaration = (
-        "namespace dream::boot {\n"
-        "bool mslug6_move_single_credit_counter(::dream::Memory&);\n"
-        "bool mslug6_skip_gameplay_overscan(::dream::Memory&);\n"
-        "std::uint32_t mslug6_overscan_hud_row_offset() noexcept;\n"
-        "}\n"
-    )
-    source = source.replace(include, include + declaration)
-
     # Both gameplay draw paths call the same routine to submit the two black bars.
     for address in ("8c05b404", "8c05b55c"):
         call = f"        c.pc = 0x{address}u; fn_8c0d3274(c, m);\n"
@@ -78,8 +57,4 @@ def main():
             site + read + "static_cast<std::int16_t>(m.read16(c.r[15] + "
             "(::dream::boot::mslug6_move_single_credit_counter(m) ? 12u : 10u)))));\n",
         )
-    args.output.write_text(source, encoding="utf-8", newline="\n")
-
-
-if __name__ == "__main__":
-    main()
+    return source

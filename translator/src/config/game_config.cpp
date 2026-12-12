@@ -173,7 +173,7 @@ bool finish(const toml::table& t, const std::filesystem::path& dir, GameConfig& 
             return false;
         if (!flash.empty())
             cfg.flash_path = dir / flash;
-        std::uint32_t key = 0x82;
+        std::uint32_t key = 0;
         if (!get_u32(aw["key"], "atomiswave.key", key, error, false))
             return false;
         cfg.key = static_cast<std::uint8_t>(key & 0xFFu);

@@ -1,4 +1,4 @@
-// Per-game configuration (ADR 14): one TOML file under games/<id>/ describing the disc, the
+// Per-game configuration (ADR 14): one game/game.toml file describing the disc, the
 // executable's load and link addresses, relocated regions, extra discovery seeds, symbol names and
 // HLE/hook overrides. Schema in docs/game-config.md.
 #pragma once
@@ -26,9 +26,9 @@ struct Relocation {
 // BIOS, the ROM board holds the mask ROMs, and the G1 DMA moves code out of them. Everything the
 // real board needs is named here.
 struct AtomiswaveConfig {
-    std::filesystem::path cart_dir;  // raw chips: ax3001p01.fmem1, ax3001m01.mrom1 .. mrom4
+    std::filesystem::path cart_dir;
     std::optional<std::filesystem::path> flash_path;  // 128 KB BIOS flash image / save file
-    std::uint8_t key = 0x82;                          // ROM board cipher key
+    std::uint8_t key = 0;                             // ROM board cipher key
 };
 
 struct GameConfig {

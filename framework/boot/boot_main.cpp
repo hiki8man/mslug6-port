@@ -25,6 +25,7 @@
 #include "boot/boot_debug.h"
 #include "boot/boot_diagnostics.h"
 #include "boot/boot_machine.h"
+#include "boot/boot_profile.h"
 #include "boot/boot_video.h"
 #include "boot/boot_window.h"
 #include "patches/patches.h"
@@ -67,43 +68,21 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
             return 2;
     }
 
-    dream::translator::GameConfig cfg;
-    std::string err;
-    const bool portable = opt.config.empty();
-    if (portable) {
-        if (!game.prepare_rom) {
-            std::fprintf(stderr, "--config is required\n");
-            return 2;
-        }
-#ifdef DREAM_WITH_RENDERER
-        opt.window_mode = true;
-#endif
-        if (!game.prepare_rom(argv[0], cfg, opt.config))
+    BootProfile profile;
+    switch (load_boot_profile(argv[0], game, opt, profile)) {
+        case ParseResult::Ok:
+            break;
+        case ParseResult::ExitOk:
             return 0;
+        case ParseResult::Error:
+            return 2;
     }
-#ifndef DREAM_WITH_RENDERER
-    if (opt.window_mode) {
-        std::fprintf(stderr,
-                     "this build has no renderer: configure with -DDREAM_RENDERER=ON and make sure "
-                     "Vulkan, SDL3 and glslc are found\n");
-        return 2;
-    }
-#endif
-    if (!portable && !dream::translator::load_game_config(opt.config, cfg, err)) {
-        std::fprintf(stderr, "%s\n", err.c_str());
-        return 2;
-    }
-
-    const bool profile_matches = cfg.id == game.id;
-    if (cfg.atomiswave && (!profile_matches || game.cart.empty())) {
-        std::fprintf(stderr, "atomiswave: no cartridge layout for %s\n", cfg.id.c_str());
-        return 2;
-    }
-    Patches patches(profile_matches && cfg.atomiswave ? game.patches
-                                                      : std::span<const PatchFactory>{});
+    const auto& [cfg, profile_dir, settings_path] = profile;
+    std::string err;
+    Patches patches(game.patches);
     const PatchOptions patch_options{cfg.id, cfg.atomiswave.has_value(), opt.accurate_load,
                                      opt.window_mode && !opt.writeback};
-    if (!patches.configure(opt.config, patch_options, err)) {
+    if (!patches.configure(settings_path, profile_dir, patch_options, err)) {
         std::fprintf(stderr, "%s\n", err.c_str());
         return 2;
     }
@@ -111,13 +90,13 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
         game.set_native(!opt.no_native);
 
     BootMachine machine;
-    if (!machine.init(opt, cfg, patches, game.cart, session.atomiswave, session.rtc_seconds,
+    if (!machine.init(opt, cfg, patches, game, session.atomiswave, session.rtc_seconds,
                       session.prior_frames))
         return 2;
 
     // Keep the optional host annotations alongside a selected TA capture for renderer diagnostics.
-    if (profile_matches && game.capture_sprite_tags && game.enable_sprite_tags &&
-        !opt.dump_ta.empty() && opt.dump_ta_at_frame && std::getenv("DREAM_DUMP_SPRITE_TAGS")) {
+    if (game.capture_sprite_tags && game.enable_sprite_tags && !opt.dump_ta.empty() &&
+        opt.dump_ta_at_frame && std::getenv("DREAM_DUMP_SPRITE_TAGS")) {
         game.enable_sprite_tags(true);
         auto dump = std::move(machine.pvr.on_render);
         machine.pvr.on_render = [&, dump = std::move(dump),
@@ -138,7 +117,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
     }
 
     std::unique_ptr<ArcadeSettings> arcade;
-    if (opt.window_mode && profile_matches && session.atomiswave && game.arcade_settings) {
+    if (opt.window_mode && session.atomiswave && game.arcade_settings) {
         arcade = game.arcade_settings();
         arcade->on_machine_ready(*session.atomiswave);
     }
@@ -165,14 +144,12 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
     };
 
     if (opt.window_mode) {
-        dream::i18n::global().load_directory(std::filesystem::path(opt.config).parent_path() /
-                                             "locales");
+        dream::i18n::global().load_directory(profile_dir / "locales");
         using dream::render::Backend;
         if (!session.renderer_options_loaded) {
             session.renderer_override = opt.renderer_override;
             session.renderer_options_loaded = true;
         }
-        const auto settings_path = std::filesystem::path(opt.config).parent_path() / "config.toml";
         const auto make_live = [&] {
             live = std::make_unique<Live>(session.window);
             live->imgui.set_game_menu(game.title, patches.menu_entries());
@@ -220,7 +197,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
             if (std::getenv("DREAM_TEX_DMA_TRACE"))
                 std::fprintf(stderr, "tex-dma: dirty\n");
         };
-        live->enable_sprite_tags = profile_matches ? game.enable_sprite_tags : nullptr;
+        live->enable_sprite_tags = game.enable_sprite_tags;
         live->imgui.set_sprite_filters_available(live->enable_sprite_tags != nullptr);
         live->set_crop_448p(live->imgui.crop_448p());
         live->set_video_filter(live->imgui.video_filter());
@@ -282,7 +259,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
                             {},         {}};
             if (!to_texture)
                 job.background_patches = patches.capture_render_background(machine.sys);
-            if (!to_texture && !opt.writeback && profile_matches && game.capture_sprite_tags)
+            if (!to_texture && !opt.writeback && game.capture_sprite_tags)
                 job.sprite_groups = game.capture_sprite_tags(stream);
             std::future<bool> completed;
             if (to_texture || opt.writeback) {

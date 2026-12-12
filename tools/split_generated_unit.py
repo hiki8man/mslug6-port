@@ -38,8 +38,13 @@ PUBLIC_DEF = re.compile(r"^void ([A-Za-z_]\w*)\(Ctx& c, Memory& m\) \{")
 TABLE_ROW = re.compile(r"\{\s*0x[0-9a-f]+u,\s*&([A-Za-z_]\w*),")
 
 
-def split(unit_path, out_prefix, parts):
-    lines = open(unit_path, "r", encoding="utf-8", newline="").read().split("\n")
+def split(unit_path, out_prefix, parts, transform=None):
+    with open(unit_path, "r", encoding="utf-8") as stream:
+        source = stream.read()
+    if transform:
+        source = transform(source)
+    lines = source.split("\n")
+    del source
 
     defs_start = None
     table_start = None

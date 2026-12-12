@@ -1,50 +1,73 @@
-﻿# Package a Windows release of Metal Slug 6 into dist/MetalSlug6/.
-# Contains NO ROMs, BIOS, or original game assets.
+﻿# Package the configured game. Never copy local/rom, NVRAM, or other user files.
 param(
+    [ValidateNotNullOrEmpty()]
     [string]$BuildDir = "build-win",
-    [string]$OutDir = "dist\MetalSlug6"
+    [ValidateNotNullOrEmpty()]
+    [string]$OutDir
 )
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$cache = Join-Path $RepoRoot "$BuildDir\CMakeCache.txt"
+$BuildDir = [IO.Path]::GetFullPath([IO.Path]::Combine($RepoRoot, $BuildDir))
+$GameDir = Join-Path $BuildDir 'game'
+$Manifest = Join-Path $GameDir 'profile\project.json'
+if (!(Test-Path -LiteralPath $Manifest -PathType Leaf)) {
+    throw "Missing $Manifest. Configure and build the game first."
+}
+$Game = Get-Content -LiteralPath $Manifest -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($Game.id -isnot [string] -or $Game.id -cnotmatch '\A[a-z][a-z0-9_]*\z' -or
+    $Game.executable -isnot [string] -or $Game.executable -cnotmatch '\A[A-Za-z0-9_-]+\z' -or
+    $Game.executable -match '\A(CON|AUX|PRN|NUL|COM[1-9]|LPT[1-9])\z' -or
+    $Game.title -isnot [string] -or [string]::IsNullOrWhiteSpace($Game.title)) {
+    throw "Invalid id, executable or title in $Manifest"
+}
+$Target = "$($Game.id)_boot"
+$ExeName = "$($Game.executable).exe"
+$cache = Join-Path $BuildDir 'CMakeCache.txt'
 $compat = if (Test-Path -LiteralPath $cache) {
     (Select-String -LiteralPath $cache -Pattern '^DREAM_WINDOWS_COMPAT:STRING=(win7|xp)$' |
         Select-Object -First 1 -ExpandProperty Line) -replace '^.*=', ''
 }
-if ($compat -eq 'xp' -and !$PSBoundParameters.ContainsKey('OutDir')) {
-    $OutDir = 'dist\MetalSlug6-x86'
+if (!$PSBoundParameters.ContainsKey('OutDir')) {
+    $OutDir = Join-Path 'dist' $Game.executable
+    if ($compat -eq 'xp') { $OutDir += '-x86' }
 }
-$ExeSrc = Join-Path $RepoRoot "$BuildDir\game\mslug6_boot.exe"
-$SdlSrc = Join-Path $RepoRoot "$BuildDir\game\SDL3.dll"
-if (!$compat -and !(Test-Path $SdlSrc)) {
+$Dest = [IO.Path]::GetFullPath([IO.Path]::Combine($RepoRoot, $OutDir))
+$ExeSrc = Join-Path $GameDir "$Target.exe"
+if (!(Test-Path -LiteralPath $ExeSrc -PathType Leaf)) {
+    $ExeSrc = Join-Path $GameDir "Release\$Target.exe"
+}
+if (!(Test-Path -LiteralPath $ExeSrc -PathType Leaf)) {
+    throw "Cannot find $Target.exe in $GameDir or its Release directory. Build $Target first."
+}
+$SdlSrc = Join-Path (Split-Path -Parent $ExeSrc) 'SDL3.dll'
+if (!$compat -and !(Test-Path -LiteralPath $SdlSrc -PathType Leaf)) {
     $SdlSrc = Join-Path $RepoRoot "third_party\win-deps\sdl3\SDL3-3.4.22\lib\x64\SDL3.dll"
 }
-$Dest = Join-Path $RepoRoot $OutDir
-
-if (!(Test-Path $ExeSrc)) {
-    throw "Executable not found: $ExeSrc (build mslug6_boot first)"
-}
-if (!(Test-Path $SdlSrc)) {
+if (!(Test-Path -LiteralPath $SdlSrc -PathType Leaf)) {
     throw "SDL3.dll not found: $SdlSrc"
 }
 
-if (Test-Path $Dest) {
-    Remove-Item -Recurse -Force $Dest
+# A previous release may already contain a player's dumps, config and save files.
+if ((Test-Path -LiteralPath $Dest) -and
+    (!(Test-Path -LiteralPath $Dest -PathType Container) -or
+     (Get-ChildItem -LiteralPath $Dest -Force | Select-Object -First 1))) {
+    throw "Output directory is not empty: $Dest. Use a fresh -OutDir to protect existing files."
 }
-New-Item -ItemType Directory -Force -Path (Join-Path $Dest "data") | Out-Null
+[IO.Directory]::CreateDirectory((Join-Path $Dest 'data')) | Out-Null
 
-Copy-Item $ExeSrc (Join-Path $Dest "MetalSlug6.exe")
-Copy-Item $SdlSrc (Join-Path $Dest "SDL3.dll")
+Copy-Item -LiteralPath $ExeSrc -Destination (Join-Path $Dest $ExeName)
+Copy-Item -LiteralPath $SdlSrc -Destination (Join-Path $Dest 'SDL3.dll')
 
+$Heading = "$($Game.title) (Atomiswave)"
 $Readme = @"
-Metal Slug 6 (Atomiswave)
-=========================
+$Heading
+$('=' * $Heading.Length)
 
 How to Run:
 1. Place a ZIP archive of your own lawful cartridge dump or the individual
-   chip files into the "data" folder next to MetalSlug6.exe.
-2. Launch MetalSlug6.exe.
+   chip files into the "data" folder next to $ExeName.
+2. Launch $ExeName.
    - On first launch, it verifies the files and prepares them for play. If you
      supply a ZIP archive, the launcher removes it after successful preparation.
    - If the files are missing, place your dump in "data" and click Confirm.
@@ -63,11 +86,11 @@ Default Controls (customizable via the in-game menu, saved to data/config.toml):
 
 Note: This package contains NO copyrighted ROMs, BIOS, or game assets.
 "@
-Set-Content -Path (Join-Path $Dest "README.txt") -Value $Readme -Encoding UTF8
+Set-Content -LiteralPath (Join-Path $Dest "README.txt") -Value $Readme -Encoding UTF8
 
 $ImGuiLic = Join-Path $RepoRoot "third_party\imgui\LICENSE.txt"
-if (Test-Path $ImGuiLic) {
-    Copy-Item $ImGuiLic (Join-Path $Dest "LICENSE-imgui.txt")
+if (Test-Path -LiteralPath $ImGuiLic -PathType Leaf) {
+    Copy-Item -LiteralPath $ImGuiLic -Destination (Join-Path $Dest "LICENSE-imgui.txt")
 }
 if ($compat) {
     Copy-Item -LiteralPath (Join-Path $RepoRoot "third_party\YY-Thunks-LICENSE.txt") `
@@ -75,4 +98,4 @@ if ($compat) {
 }
 
 Write-Host "Release package ready at: $Dest"
-Get-ChildItem $Dest | Select-Object Name, Length
+Get-ChildItem -LiteralPath $Dest | Select-Object Name, Length

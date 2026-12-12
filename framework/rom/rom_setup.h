@@ -1,0 +1,29 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <span>
+#include <string_view>
+
+#include "aw/aw_rom_board.h"
+
+namespace dream::rom {
+
+struct ChipSpec : aw::CartChip {
+    std::uint32_t expected_crc;
+};
+
+// The EPR containing the boot header is the first chip. All names are basenames.
+struct Cartridge {
+    std::span<const ChipSpec> chips;
+    std::uint8_t key;
+    std::uint32_t payload_offset;
+    std::uint32_t payload_size;
+    std::string_view payload_filename;
+};
+
+// Prepare loose chips or a ZIP in <executable>/data for the linked cartridge.
+// The caller supplies the game configuration and receives the runtime data directory.
+bool prepare(const char* argv0, const Cartridge& cart, std::filesystem::path& data_dir);
+
+}  // namespace dream::rom

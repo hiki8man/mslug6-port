@@ -134,7 +134,8 @@ bool Machine::save_sram() const {
 
 Machine::~Machine() {
     if (flash_path_) {
-        flash_->save(*flash_path_);
+        if (!flash_->save(*flash_path_))
+            std::fprintf(stderr, "flash: could not save %s\n", path_for_log(*flash_path_).c_str());
         save_sram();
     }
 }

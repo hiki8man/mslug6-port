@@ -34,6 +34,7 @@
 namespace dream::boot {
 
 struct BootOptions;
+struct GameProfile;
 
 // Owns and wires all emulated hardware blocks, media, audio sink, and scripted/recorded input
 // for a single board boot.
@@ -93,7 +94,7 @@ struct BootMachine {
     // Loads game binary/disc/BIOS/flash/VMU, attaches Atomiswave board, wires MMIO/Maple/AICA/RTC,
     // and installs base PVR & VBlank hooks.
     bool init(const BootOptions& opt, const dream::translator::GameConfig& cfg, Patches& patches,
-              std::span<const aw::CartChip> cart, std::unique_ptr<aw::Machine>& atomiswave,
+              const GameProfile& game, std::unique_ptr<aw::Machine>& atomiswave,
               std::optional<std::uint32_t> rtc_seconds, std::uint64_t prior_frames);
 
     // Flushes audio sink and closes input recording file at end of run.

@@ -1,0 +1,35 @@
+# Raw cartridge layout. The first chip contains the boot header and SH-4 program.
+# Board and CRC values follow the Atomiswave cart definition in dc_atomiswave.cpp.
+key = 0x82
+payload_offset = 0x100
+payload_size = 0x34A620
+
+[[chips]]
+name = "ax3001p01.fmem1"
+offset = 0x00000000
+size = 0x00800000
+crc32 = 0xAF67DBCE
+
+[[chips]]
+name = "ax3001m01.mrom1"
+offset = 0x02000000
+size = 0x02000000
+crc32 = 0xE56417EE
+
+[[chips]]
+name = "ax3002m01.mrom2"
+offset = 0x04000000
+size = 0x02000000
+crc32 = 0x1BE3BBC1
+
+[[chips]]
+name = "ax3003m01.mrom3"
+offset = 0x06000000
+size = 0x02000000
+crc32 = 0x4FE37370
+
+[[chips]]
+name = "ax3004m01.mrom4"
+offset = 0x0A000000
+size = 0x02000000
+crc32 = 0x2F4C4C6F

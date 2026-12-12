@@ -12,8 +12,10 @@
 #include <windows.h>
 #endif
 
+#include "boot/boot.h"
 #include "boot/boot_cli.h"
 #include "boot/boot_debug.h"
+#include "rom/rom_setup.h"
 
 namespace dream::boot {
 namespace {
@@ -57,7 +59,7 @@ BootMachine::~BootMachine() {
 }
 
 bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConfig& cfg,
-                       Patches& patches, std::span<const aw::CartChip> cart,
+                       Patches& patches, const GameProfile& game,
                        std::unique_ptr<aw::Machine>& atomiswave,
                        std::optional<std::uint32_t> rtc_seconds, std::uint64_t prior_frames) {
     std::string err;
@@ -68,12 +70,39 @@ bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConf
             return false;
         }
     }
+    // Keep the load in one contiguous RAM mirror. Check the remaining capacity by
+    // subtraction so a bad length cannot wrap on a 32-bit host.
+    constexpr auto ram_size = mem::DcMemory::kRamSize;
+    const auto offset = cfg.load_address & (ram_size - 1);
+    const auto size = game.cartridge ? game.cartridge->payload_size : 0u;
+    if (!Memory::is_fast_ram(cfg.load_address) || !Memory::is_fast_ram(cfg.link_address) ||
+        size < 2 || size > ram_size - offset) {
+        std::fprintf(stderr, "atomiswave: program does not fit in main RAM at 0x%08x\n",
+                     cfg.load_address);
+        return false;
+    }
+    // Entry may use another SH-4 segment alias but must name a full instruction
+    // inside the same image, as in the translator's link-space conversion.
+    constexpr std::uint32_t physical_mask = 0x1FFFFFFFu;
+    const auto image_start = cfg.load_address & physical_mask;
+    const auto entry = cfg.entry & physical_mask;
+    if (!Memory::is_fast_ram(cfg.entry) || entry < image_start || entry - image_start > size - 2) {
+        std::fprintf(stderr, "atomiswave: entry 0x%08x is outside the program image\n", cfg.entry);
+        return false;
+    }
+
     std::ifstream in(cfg.binary_path, std::ios::binary);
     if (!in) {
         std::fprintf(stderr, "cannot read %s\n", cfg.binary_path.string().c_str());
         return false;
     }
-    bytes.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    bytes.resize(size);
+    if (!in.read(bytes.data(), static_cast<std::streamsize>(bytes.size())) ||
+        in.peek() != std::char_traits<char>::eof() || in.bad()) {
+        std::fprintf(stderr, "atomiswave: expected a %u-byte payload at %s\n", size,
+                     cfg.binary_path.string().c_str());
+        return false;
+    }
 
     bios.attach_disc(disc.get());
     if (!opt.bios_image.empty()) {
@@ -107,8 +136,7 @@ bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConf
     sys.install();
     bios.setup_boot(cfg.entry);
     ipbin.assign(sys.memory.ram() + 0x8000, sys.memory.ram() + 0x10000);
-    std::memcpy(sys.memory.ram() + (cfg.load_address & (dream::mem::DcMemory::kRamSize - 1)),
-                bytes.data(), bytes.size());
+    std::memcpy(sys.memory.ram() + offset, bytes.data(), bytes.size());
 
     if (cfg.atomiswave) {
         if (atomiswave) {
@@ -117,7 +145,7 @@ bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConf
             std::string aw_error;
             const auto& assets = *cfg.atomiswave;
             atomiswave = aw::Machine::create(sys, assets.cart_dir, assets.flash_path, assets.key,
-                                             cart, aw_error);
+                                             game.cart, aw_error);
             if (!atomiswave) {
                 std::fprintf(stderr, "%s\n", aw_error.c_str());
                 return false;
@@ -203,7 +231,7 @@ bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConf
     sys.memory.map_p4(dream::sh4::Dmac::kBase, dream::sh4::Dmac::kEnd, &dmac);
     sys.memory.map_mmio(dream::holly::SysBlock::kBase, dream::holly::SysBlock::kEnd, &sysblock);
     sys.memory.map_mmio(0x005F6940u, 0x005F6960u, &dma_triggers);
-    if (!std::getenv("DREAM_NO_G1_STUB"))
+    if (!atomiswave && !std::getenv("DREAM_NO_G1_STUB"))
         sys.memory.map_mmio(0x005F7400u, 0x005F7500u, &g1);
     sys.memory.map_mmio(dream::holly::G2Dma::kBase, dream::holly::G2Dma::kEnd, &g2);
     sys.memory.map_mmio(0x005F7C00u, 0x005F7D00u, &pvrdma);

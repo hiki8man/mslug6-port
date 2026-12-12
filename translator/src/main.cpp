@@ -39,7 +39,7 @@ int usage(int code) {
                  "[--symbols FILE.tsv]\n"
                  "  dream-translate symbols --ghidra functions.json --out symbols.tsv "
                  "[--keep-conflicts]\n"
-                 "  dream-translate game --config games/ID/ID.toml --out-dir DIR [--no-fold] "
+                 "  dream-translate game --config game/game.toml --out-dir DIR [--no-fold] "
                  "[--trace] [--no-irq]\n",
                  dream::translator::version().data());
     return code;

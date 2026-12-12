@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
 """Mark sorted world sprite submissions in the translated gameplay shard."""
 
-import argparse
-from pathlib import Path
-
-from hook_mslug6_map_preload import replace
+from map_preload import replace
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("unit", type=Path)
-    args = parser.parse_args()
-    source = args.unit.read_text(encoding="utf-8")
+def apply(source):
     include = '#include "dream/runtime/sh4/abi.h"\n'
-    source = replace(source, include, include + '#include "game/sprite_draws.h"\n', 1)
+    source = replace(source, include, include + '#include "game/render/sprite_draws.h"\n', 1)
     entry = "void fn_8c0cfcd8(Ctx& c, Memory& m) { "
     source = replace(source, entry, entry +
                      "[[maybe_unused]] ::dream::mslug6::SpriteGroup sprite_group; ", 1)
@@ -27,8 +20,4 @@ def main():
     source = replace(source, submit,
                      "        const auto sprite_record = c.r[4] - 8u;\n" + submit +
                      "        ::dream::mslug6::submit_sprite(m, sprite_record);\n", 2)
-    args.unit.write_text(source, encoding="utf-8", newline="\n")
-
-
-if __name__ == "__main__":
-    main()
+    return source

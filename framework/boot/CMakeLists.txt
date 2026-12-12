@@ -5,8 +5,9 @@ add_library(dream_boot STATIC
   boot_diagnostics.cpp
   boot_machine.cpp
   boot_socd.cpp
+  boot_profile.cpp
 )
-target_link_libraries(dream_boot PUBLIC dream::aw dream::patches PRIVATE dream::translator dream::toml)
+target_link_libraries(dream_boot PUBLIC dream::aw dream::patches PRIVATE dream::translator dream::rom)
 if(TARGET dream::render_window)
   target_sources(dream_boot PRIVATE boot_video.cpp boot_window.cpp)
   target_link_libraries(dream_boot PUBLIC dream::render_window)
