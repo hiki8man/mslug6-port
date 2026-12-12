@@ -58,8 +58,8 @@ mslug6-port/
 
 ## Building from Source
 
-Use CMake 3.24 or newer, Python 3.10 or newer, and a C++20 toolchain. Windowed builds also need the
-Vulkan development files, `glslc`, and the SDL3 development package.
+Use CMake 3.24 or newer, Python 3.10 or newer, and a C++20 toolchain. Windowed builds need the
+SDL3 development package. The Vulkan backend also needs the Vulkan development files and `glslc`.
 
 ### Prepare the ROM data
 
@@ -85,6 +85,9 @@ cmake --build build --target mslug6_boot --parallel
 ```
 
 ### Windows
+
+The standalone 32-bit Direct3D 11 test build can be built and run locally with your own cartridge
+dump. [x86 build guide](docs/build-windows-x86.md)
 
 Use an x64 Developer PowerShell for Visual Studio with Ninja, the Vulkan SDK, and Windows SDK
 `fxc`. Set `$SDL3Root` to the SDL3 development package for Visual C++. The combined executable
