@@ -344,8 +344,11 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
                     0, coin1 || (machine.pad_ptr->state.buttons & dream::maple::kD) == 0);
                 session.atomiswave->set_coin(1, coin2);
             }
-            if (opt.unthrottled)
+            if (opt.unthrottled) {
+                if (measure_vblank)
+                    measure_vblank(machine.sys.spg.frames());
                 return;
+            }
             live->stress.stall(VideoStress::Point::Logic, machine.sys.spg.frames());
             const auto guest =
                 std::chrono::duration<double>(static_cast<double>(machine.sys.ctx.cycles) / 200e6);

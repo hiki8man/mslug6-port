@@ -188,8 +188,8 @@ void replay(const Golden& g, const std::filesystem::path& image, dream::sh4::Gue
 }  // namespace
 
 TEST_CASE("golden replay: every captured oracle state is reproduced") {
-    const std::filesystem::path dir = DREAM_SH4_GOLDEN_DIR;
-    const std::filesystem::path repo = DREAM_REPO_DIR;
+    const std::filesystem::path dir = u8"" DREAM_SH4_GOLDEN_DIR;
+    const std::filesystem::path repo = u8"" DREAM_REPO_DIR;
     int replayed = 0, skipped = 0;
     std::vector<std::filesystem::path> files;
     for (const auto& e : std::filesystem::directory_iterator(dir))
