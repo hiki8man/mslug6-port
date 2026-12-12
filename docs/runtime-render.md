@@ -12,13 +12,31 @@ Two libraries, split so that most of the work is testable without a GPU:
 
 - **`dream::render`** (`render/src/display_list.cpp`) is device-independent: display-list decoding
   and texture decoding. No Vulkan, no window. Built and unit-tested on every CI runner.
-- **`dream::render_vk`** (`render/src/vk/`) is the Vulkan backend and the SDL3 window. Built only
-  when `DREAM_RENDERER=ON` and the dependencies are found, so a machine without a graphics stack
-  still builds everything else.
+- **`dream::render_window`** adds SDL3, the menu, and the configured renderers. On Windows,
+  `DREAM_VULKAN_DX11=ON` includes Direct3D 11, Vulkan, Direct3D 9Ex, and OpenGL 3.3 in one
+  executable. The Vulkan-only and Direct3D 11-only builds still work independently. Headless
+  builds link only the device-independent renderer.
 
-The launcher links the second only when it exists, behind `DREAM_WITH_RENDERER`. Without it the
-launcher builds and runs headless exactly as before, which is what CI builds, and `--window` says
-the build has no renderer rather than silently doing nothing.
+The launcher reads `[video].backend` from `config.toml`. The default `auto` order is `dx11`,
+`vulkan`, `dx9`, then `opengl`. A command-line override takes priority over the saved preference.
+Each failed attempt releases its graphics resources and SDL window before the next attempt.
+A guest reset reuses the active backend. Applying a new preference restarts the game, recreates
+the window, and retries the selected backend.
+
+The [x86 compatibility build](build-windows-compat.md) uses `dx11`, `dx9` (9Ex),
+`dx9classic`, then `opengl`. It excludes Vulkan. Both builds check Direct3D entry
+points in the system DLLs before use. DX11 tries flip-discard first and falls back to
+the original windowed DISCARD swap chain without tearing flags if DXGI rejects it.
+The overlay's DX11 shaders are compiled with the other HLSL shaders at build time.
+Traditional D3D9 uses an additional swap chain for resize. After device loss the
+window thread releases default-pool targets and menu resources before Reset and
+rebuilds them on recovery. Skipped writebacks leave the previous VRAM contents intact.
+
+Direct3D 11, Direct3D 9Ex, and OpenGL share render-target selection, readback, and presentation
+logic in `boot_video.cpp`. Vulkan manages its own command buffers and presentation fences.
+Vulkan and Direct3D 11 draw on a graphics thread. Direct3D 9Ex and OpenGL draw on the SDL
+window thread to keep the device and context on their creating thread. Guest execution remains
+on a separate thread in all four cases.
 
 `dream_render_probe` opens a window, draws a triangle and prints the device's capabilities. It is
 not a test (it needs a display); run it by hand to check a new machine.
@@ -158,15 +176,20 @@ the live window draws it exactly: the flames keep their shape, and the copyright
 
 ## Metal Slug 6 Sprite Filters
 
-Choose a filter under **Tab → Video Settings → Filter**. Both GPU filters operate on tagged
-game sprites, including characters, enemies, and sprite effects. The renderer assembles each
-tagged sprite from its original tiles before filtering. It caches the result by its decoded
-pixels, including the palette, so moving a sprite or zooming the camera can reuse the texture.
-HUD and map textures follow the regular rendering path.
+Choose a filter under **Tab → Video Settings → Filter**. All filters apply to tagged game
+sprites, including characters, enemies, and sprite effects. HUD and map textures follow the
+regular rendering path. Vulkan and Direct3D 11 cache filtered sprites by decoded pixels,
+including palette colors. Direct3D 9Ex and OpenGL support Original and Linear Softening.
+If the saved filter requires compute shaders, these two backends use Original and keep the
+saved choice until you explicitly select another filter.
 
 - **Original** uses each draw's PVR texture settings. Automatic internal resolution is the
   largest integer multiple of 640×480 that fits the viewport, with a range of 1× to 4×. The
   presenter scales the composited frame to fit the window.
+- **Linear Softening** keeps integer internal scaling and smooths sprite pixels with bilinear
+  interpolation. Direct3D 9Ex and OpenGL pack the source tiles into an atlas with a one-texel
+  border taken from the assembled sprite. The pixel shader can sample across internal joins
+  while preserving transparency at the outer edge.
 - **ScaleNxPlus** creates 2× sprite textures on the GPU at 1× internal resolution and 4× sprite
   textures at 2× or higher. The 4× path applies classic Scale2x before the final 2× Plus step.
   Filtered textures use nearest-neighbor sampling. The final frame is linearly scaled to the
@@ -176,8 +199,8 @@ HUD and map textures follow the regular rendering path.
   1152×864 viewport uses 960×720 internal rendering and 3× sprite textures. At half steps, the
   renderer interpolates ordinary textured draws on the lower integer sampling grid.
 
-`F11` captures record the requested and active sprite factors, filtered draws, cache usage,
-and fallback reasons. [Shader and scaler attribution](THIRD-PARTY.md#vendored-dependencies)
+`F11` captures record the requested and active sprite factors and the number of filtered draws.
+Vulkan and Direct3D 11 also report cache usage and fallback reasons. [Shader and scaler attribution](THIRD-PARTY.md#vendored-dependencies)
 
 ## Transparency (WP2.3 step 5)
 

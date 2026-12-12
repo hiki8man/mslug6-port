@@ -12,6 +12,18 @@
 
 #include "dream/render/background.h"
 #include "dream/render/presentation.h"
+#ifdef DREAM_WITH_DX11
+#include "dream/render/dx11/renderer.h"
+#endif
+#ifdef DREAM_WITH_DX9
+#include "dream/render/dx9/renderer.h"
+#endif
+#ifdef DREAM_WITH_OPENGL
+#include "dream/render/gl/renderer.h"
+#endif
+#if defined(DREAM_WITH_DX11) || defined(DREAM_WITH_DX9) || defined(DREAM_WITH_OPENGL)
+#define DREAM_HAS_SURFACE_RENDERER
+#endif
 
 namespace dream::mem {
 bool consume_vram_dirty_pages(std::uint64_t out[32]) noexcept;
@@ -259,31 +271,49 @@ void VideoStress::stall(Point stage, std::uint64_t frame) {
     }
 }
 
+// Unlike Vulkan, the Direct3D and OpenGL backends manage their own presentation and
+// target lifetimes. Keep the selected API paired with its own targets across all calls.
+struct Live::Surface {
+#ifdef DREAM_HAS_SURFACE_RENDERER
+    template <class Renderer, class Target>
+    struct Device {
+        static constexpr bool has_sprite_compute =
+            requires(Renderer& r) { r.set_sprite_filter(render::SpriteFilter{}, 0u); };
+        Renderer api;
+        bool lost() const {
+            if constexpr (requires { api.device_lost(); })
+                return api.device_lost();
+            else
+                return false;
+        }
+        std::array<Target, kRenderTargetCount> images;
+        Target scratch;
+    };
+    using Devices = std::variant<
+#ifdef DREAM_WITH_DX9
+        Device<render::dx9::Renderer, render::dx9::Target>,
+#endif
+#ifdef DREAM_WITH_OPENGL
+        Device<render::gl::Renderer, render::gl::Target>,
+#endif
+#ifdef DREAM_WITH_DX11
+        Device<render::dx11::Renderer, render::dx11::Target>
+#endif
+        >;
+    template <class R, class T>
+    explicit Surface(std::in_place_type_t<R>, std::in_place_type_t<T>)
+        : device(std::in_place_type<Device<R, T>>) {}
+    Devices device;
+    std::vector<std::uint32_t> readback;
+
+    template <class F>
+    decltype(auto) visit(F&& f) {
+        return std::visit(std::forward<F>(f), device);
+    }
+#endif
+};
+
 Live::Live(dream::render::vk::Window& host_window) : window(host_window) {}
-
-std::uint32_t Live::RenderedTarget::width() const {
-#ifdef DREAM_WITH_VULKAN
-    if (image)
-        return image->width();
-#endif
-#ifdef DREAM_WITH_DX11
-    return dx11_image.width;
-#else
-    return 0;
-#endif
-}
-
-std::uint32_t Live::RenderedTarget::height() const {
-#ifdef DREAM_WITH_VULKAN
-    if (image)
-        return image->height();
-#endif
-#ifdef DREAM_WITH_DX11
-    return dx11_image.height;
-#else
-    return 0;
-#endif
-}
 
 Live::~Live() {
 #ifdef DREAM_WITH_VULKAN
@@ -307,20 +337,50 @@ bool Live::start(unsigned scale_steps, bool validation, const std::string& title
                                       std::span<std::uint32_t> texels) {
         patches.on_texture_decoded(texture, hash, texels);
     };
-#ifdef DREAM_WITH_DX11
-    if (uses_dx11()) {
+#ifdef DREAM_HAS_SURFACE_RENDERER
+    const auto create = [&]<class R, class T>(std::in_place_type_t<R> api,
+                                              std::in_place_type_t<T> image, auto init_overlay,
+                                              auto... options) {
+        surface_ = std::make_unique<Surface>(api, image);
+        auto& state = std::get<Surface::Device<R, T>>(surface_->device);
+        auto& device = state.api;
         const bool vsync = window.present_mode() != render::vk::Window::PresentMode::Immediate;
-        if (!dx11_.create(window.sdl_window(), vsync, validation)) {
-            error = dx11_.error();
+        // Check the render target and swap chain before starting the guest. A driver can
+        // create a device but still reject a required depth format or back buffer.
+        const auto extent = window.drawable_extent();
+        if (!device.create(window.sdl_window(), vsync, validation, options...) ||
+            !device.resize_target(state.scratch, kGuestWidth, kGuestHeight) ||
+            (extent.width && extent.height &&
+             (!device.begin_present(extent.width, extent.height) || !device.end_present(false)))) {
+            error = device.error();
             return false;
         }
-        dx11_.set_memory(vram_, transform);
-        if (!imgui.init(window, dx11_.device(), dx11_.context())) {
-            error = "Direct3D 11 overlay initialization failed";
+        device.set_memory(vram_, transform);
+        if (!init_overlay(device)) {
+            error = "Overlay initialization failed";
             return false;
         }
         return true;
-    }
+    };
+#ifdef DREAM_WITH_DX11
+    if (backend == render::Backend::Direct3D11)
+        return create(std::in_place_type<render::dx11::Renderer>,
+                      std::in_place_type<render::dx11::Target>,
+                      [&](auto& api) { return imgui.init(window, api.device(), api.context()); });
+#endif
+#ifdef DREAM_WITH_DX9
+    if (render::is_d3d9(backend))
+        return create(
+            std::in_place_type<render::dx9::Renderer>, std::in_place_type<render::dx9::Target>,
+            [&](auto& api) { return imgui.init_dx9(window, api.device()); },
+            backend == render::Backend::Direct3D9);
+#endif
+#ifdef DREAM_WITH_OPENGL
+    if (backend == render::Backend::OpenGL)
+        return create(std::in_place_type<render::gl::Renderer>,
+                      std::in_place_type<render::gl::Target>,
+                      [&](auto&) { return imgui.init_opengl(window); });
+#endif
 #endif
 #ifdef DREAM_WITH_VULKAN
     // Render-to-texture uses the guest's pixel dimensions for VRAM writeback.
@@ -410,12 +470,13 @@ bool Live::render(VideoRender& job) {
                      stream.size() > 1 ? stream[1] : 0u, stream.size() > 2 ? stream[2] : 0u);
     const auto format = static_cast<dream::render::PaletteFormat>(regs[0x108 / 4] & 3u);
     bool changed_palette = false;
-#ifdef DREAM_WITH_DX11
-    if (uses_dx11())
-        changed_palette = dx11_.set_palette(regs + 0x1000 / 4, format);
+#ifdef DREAM_HAS_SURFACE_RENDERER
+    if (surface_)
+        changed_palette = surface_->visit(
+            [&](auto& device) { return device.api.set_palette(regs + 0x1000 / 4, format); });
 #endif
 #ifdef DREAM_WITH_VULKAN
-    if (!uses_dx11())
+    if (!surface_)
         changed_palette = renderer.textures().set_palette(regs + 0x1000 / 4, format);
 #endif
     if (changed_palette)
@@ -436,9 +497,10 @@ bool Live::render(VideoRender& job) {
             const auto& opaque =
                 frame.lists[static_cast<unsigned>(dream::render::ListType::Opaque)];
             const auto lookup = [&](const render::Polygon& polygon) {
-#ifdef DREAM_WITH_DX11
-                if (uses_dx11())
-                    return dx11_.texture_hash(polygon);
+#ifdef DREAM_HAS_SURFACE_RENDERER
+                if (surface_)
+                    return surface_->visit(
+                        [&](auto& device) { return device.api.texture_hash(polygon); });
 #endif
 #ifdef DREAM_WITH_VULKAN
                 return renderer.texture_hash(polygon);
@@ -450,9 +512,12 @@ bool Live::render(VideoRender& job) {
                                           show_overscan);
         };
     }
-#ifdef DREAM_WITH_DX11
-    if (uses_dx11())
-        return render_dx11(job, frame, target, slot, valid_target, to_texture, textures_ready);
+#ifdef DREAM_HAS_SURFACE_RENDERER
+    if (surface_)
+        return surface_->visit([&](auto& device) {
+            return render_surface(device, job, frame, target, slot, valid_target, to_texture,
+                                  textures_ready);
+        });
 #endif
 #ifdef DREAM_WITH_VULKAN
     geometry.alpha_ref = static_cast<float>(regs[0x11C / 4] & 0xFFu) / 255.0f;
@@ -515,6 +580,8 @@ bool Live::render(VideoRender& job) {
                 shown.height = image.height();
             }
         }
+        slot->width = image.width();
+        slot->height = image.height();
         slot->address = target.address;
         slot->last_render = rendered;
         slot->guest_frame = job.state.frame;
@@ -537,12 +604,19 @@ bool Live::render(VideoRender& job) {
 #endif
 }
 
-#ifdef DREAM_WITH_DX11
-bool Live::render_dx11(VideoRender& job, render::Frame& frame,
-                       const render::FramebufferInfo& target, RenderedTarget* slot,
-                       bool valid_target, bool to_texture,
-                       const std::function<void()>& textures_ready) {
-    auto& image = slot ? slot->dx11_image : dx11_scratch_;
+#ifdef DREAM_HAS_SURFACE_RENDERER
+template <class Device>
+bool Live::render_surface(Device& device, VideoRender& job, render::Frame& frame,
+                          const render::FramebufferInfo& target, RenderedTarget* slot,
+                          bool valid_target, bool to_texture,
+                          const std::function<void()>& textures_ready) {
+    auto& api = device.api;
+    // An unavailable classic D3D9 device will be reset on the next present.
+    // Leave VRAM unchanged and release any synchronous writeback waiter.
+    if (device.lost())
+        return true;
+    auto& image =
+        slot ? device.images[static_cast<std::size_t>(slot - targets_.data())] : device.scratch;
     const auto requested_filter = video_filter_;
     const bool xbrz = requested_filter == render::vk::VideoFilter::SpriteXbrzAuto;
     unsigned steps = 2;
@@ -557,17 +631,29 @@ bool Live::render_dx11(VideoRender& job, render::Frame& frame,
     const auto height = kGuestHeight * steps / 2;
     const auto filter =
         select_sprite_filter(requested_filter, viewport, width, slot && !job.sprite_groups.empty());
-    dx11_.set_sprite_filter(filter.algorithm, filter.level);
-    const float texture_step =
-        slot ? integer_texture_step(requested_filter, width, job.writeback != nullptr) : 0;
     const auto* regs = job.state.regs.data();
     const auto alpha_ref = static_cast<float>(regs[0x11C / 4] & 0xFFu) / 255.0f;
     render::FogSettings fog{};
     render::describe_fog(regs, fog);
-    if (!dx11_.resize_target(image, width, height) ||
-        !dx11_.render(image, frame, alpha_ref, fog, texture_step, textures_ready)) {
-        error = dx11_.error();
-        std::fprintf(stderr, "dx11 render: %s\n", error.c_str());
+    const auto draw = [&] {
+        if (!api.resize_target(image, width, height))
+            return false;
+        if constexpr (Device::has_sprite_compute) {
+            api.set_sprite_filter(filter.algorithm, filter.level);
+            const float step =
+                slot ? integer_texture_step(requested_filter, width, job.writeback != nullptr) : 0;
+            return api.render(image, frame, alpha_ref, fog, step, textures_ready);
+        } else {
+            api.linear_softening = filter.level && !job.writeback &&
+                                   requested_filter == render::vk::VideoFilter::LinearSoftening;
+            return api.render(image, frame, alpha_ref, fog, textures_ready);
+        }
+    };
+    if (!draw()) {
+        if (device.lost())
+            return true;
+        error = api.error();
+        std::fprintf(stderr, "render: %s\n", error.c_str());
         return false;
     }
     ++rendered;
@@ -577,11 +663,18 @@ bool Live::render_dx11(VideoRender& job, render::Frame& frame,
         slot->guest_frame = job.state.frame;
         slot->stream = std::move(job.stream);
         slot->sprite_groups = std::move(job.sprite_groups);
-        const auto fallbacks = dx11_.sprite_fallbacks();
-        slot->sprite_fallbacks.assign(fallbacks.begin(), fallbacks.end());
-        slot->sprite_cache = dx11_.sprite_cache_stats();
-        slot->filtered_sprite_quads = dx11_.filtered_sprite_quads();
-        slot->requested_sprite_level = slot->active_sprite_level = filter.level;
+        slot->width = image.width;
+        slot->height = image.height;
+        if constexpr (Device::has_sprite_compute) {
+            const auto fallbacks = api.sprite_fallbacks();
+            slot->sprite_fallbacks.assign(fallbacks.begin(), fallbacks.end());
+            slot->sprite_cache = api.sprite_cache_stats();
+            slot->active_sprite_level = filter.level;
+        } else {
+            slot->active_sprite_level = api.linear_softening ? filter.level : 0;
+        }
+        slot->requested_sprite_level = filter.level;
+        slot->filtered_sprite_quads = api.filtered_sprite_quads();
         slot->sprite_filter = requested_filter;
         if (shown_target_ == slot) {
             shown.width = image.width;
@@ -589,12 +682,14 @@ bool Live::render_dx11(VideoRender& job, render::Frame& frame,
         }
     }
     if (valid_target && job.writeback) {
-        if (!dx11_.readback(image, dx11_readback_)) {
-            error = dx11_.error();
-            std::fprintf(stderr, "dx11 readback: %s\n", error.c_str());
+        if (!api.readback(image, surface_->readback)) {
+            if (device.lost())
+                return true;
+            error = api.error();
+            std::fprintf(stderr, "readback: %s\n", error.c_str());
             return false;
         }
-        write_back(target, dx11_readback_.data(), image.width, image.height, *job.writeback,
+        write_back(target, surface_->readback.data(), image.width, image.height, *job.writeback,
                    to_texture);
     }
     return true;
@@ -636,10 +731,14 @@ Live::RenderedTarget& Live::target_for_write(std::uint32_t address, std::uint32_
 const std::uint32_t* Live::frame_pixels() {
     if (!shown_target_)
         return pixels.data();
-#ifdef DREAM_WITH_DX11
-    if (uses_dx11())
-        return dx11_.readback(shown_target_->dx11_image, dx11_readback_) ? dx11_readback_.data()
-                                                                         : nullptr;
+#ifdef DREAM_HAS_SURFACE_RENDERER
+    if (surface_) {
+        const auto i = static_cast<std::size_t>(shown_target_ - targets_.data());
+        const bool ok = surface_->visit([&](auto& device) {
+            return device.api.readback(device.images[i], surface_->readback);
+        });
+        return ok ? surface_->readback.data() : nullptr;
+    }
 #endif
 #ifdef DREAM_WITH_VULKAN
     auto& image = *shown_target_->image;
@@ -650,9 +749,9 @@ const std::uint32_t* Live::frame_pixels() {
 }
 
 void Live::invalidate_textures(std::uint32_t begin, std::uint32_t end) {
-#ifdef DREAM_WITH_DX11
-    if (uses_dx11()) {
-        dx11_.invalidate_range(begin, end);
+#ifdef DREAM_HAS_SURFACE_RENDERER
+    if (surface_) {
+        surface_->visit([&](auto& device) { device.api.invalidate_range(begin, end); });
         return;
     }
 #endif
@@ -706,8 +805,8 @@ dream::render::vk::ImGuiOverlay::Actions Live::present(const VideoState& display
         have_frame = true;
     } else if (shown_target_) {
         shown = fb;
-        shown.width = shown_target_->width();
-        shown.height = shown_target_->height();
+        shown.width = shown_target_->width;
+        shown.height = shown_target_->height;
         have_frame = true;
     } else if (described && fb.enabled) {
         select_vram(display.pages);
@@ -760,28 +859,68 @@ dream::render::vk::ImGuiOverlay::Actions Live::present_paused(bool show_menu, un
 
 std::optional<render::vk::ImGuiOverlay::Actions> Live::draw_window(bool show_menu, bool paused,
                                                                    bool capture_presented) {
-#ifdef DREAM_WITH_DX11
-    if (uses_dx11()) {
+#ifdef DREAM_HAS_SURFACE_RENDERER
+    if (surface_) {
         const auto extent = window.drawable_extent();
         if (!extent.width || !extent.height)
             return std::nullopt;
-        if (!dx11_.begin_present(extent.width, extent.height))
-            throw std::runtime_error(dx11_.error());
-        const auto* target = shown_target_ ? &shown_target_->dx11_image : nullptr;
-        const auto* source =
-            have_frame && !shown.blanked && !pixels.empty() ? pixels.data() : nullptr;
-        dx11_.present_image(target, source, shown.width, shown.height, crop_448p,
-                            video_filter_ != render::vk::VideoFilter::SpriteXbrzAuto);
-#ifdef DREAM_WITH_VULKAN
-        const auto actions = imgui.draw_overlay(
-            VK_NULL_HANDLE, {show_menu, paused, show_fps, fps_shown, speed_shown});
-#else
-        const auto actions =
-            imgui.draw_overlay({show_menu, paused, show_fps, fps_shown, speed_shown});
+        return surface_->visit(
+            [&]<class Device>(Device& device) -> std::optional<render::vk::ImGuiOverlay::Actions> {
+                auto& api = device.api;
+#ifdef DREAM_WITH_DX9_CLASSIC
+                if constexpr (requires { api.device_lost(); }) {
+                    // Reset only between frames on the SDL/device thread. The pending
+                    // scanout may point at a GPU target invalidated by this reset.
+                    if (device.lost()) {
+                        const auto release = [&] {
+                            imgui.before_dx9_reset();
+                            device.images = {};
+                            device.scratch = {};
+                            targets_ = {};
+                            if (shown_target_) {
+                                shown_target_ = nullptr;
+                                have_frame = false;
+                            }
+                        };
+                        if (!api.prepare_frame(extent.width, extent.height, release,
+                                               [&] { return imgui.after_dx9_reset(); })) {
+                            if (device.lost())
+                                return std::nullopt;
+                            throw std::runtime_error(api.error());
+                        }
+                    }
+                }
 #endif
-        if (!dx11_.end_present(capture_presented))
-            throw std::runtime_error(dx11_.error());
-        return actions;
+                if (!api.begin_present(extent.width, extent.height)) {
+                    if (device.lost())
+                        return std::nullopt;
+                    throw std::runtime_error(api.error());
+                }
+                const auto* target =
+                    shown_target_
+                        ? &device.images[static_cast<std::size_t>(shown_target_ - targets_.data())]
+                        : nullptr;
+                const auto* source =
+                    have_frame && !shown.blanked && !pixels.empty() ? pixels.data() : nullptr;
+                if constexpr (Device::has_sprite_compute)
+                    api.present_image(target, source, shown.width, shown.height, crop_448p,
+                                      video_filter_ != render::vk::VideoFilter::SpriteXbrzAuto);
+                else
+                    api.present_image(target, source, shown.width, shown.height, crop_448p);
+#ifdef DREAM_WITH_VULKAN
+                const auto actions = imgui.draw_overlay(
+                    VK_NULL_HANDLE, {show_menu, paused, show_fps, fps_shown, speed_shown});
+#else
+                const auto actions =
+                    imgui.draw_overlay({show_menu, paused, show_fps, fps_shown, speed_shown});
+#endif
+                if (!api.end_present(capture_presented)) {
+                    if (device.lost())
+                        return std::nullopt;
+                    throw std::runtime_error(api.error());
+                }
+                return actions;
+            });
     }
 #endif
 #ifdef DREAM_WITH_VULKAN
@@ -927,12 +1066,13 @@ void Live::screenshot_to(const std::string& name) {
         std::vector<std::uint8_t> px;
         std::uint32_t w = 0, h = 0;
         bool read = false;
-#ifdef DREAM_WITH_DX11
-        if (uses_dx11())
-            read = dx11_.read_presented(px, w, h);
+#ifdef DREAM_HAS_SURFACE_RENDERER
+        if (surface_)
+            read =
+                surface_->visit([&](auto& device) { return device.api.read_presented(px, w, h); });
 #endif
 #ifdef DREAM_WITH_VULKAN
-        if (!uses_dx11())
+        if (!surface_)
             read = window.read_pixels(px, w, h);
 #endif
         if (read) {
@@ -965,9 +1105,12 @@ void Live::screenshot_to(const std::string& name) {
 }
 
 Live::TextureCounts Live::texture_counts() {
-#ifdef DREAM_WITH_DX11
-    if (uses_dx11())
-        return {dx11_.decoded, dx11_.failed, dx11_.overwritten};
+#ifdef DREAM_HAS_SURFACE_RENDERER
+    if (surface_)
+        return surface_->visit([](auto& device) {
+            const auto& api = device.api;
+            return TextureCounts{api.decoded, api.failed, api.overwritten};
+        });
 #endif
 #ifdef DREAM_WITH_VULKAN
     const auto& cache = renderer.textures();
@@ -1045,13 +1188,14 @@ void Live::capture(const VideoState& display) {
                          target.requested_sprite_level, target.active_sprite_level,
                          static_cast<std::size_t>(tagged), target.filtered_sprite_quads,
                          target.sprite_fallbacks.size());
-            std::fprintf(f,
-                         "%s cache: resident LV%u, %zu -> %zu / %zu RGBA bytes, "
-                         "%zu / %zu entries, %llu uploads, reset after limit: %s\n",
-                         filter_name, cache.level, cache.start_bytes, cache.bytes, cache.byte_limit,
-                         cache.entries, cache.entry_limit,
-                         static_cast<unsigned long long>(cache.uploads),
-                         cache.reset_after_limit ? "yes" : "no");
+            if (render::supports_advanced_filters(window.backend()))
+                std::fprintf(f,
+                             "%s cache: resident LV%u, %zu -> %zu / %zu RGBA bytes, "
+                             "%zu / %zu entries, %llu uploads, reset after limit: %s\n",
+                             filter_name, cache.level, cache.start_bytes, cache.bytes,
+                             cache.byte_limit, cache.entries, cache.entry_limit,
+                             static_cast<unsigned long long>(cache.uploads),
+                             cache.reset_after_limit ? "yes" : "no");
             for (const auto& fallback : target.sprite_fallbacks) {
                 std::fprintf(f,
                              "%s fallback: %s, vertex %u, group %u, TCW 0x%08x, "

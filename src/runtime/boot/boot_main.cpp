@@ -1,4 +1,4 @@
-// Launcher orchestrating CLI parsing, portable ROM setup, hardware assembly, async Vulkan
+// Launcher orchestrating CLI parsing, portable ROM setup, hardware assembly, windowed
 // presentation/input, debug hooks, and soft-reset lifecycle for recompiled titles.
 //
 // Exit code 0 when the run reached the requested stop, 1 on a fault, 2 on a setup error.
@@ -29,6 +29,10 @@
 #include "runtime/boot/boot_window.h"
 #include "runtime/boot/patches/patches.h"
 
+#ifdef DREAM_WITH_RENDERER
+#include <SDL3/SDL_messagebox.h>
+#endif
+
 #ifdef DREAM_DEV_INTERPRETER
 #include "dream/runtime/devinterp/interpreter.h"
 #endif
@@ -45,7 +49,6 @@ struct BootSession {
     std::optional<bool> show_fps;
     std::optional<dream::render::Backend> renderer_override;
     bool renderer_options_loaded = false;
-    bool vulkan_failed = false;
     unsigned screenshots = 0;
     unsigned captures = 0;
 #endif
@@ -181,34 +184,38 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
             live->window.set_present_mode(opt.present_mode);
         };
         make_live();
-        auto backend = dream::render::kDefaultBackend;
-#if defined(DREAM_WITH_DX11) && defined(DREAM_WITH_VULKAN)
         const auto preferred = session.renderer_override.value_or(live->imgui.preferred_backend());
-        if (preferred == Backend::Direct3D11 || session.vulkan_failed)
-            backend = Backend::Direct3D11;
-#endif
-        if (session.window.sdl_window() && session.window.backend() != backend)
-            session.window.destroy();
-
+        // Reuse the working driver on a guest reset. Applying a new renderer destroys the
+        // window first, so it probes the newly selected driver even after a previous failure.
+        const auto first = session.window.sdl_window() ? session.window.backend() : preferred;
         const auto& title = cfg.title.empty() ? game.title : cfg.title;
-        bool started = live->start(opt.scale_steps, opt.validation, title, patches, backend);
-#if defined(DREAM_WITH_DX11) && defined(DREAM_WITH_VULKAN)
-        if (!started && backend == Backend::Vulkan) {
-            std::fprintf(stderr, "Vulkan unavailable, switching to Direct3D 11: %s\n",
+        std::string failures;
+        for (const auto backend : dream::render::backend_order(first, dream::render::kBackends)) {
+            if (!live)
+                make_live();
+            if (live->start(opt.scale_steps, opt.validation, title, patches, backend)) {
+                const auto requested =
+                    preferred == Backend::Automatic ? dream::render::kDefaultBackend : preferred;
+                live->imgui.set_active_backend(backend, backend != requested);
+                std::printf("renderer: %s%s\n", dream::render::backend_name(backend),
+                            backend != requested ? " (fallback)" : "");
+                break;
+            }
+            std::fprintf(stderr, "%s unavailable: %s\n", dream::render::backend_name(backend),
                          live->error.c_str());
-            session.vulkan_failed = true;
+            failures +=
+                std::string(dream::render::backend_name(backend)) + ": " + live->error + "\n";
             live.reset();
             session.window.destroy();
-            backend = Backend::Direct3D11;
-            make_live();
-            started = live->start(opt.scale_steps, opt.validation, title, patches, backend);
         }
-#endif
-        if (!started) {
-            std::fprintf(stderr, "window: %s\n", live->error.c_str());
+        if (!live) {
+            std::fprintf(stderr, "window: no available renderer\n");
+            // Windowed builds have no console. Keep bounded diagnostic runs unattended.
+            if (!opt.max_frames && !opt.max_seconds && !opt.stop_on_ta)
+                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "No available renderer",
+                                         failures.c_str(), nullptr);
             return 2;
         }
-        live->imgui.set_active_backend(backend, session.vulkan_failed);
         machine.sysblock.on_texture_dma = [] {
             if (std::getenv("DREAM_TEX_DMA_TRACE"))
                 std::fprintf(stderr, "tex-dma: dirty\n");
@@ -504,7 +511,6 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
         if (restart_renderer) {
             session.window.destroy();
             session.renderer_override.reset();
-            session.vulkan_failed = false;
         }
     }
 #endif

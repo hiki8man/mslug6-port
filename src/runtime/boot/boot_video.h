@@ -17,6 +17,7 @@
 
 #include "dream/render/display_list.h"
 #include "dream/render/framebuffer.h"
+#include "dream/render/sprite_filter.h"
 #include "dream/render/vk/imgui_overlay.h"
 #include "dream/render/vk/window.h"
 #include "dream/runtime/maple/maple.h"
@@ -24,9 +25,6 @@
 
 #include "runtime/boot/patches/patches.h"
 
-#ifdef DREAM_WITH_DX11
-#include "dream/render/dx11/renderer.h"
-#endif
 #ifdef DREAM_WITH_VULKAN
 #include "dream/render/vk/offscreen.h"
 #include "dream/render/vk/present.h"
@@ -128,9 +126,6 @@ struct Live {
     };
 
     struct RenderedTarget {
-#ifdef DREAM_WITH_DX11
-        render::dx11::Target dx11_image;
-#endif
 #ifdef DREAM_WITH_VULKAN
         std::unique_ptr<dream::render::vk::Offscreen> image;
 #endif
@@ -145,8 +140,7 @@ struct Live {
         std::uint32_t address = 0;
         std::uint64_t last_render = 0;
         std::uint64_t guest_frame = 0;
-        std::uint32_t width() const;
-        std::uint32_t height() const;
+        std::uint32_t width = 0, height = 0;
     };
 
     explicit Live(dream::render::vk::Window& host_window);
@@ -154,7 +148,6 @@ struct Live {
 
     bool start(unsigned scale_steps, bool validation, const std::string& title,
                const Patches& patches, render::Backend backend = render::kDefaultBackend);
-    bool uses_dx11() const noexcept { return window.backend() == render::Backend::Direct3D11; }
     void set_crop_448p(bool enabled);
     void set_video_filter(dream::render::vk::VideoFilter filter);
     void select_vram(const std::shared_ptr<const VideoPages>& pages);
@@ -231,14 +224,15 @@ private:
     bool force_full_height_ = false;
     std::array<RenderedTarget, kRenderTargetCount> targets_;
     RenderedTarget* shown_target_ = nullptr;
-#ifdef DREAM_WITH_DX11
-    bool render_dx11(VideoRender& job, render::Frame& frame, const render::FramebufferInfo& target,
-                     RenderedTarget* slot, bool valid_target, bool to_texture,
-                     const std::function<void()>& textures_ready);
-    render::dx11::Renderer dx11_;
-    render::dx11::Target dx11_scratch_;
-    std::vector<std::uint32_t> dx11_readback_;
-#endif
+    // Direct3D and OpenGL share the same window/target path. The device and its targets
+    // are allocated together, only for the active backend.
+    struct Surface;
+    std::unique_ptr<Surface> surface_;
+    template <class Device>
+    bool render_surface(Device& device, VideoRender& job, render::Frame& frame,
+                        const render::FramebufferInfo& target, RenderedTarget* slot,
+                        bool valid_target, bool to_texture,
+                        const std::function<void()>& textures_ready);
     render::vk::VideoFilter video_filter_ = render::vk::VideoFilter::Original;
 #ifdef DREAM_WITH_VULKAN
     dream::render::vk::Offscreen scratch_;

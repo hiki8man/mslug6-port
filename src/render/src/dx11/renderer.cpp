@@ -10,6 +10,7 @@
 #include "dream/render/presentation.h"
 #include "dream/render/tsp.h"
 
+#include "../d3d_runtime.h"
 #include "dx11_geometry_pixel.h"
 #include "dx11_geometry_vertex.h"
 #include "dx11_present_pixel.h"
@@ -77,6 +78,12 @@ bool Renderer::check(HRESULT result, const char* operation) {
 }
 
 bool Renderer::create(SDL_Window* window, bool vsync, bool validation) {
+    static const D3dRuntime runtime(L"d3d11.dll");
+    const auto create_device = runtime.find<decltype(&D3D11CreateDevice)>("D3D11CreateDevice");
+    if (!create_device) {
+        error_ = "Direct3D 11 runtime unavailable";
+        return false;
+    }
     vsync_ = vsync;
     const auto hwnd = static_cast<HWND>(SDL_GetPointerProperty(
         SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
@@ -85,14 +92,14 @@ bool Renderer::create(SDL_Window* window, bool vsync, bool validation) {
         return false;
     }
     constexpr D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-    if (!check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                                 validation ? D3D11_CREATE_DEVICE_DEBUG : 0u, &level, 1,
-                                 D3D11_SDK_VERSION, &device_, nullptr, &context_),
+    if (!check(create_device(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                             validation ? D3D11_CREATE_DEVICE_DEBUG : 0u, &level, 1,
+                             D3D11_SDK_VERSION, &device_, nullptr, &context_),
                "D3D11CreateDevice"))
         return false;
     ComPtr<IDXGIDevice> dxgi;
     ComPtr<IDXGIAdapter> adapter;
-    ComPtr<IDXGIFactory2> factory;
+    ComPtr<IDXGIFactory> factory;
     if (!check(device_.As(&dxgi), "DXGI device") ||
         !check(dxgi->GetAdapter(&adapter), "DXGI adapter") ||
         !check(adapter->GetParent(IID_PPV_ARGS(&factory)), "DXGI factory"))
@@ -100,23 +107,46 @@ bool Renderer::create(SDL_Window* window, bool vsync, bool validation) {
     DXGI_ADAPTER_DESC adapter_info{};
     if (SUCCEEDED(adapter->GetDesc(&adapter_info)))
         std::printf("window: Direct3D 11 on %ls\n", adapter_info.Description);
-    BOOL tearing = FALSE;
-    ComPtr<IDXGIFactory5> factory5;
-    if (!vsync_ && SUCCEEDED(factory.As(&factory5)) &&
-        SUCCEEDED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing,
-                                                sizeof tearing)))
-        allow_tearing_ = tearing != FALSE;
-    DXGI_SWAP_CHAIN_DESC1 desc{};
-    desc.Format = kColourFormat;
-    desc.SampleDesc.Count = 1;
-    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    desc.BufferCount = 2;
-    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    desc.Flags = allow_tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
-    if (!check(factory->CreateSwapChainForHwnd(device_.Get(), hwnd, &desc, nullptr, nullptr,
-                                               &swapchain_),
-               "CreateSwapChainForHwnd"))
-        return false;
+    // Some older DXGI runtimes expose IDXGIFactory2 but reject flip-discard.
+    // Fall back on either failure without relying on the reported OS version.
+    ComPtr<IDXGIFactory2> factory2;
+    ComPtr<IDXGISwapChain1> flip;
+    HRESULT flip_result = factory.As(&factory2);
+    allow_tearing_ = false;
+    if (SUCCEEDED(flip_result)) {
+        BOOL tearing = FALSE;
+        ComPtr<IDXGIFactory5> factory5;
+        if (!vsync_ && SUCCEEDED(factory.As(&factory5)) &&
+            SUCCEEDED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing,
+                                                    sizeof tearing)))
+            allow_tearing_ = tearing != FALSE;
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Format = kColourFormat;
+        desc.SampleDesc.Count = 1;
+        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferCount = 2;
+        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        desc.Flags = allow_tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
+        flip_result =
+            factory2->CreateSwapChainForHwnd(device_.Get(), hwnd, &desc, nullptr, nullptr, &flip);
+    }
+    if (SUCCEEDED(flip_result)) {
+        swapchain_ = std::move(flip);
+    } else {
+        allow_tearing_ = false;
+        DXGI_SWAP_CHAIN_DESC desc{};
+        desc.BufferDesc.Format = kColourFormat;
+        desc.SampleDesc.Count = 1;
+        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferCount = 1;
+        desc.OutputWindow = hwnd;
+        desc.Windowed = TRUE;
+        desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+        if (!check(factory->CreateSwapChain(device_.Get(), &desc, &swapchain_), "CreateSwapChain"))
+            return false;
+        std::printf("window: Direct3D 11 legacy discard (flip-discard failed: 0x%08lx)\n",
+                    static_cast<unsigned long>(flip_result));
+    }
     factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
     return create_shaders() && create_states();
 }

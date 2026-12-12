@@ -67,6 +67,18 @@ bool Window::create(const char* title, int width, int height, bool want_validati
         return false;
     }
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE;
+#ifdef DREAM_WITH_OPENGL
+    if (backend_ == Backend::OpenGL) {
+        if (!SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3) ||
+            !SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3) ||
+            !SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE) ||
+            !SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1)) {
+            error_ = std::string("SDL_GL_SetAttribute: ") + SDL_GetError();
+            return false;
+        }
+        flags |= SDL_WINDOW_OPENGL;
+    }
+#endif
 #ifdef DREAM_WITH_VULKAN
     if (backend_ == Backend::Vulkan)
         flags |= SDL_WINDOW_VULKAN;
@@ -87,7 +99,7 @@ bool Window::create(const char* title, int width, int height, bool want_validati
     set_bindings(Bindings::defaults());
     set_arcade_input(ArcadeInputMap::defaults());
 #ifdef DREAM_WITH_VULKAN
-    if (backend_ == Backend::Direct3D11)
+    if (backend_ != Backend::Vulkan)
         return true;
     std::uint32_t ext_count = 0;
     const char* const* sdl_exts = SDL_Vulkan_GetInstanceExtensions(&ext_count);

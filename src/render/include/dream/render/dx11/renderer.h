@@ -104,7 +104,7 @@ private:
 
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> context_;
-    ComPtr<IDXGISwapChain1> swapchain_;
+    ComPtr<IDXGISwapChain> swapchain_;
     ComPtr<ID3D11Texture2D> back_buffer_;
     ComPtr<ID3D11RenderTargetView> back_rtv_;
     ComPtr<ID3D11Texture2D> read_buffer_;

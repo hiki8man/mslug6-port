@@ -187,7 +187,8 @@ int main(int argc, char** argv) {
     }
 
     dream::render::vk::Window window;
-    if (!window.create("dream-recomp display list", 960, 720, validation)) {
+    if (!window.create("dream-recomp display list", 960, 720, validation, 0.0f,
+                       dream::render::Backend::Vulkan)) {
         std::fprintf(stderr, "view: %s\n", window.error().c_str());
         return 1;
     }

@@ -17,6 +17,12 @@
 #ifdef DREAM_WITH_DX11
 #include <backends/imgui_impl_dx11.h>
 #endif
+#ifdef DREAM_WITH_DX9
+#include <backends/imgui_impl_dx9.h>
+#endif
+#ifdef DREAM_WITH_OPENGL
+#include <backends/imgui_impl_opengl3.h>
+#endif
 #ifdef DREAM_WITH_VULKAN
 #include <backends/imgui_impl_vulkan.h>
 #endif
@@ -25,6 +31,12 @@ namespace dream::render::vk {
 namespace {
 
 constexpr int kInputMenuPage = 8;
+
+constexpr auto kMenuBackends = [] {
+    std::array<Backend, kBackends.size() + 1> options{Backend::Automatic};
+    std::copy(kBackends.begin(), kBackends.end(), options.begin() + 1);
+    return options;
+}();
 
 struct VideoFilterOption {
     VideoFilter mode;
@@ -40,8 +52,22 @@ constexpr std::array kVideoFilters{
     VideoFilterOption{VideoFilter::SpriteXbrzAuto, "sprite_xbrz_auto", "video.filter_sprite_xbrz"},
 };
 
-VideoFilter available_video_filter(VideoFilter filter, bool sprite_filters_available) {
-    return !sprite_filters_available && uses_sprite_tags(filter) ? VideoFilter::Original : filter;
+// Restrict the menu and the active filter without replacing a saved preference
+// that can be used again when switching to a different renderer.
+std::span<const VideoFilterOption> menu_filters(Backend backend, bool sprite_filters_available) {
+    constexpr auto options = std::span{kVideoFilters};
+    static_assert(options[0].mode == VideoFilter::Original);
+    static_assert(options[1].mode == VideoFilter::LinearSoftening);
+    if (!sprite_filters_available)
+        return options.first<1>();
+    if (!supports_advanced_filters(backend))
+        return options.first<2>();
+    return options;
+}
+
+std::size_t filter_index(std::span<const VideoFilterOption> options, VideoFilter preferred) {
+    const auto it = std::ranges::find(options, preferred, &VideoFilterOption::mode);
+    return it == options.end() ? 0 : static_cast<std::size_t>(it - options.begin());
 }
 
 int parent_page(int page) {
@@ -206,15 +232,52 @@ void ImGuiOverlay::create_ui_context() {
 bool ImGuiOverlay::init(Window& window, ID3D11Device* device, ID3D11DeviceContext* context) {
     window_ = &window;
     create_ui_context();
-    if (!ImGui_ImplSDL3_InitForD3D(window.sdl_window()) || !ImGui_ImplDX11_Init(device, context)) {
-        if (ImGui::GetIO().BackendPlatformUserData)
-            ImGui_ImplSDL3_Shutdown();
-        ImGui::DestroyContext();
-        window_ = nullptr;
+    if (!ImGui_ImplSDL3_InitForD3D(window.sdl_window()) || !ImGui_ImplDX11_Init(device, context) ||
+        !ImGui_ImplDX11_CreateDeviceObjects()) {
+        destroy();
         return false;
     }
     initialized_ = true;
     return true;
+}
+#endif
+
+#ifdef DREAM_WITH_DX9
+bool ImGuiOverlay::init_dx9(Window& window, IDirect3DDevice9* device) {
+    window_ = &window;
+    create_ui_context();
+    if (!device || !ImGui_ImplSDL3_InitForD3D(window.sdl_window()) || !ImGui_ImplDX9_Init(device) ||
+        !ImGui_ImplDX9_CreateDeviceObjects()) {
+        destroy();
+        return false;
+    }
+    initialized_ = true;
+    return true;
+}
+#endif
+
+#ifdef DREAM_WITH_OPENGL
+bool ImGuiOverlay::init_opengl(Window& window) {
+    window_ = &window;
+    create_ui_context();
+    const auto context = SDL_GL_GetCurrentContext();
+    if (!context || !ImGui_ImplSDL3_InitForOpenGL(window.sdl_window(), context) ||
+        !ImGui_ImplOpenGL3_Init("#version 330 core") || !ImGui_ImplOpenGL3_CreateDeviceObjects()) {
+        destroy();
+        return false;
+    }
+    initialized_ = true;
+    return true;
+}
+#endif
+
+#ifdef DREAM_WITH_DX9_CLASSIC
+void ImGuiOverlay::before_dx9_reset() {
+    ImGui_ImplDX9_InvalidateDeviceObjects();
+}
+
+bool ImGuiOverlay::after_dx9_reset() {
+    return ImGui_ImplDX9_CreateDeviceObjects();
 }
 #endif
 
@@ -232,6 +295,14 @@ void ImGuiOverlay::destroy() {
 #ifdef DREAM_WITH_DX11
             if (window_->backend() == Backend::Direct3D11)
                 ImGui_ImplDX11_Shutdown();
+#endif
+#ifdef DREAM_WITH_DX9
+            if (is_d3d9(window_->backend()))
+                ImGui_ImplDX9_Shutdown();
+#endif
+#ifdef DREAM_WITH_OPENGL
+            if (window_->backend() == Backend::OpenGL)
+                ImGui_ImplOpenGL3_Shutdown();
 #endif
 #ifdef DREAM_WITH_VULKAN
             if (window_->backend() == Backend::Vulkan)
@@ -414,7 +485,8 @@ void ImGuiOverlay::set_crop_448p_locked(bool locked) {
 
 VideoFilter ImGuiOverlay::video_filter() const {
     std::lock_guard lock(mutex_);
-    return available_video_filter(video_filter_, sprite_filters_available_);
+    const auto options = menu_filters(active_backend_, sprite_filters_available_);
+    return options[filter_index(options, video_filter_)].mode;
 }
 
 void ImGuiOverlay::set_sprite_filters_available(bool available) {
@@ -452,12 +524,10 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
         const std::string v = trim_copy(std::string_view(trimmed).substr(eq + 1));
         if (section == "video") {
             if (k == "backend") {
-                if (v == "\"vulkan\"")
-                    preferred_backend_ = Backend::Vulkan;
-                else if (v == "\"dx11\"")
-                    preferred_backend_ = Backend::Direct3D11;
-                else
-                    preferred_backend_ = Backend::Automatic;
+                preferred_backend_ =
+                    v.size() >= 2 && v.front() == '"' && v.back() == '"'
+                        ? parse_backend(std::string_view(v).substr(1, v.size() - 2))
+                        : Backend::Automatic;
             } else if (k == "crop_448p") {
                 crop_448p_ = (v == "true");
                 seen_video_crop = true;
@@ -551,10 +621,7 @@ void ImGuiOverlay::save_config_toml() const {
     out << "language = \"" << (arcade_map_.language.empty() ? "en" : arcade_map_.language)
         << "\"\n\n";
     out << "[video]\n";
-    const char* backend = preferred_backend_ == Backend::Vulkan       ? "vulkan"
-                          : preferred_backend_ == Backend::Direct3D11 ? "dx11"
-                                                                      : "auto";
-    out << "backend = \"" << backend << "\"\n";
+    out << "backend = \"" << backend_key(preferred_backend_) << "\"\n";
     out << "crop_448p = " << (crop_448p_ ? "true" : "false")
         << "  # Crop top and bottom 16px overscan bars (640x448, 10:7 aspect ratio).\n";
     const auto filter = std::ranges::find(kVideoFilters, video_filter_, &VideoFilterOption::mode);
@@ -1084,6 +1151,14 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
     if (window_->backend() == Backend::Direct3D11)
         ImGui_ImplDX11_NewFrame();
 #endif
+#ifdef DREAM_WITH_DX9
+    if (is_d3d9(window_->backend()))
+        ImGui_ImplDX9_NewFrame();
+#endif
+#ifdef DREAM_WITH_OPENGL
+    if (window_->backend() == Backend::OpenGL)
+        ImGui_ImplOpenGL3_NewFrame();
+#endif
 #ifdef DREAM_WITH_VULKAN
     if (window_->backend() == Backend::Vulkan)
         ImGui_ImplVulkan_NewFrame();
@@ -1242,56 +1317,53 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
                 ImGui::Separator();
                 ImGui::Spacing();
 
-#if defined(DREAM_WITH_DX11) && defined(DREAM_WITH_VULKAN)
-                constexpr std::array backends{Backend::Automatic, Backend::Vulkan,
-                                              Backend::Direct3D11};
-                const auto label = preferred_backend_ == Backend::Automatic
-                                       ? dream::i18n::tr("video.backend_auto")
-                                       : backend_name(preferred_backend_);
-                bool backend_focused = false;
-                const bool backend_clicked =
-                    mame_row("##video_backend", dream::i18n::tr("video.backend"), scale, label,
-                             true, &backend_focused);
-                const bool backend_left =
-                    backend_focused && ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
-                if (backend_clicked || backend_left ||
-                    (backend_focused && ImGui::IsKeyPressed(ImGuiKey_RightArrow))) {
-                    const auto found = std::ranges::find(backends, preferred_backend_);
-                    const auto count = backends.size();
-                    const auto current = static_cast<std::size_t>(found - backends.begin());
-                    preferred_backend_ =
-                        backends[(current + (backend_left ? count - 1 : 1)) % count];
-                    backend_changed_ = true;
-                    save_config_toml();
+                if constexpr (kBackends.size() > 1) {
+                    const auto label = preferred_backend_ == Backend::Automatic
+                                           ? dream::i18n::tr("video.backend_auto")
+                                           : backend_name(preferred_backend_);
+                    bool backend_focused = false;
+                    const bool backend_clicked =
+                        mame_row("##video_backend", dream::i18n::tr("video.backend"), scale, label,
+                                 true, &backend_focused);
+                    const bool backend_left =
+                        backend_focused && ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
+                    if (backend_clicked || backend_left ||
+                        (backend_focused && ImGui::IsKeyPressed(ImGuiKey_RightArrow))) {
+                        const auto found = std::ranges::find(kMenuBackends, preferred_backend_);
+                        const auto count = kMenuBackends.size();
+                        const auto current =
+                            static_cast<std::size_t>(found - kMenuBackends.begin());
+                        preferred_backend_ =
+                            kMenuBackends[(current + (backend_left ? count - 1 : 1)) % count];
+                        backend_changed_ = true;
+                        save_config_toml();
+                    }
+                    ImGui::BeginDisabled();
+                    mame_row("##active_backend", dream::i18n::tr("video.backend_active"), scale,
+                             backend_name(active_backend_));
+                    ImGui::EndDisabled();
+                    if (backend_fallback_)
+                        draw_centered_text(dream::i18n::tr("video.backend_fallback"), kHintCol);
+                    if (backend_changed_ &&
+                        mame_row("##apply_backend", dream::i18n::tr("video.backend_restart"),
+                                 scale))
+                        actions.restart_renderer = true;
                 }
-                ImGui::BeginDisabled();
-                mame_row("##active_backend", dream::i18n::tr("video.backend_active"), scale,
-                         backend_name(active_backend_));
-                ImGui::EndDisabled();
-                if (backend_fallback_)
-                    draw_centered_text(dream::i18n::tr("video.backend_fallback"), kHintCol);
-                if (backend_changed_ &&
-                    mame_row("##apply_backend", dream::i18n::tr("video.backend_restart"), scale))
-                    actions.restart_renderer = true;
-#endif
-                const auto filter =
-                    available_video_filter(video_filter_, sprite_filters_available_);
-                const auto current =
-                    std::ranges::find(kVideoFilters, filter, &VideoFilterOption::mode);
+                const auto options = menu_filters(active_backend_, sprite_filters_available_);
+                const auto index = filter_index(options, video_filter_);
                 bool foc_filter = false;
                 ImGui::BeginDisabled(!sprite_filters_available_);
                 const bool click_filter = mame_row(
                     "##video_filter", dream::i18n::tr("video.filter"), scale,
-                    dream::i18n::tr(current->label), sprite_filters_available_, &foc_filter);
+                    dream::i18n::tr(options[index].label), sprite_filters_available_, &foc_filter);
                 ImGui::EndDisabled();
                 const bool left_filter = foc_filter && ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
                 if (sprite_filters_available_ &&
                     (click_filter || left_filter ||
                      (foc_filter && ImGui::IsKeyPressed(ImGuiKey_RightArrow)))) {
-                    const auto count = kVideoFilters.size();
-                    const auto index = static_cast<std::size_t>(current - kVideoFilters.begin());
+                    const auto count = options.size();
                     const auto next = (index + (left_filter ? count - 1 : 1)) % count;
-                    video_filter_ = kVideoFilters[next].mode;
+                    video_filter_ = options[next].mode;
                     save_config_toml();
                     actions.video_filter = video_filter_;
                 }
@@ -1335,6 +1407,14 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
 #ifdef DREAM_WITH_DX11
     if (window_->backend() == Backend::Direct3D11)
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+#endif
+#ifdef DREAM_WITH_DX9
+    if (is_d3d9(window_->backend()))
+        ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
+#endif
+#ifdef DREAM_WITH_OPENGL
+    if (window_->backend() == Backend::OpenGL)
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 #endif
 #ifdef DREAM_WITH_VULKAN
     if (window_->backend() == Backend::Vulkan)

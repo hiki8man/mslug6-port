@@ -1,5 +1,5 @@
 # Shared PowerVR decoding is available in headless and windowed builds.
-# The window target can include Vulkan, D3D11, or both on Windows.
+# The Windows combined build includes Vulkan, D3D11, D3D9Ex and OpenGL 3.3.
 add_library(dream_render STATIC
   src/display_list.cpp
   src/texture.cpp
@@ -20,7 +20,7 @@ add_library(dream::render ALIAS dream_render)
 
 # The device-independent half is tested on every runner, with or without a GPU.
 if(DREAM_BUILD_TESTS)
-  add_executable(dream_render_tests tests/test_display_list.cpp tests/test_texture.cpp
+  add_executable(dream_render_tests tests/test_backend.cpp tests/test_display_list.cpp tests/test_texture.cpp
     tests/test_sprite_atlas.cpp tests/test_linear_sprite_atlas.cpp tests/test_framebuffer.cpp
     tests/test_presentation.cpp tests/test_tsp.cpp tests/test_background.cpp tests/test_fog.cpp
     tests/test_overlay.cpp tests/test_input.cpp tests/test_input_menu.cpp
@@ -35,16 +35,21 @@ if(NOT DREAM_RENDERER)
   return()
 endif()
 
-find_package(SDL3 QUIET CONFIG)
+if(DREAM_WINDOWS_THUNK AND (DREAM_VULKAN_DX11 OR DREAM_XP_WINDOW))
+  # The launcher also needs the imported DLL target for its packaging checks.
+  find_package(SDL3 CONFIG REQUIRED GLOBAL)
+else()
+  find_package(SDL3 QUIET CONFIG)
+endif()
 if(NOT SDL3_FOUND)
-  if(DREAM_DX11 OR DREAM_VULKAN_DX11)
+  if(DREAM_DX11 OR DREAM_VULKAN_DX11 OR DREAM_XP_WINDOW)
     message(FATAL_ERROR "Direct3D 11 needs SDL3. Set SDL3_DIR to its CMake package directory.")
   endif()
   message(STATUS "dream::render: SDL3 is missing; windowed rendering is skipped")
   return()
 endif()
 
-if(NOT DREAM_DX11)
+if(NOT DREAM_DX11 AND NOT DREAM_XP_WINDOW)
   find_package(Vulkan QUIET)
   if(NOT Vulkan_FOUND)
     if(DREAM_VULKAN_DX11)
@@ -79,28 +84,33 @@ set(_window_sources src/vk/window.cpp src/vk/arcade_input.cpp src/vk/imgui_overl
 set(_shader_dir ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 file(MAKE_DIRECTORY ${_shader_dir})
 
-if(DREAM_DX11 OR DREAM_VULKAN_DX11)
+if(DREAM_DX11 OR DREAM_VULKAN_DX11 OR DREAM_XP_WINDOW)
   find_program(DREAM_FXC NAMES fxc
     HINTS "$ENV{WindowsSdkVerBinPath}/x64" "$ENV{WindowsSdkDir}/bin/$ENV{WindowsSDKVersion}/x64"
     REQUIRED)
-  set(_hlsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/pvr_dx11.hlsl)
-  set(_dx11_headers)
-  foreach(_entry geometry_vertex geometry_pixel present_vertex present_pixel)
-    if(_entry MATCHES "vertex$")
-      set(_profile vs_5_0)
-    else()
-      set(_profile ps_5_0)
-    endif()
-    set(_out ${_shader_dir}/dx11_${_entry}.h)
-    add_custom_command(
-      OUTPUT ${_out}
-      COMMAND ${DREAM_FXC} /nologo /O3 /T ${_profile} /E ${_entry}
-              /Fh ${_out} /Vn dx11_${_entry} ${_hlsl}
-      DEPENDS ${_hlsl}
-      COMMENT "fxc ${_entry}"
-      VERBATIM)
-    list(APPEND _dx11_headers ${_out})
-  endforeach()
+  function(dream_compile_pvr_shaders backend model result)
+    set(_hlsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/pvr_${backend}.hlsl)
+    set(_headers)
+    foreach(_entry geometry_vertex geometry_pixel present_vertex present_pixel)
+      if(_entry MATCHES "vertex$")
+        set(_profile vs_${model})
+      else()
+        set(_profile ps_${model})
+      endif()
+      set(_name ${backend}_${_entry})
+      set(_out ${_shader_dir}/${_name}.h)
+      add_custom_command(
+        OUTPUT ${_out}
+        COMMAND ${DREAM_FXC} /nologo /O3 /T ${_profile} /E ${_entry}
+                /Fh ${_out} /Vn ${_name} ${_hlsl}
+        DEPENDS ${_hlsl}
+        COMMENT "fxc ${_name}"
+        VERBATIM)
+      list(APPEND _headers ${_out})
+    endforeach()
+    set(${result} ${_headers} PARENT_SCOPE)
+  endfunction()
+  dream_compile_pvr_shaders(dx11 5_0 _dx11_headers)
 
   foreach(_filter linear_softening scale_nx_plus xbrz)
     set(_out ${_shader_dir}/dx11_sprite_${_filter}.h)
@@ -116,8 +126,21 @@ if(DREAM_DX11 OR DREAM_VULKAN_DX11)
     list(APPEND _dx11_headers ${_out})
   endforeach()
 
+  # Keep the overlay usable on Windows 7 without the optional D3DCompiler update.
+  set(_imgui_hlsl ${_imgui_dir}/backends/imgui_impl_dx11.hlsl)
+  foreach(_stage vs ps)
+    set(_out ${_shader_dir}/imgui_dx11_${_stage}.h)
+    add_custom_command(
+      OUTPUT ${_out}
+      COMMAND ${DREAM_FXC} /nologo /O3 /T ${_stage}_4_0 /E ${_stage}_main
+              /Fh ${_out} /Vn imgui_dx11_${_stage} ${_imgui_hlsl}
+      DEPENDS ${_imgui_hlsl}
+      VERBATIM)
+    target_sources(dream_imgui PRIVATE ${_out})
+  endforeach()
+  target_include_directories(dream_imgui PRIVATE ${_shader_dir})
   target_sources(dream_imgui PRIVATE ${_imgui_dir}/backends/imgui_impl_dx11.cpp)
-  target_link_libraries(dream_imgui PRIVATE d3d11 dxgi d3dcompiler)
+  target_link_libraries(dream_imgui PRIVATE d3d11 dxgi)
   if(DREAM_DX11)
     add_library(dream_render_dx11 STATIC ${_window_sources} src/dx11/renderer.cpp ${_dx11_headers})
     target_include_directories(dream_render_dx11 PUBLIC include PRIVATE ${_shader_dir})
@@ -129,6 +152,33 @@ if(DREAM_DX11 OR DREAM_VULKAN_DX11)
     message(STATUS "dream::render: Direct3D 11 enabled (fxc ${DREAM_FXC})")
     return()
   endif()
+endif()
+
+function(dream_add_windows_drivers target)
+  find_package(OpenGL REQUIRED)
+  dream_compile_pvr_shaders(dx9 3_0 _dx9_headers)
+  target_sources(dream_imgui PRIVATE ${_imgui_dir}/backends/imgui_impl_dx9.cpp
+                                     ${_imgui_dir}/backends/imgui_impl_opengl3.cpp)
+  target_sources(${target} PRIVATE src/dx11/renderer.cpp ${_dx11_headers}
+                                   src/dx9/renderer.cpp ${_dx9_headers} src/gl/renderer.cpp)
+  target_compile_definitions(${target} PUBLIC DREAM_WITH_DX11 DREAM_WITH_DX9 DREAM_WITH_OPENGL)
+  target_link_libraries(${target} PRIVATE d3d11 dxgi d3d9 OpenGL::GL INTERFACE delayimp)
+  # Only the launcher uses the extra drivers. Don't add their delay imports to Vulkan tools.
+  add_library(dream_render_window INTERFACE)
+  target_link_libraries(dream_render_window INTERFACE ${target})
+  target_link_options(dream_render_window INTERFACE /DELAYLOAD:OPENGL32.dll)
+  add_library(dream::render_window ALIAS dream_render_window)
+endfunction()
+
+if(DREAM_XP_WINDOW)
+  add_library(dream_render_windows STATIC ${_window_sources})
+  target_include_directories(dream_render_windows PUBLIC include PRIVATE ${_shader_dir})
+  target_link_libraries(dream_render_windows PUBLIC dream::render SDL3::SDL3 PRIVATE dream_imgui)
+  target_compile_definitions(dream_render_windows PUBLIC DREAM_WITH_DX9_CLASSIC)
+  dream_add_windows_drivers(dream_render_windows)
+  dream_target_defaults(dream_render_windows)
+  message(STATUS "dream::render: Direct3D 11, 9Ex, 9 and OpenGL 3.3 (no Vulkan)")
+  return()
 endif()
 
 # Shaders are compiled to SPIR-V at build time and embedded, so a release build carries no shader
@@ -180,16 +230,16 @@ if(NOT WIN32)
 endif()
 target_compile_definitions(dream_render_vk PUBLIC DREAM_WITH_VULKAN)
 if(DREAM_VULKAN_DX11)
-  target_sources(dream_render_vk PRIVATE src/dx11/renderer.cpp ${_dx11_headers})
-  target_compile_definitions(dream_render_vk PUBLIC DREAM_WITH_DX11)
-  target_link_libraries(dream_render_vk PRIVATE d3d11 dxgi INTERFACE delayimp)
+  dream_add_windows_drivers(dream_render_vk)
   target_link_options(dream_render_vk INTERFACE /DELAYLOAD:vulkan-1.dll)
 endif()
 dream_target_defaults(dream_render_vk)
 target_sources(dream_imgui PRIVATE ${_imgui_dir}/backends/imgui_impl_vulkan.cpp)
 target_link_libraries(dream_imgui PRIVATE Vulkan::Vulkan)
 add_library(dream::render_vk ALIAS dream_render_vk)
-add_library(dream::render_window ALIAS dream_render_vk)
+if(NOT DREAM_VULKAN_DX11)
+  add_library(dream::render_window ALIAS dream_render_vk)
+endif()
 
 # A standalone check that the whole graphics stack works on this machine: opens a window and draws
 # a triangle. Not a test (it needs a display); run it by hand.
@@ -207,7 +257,7 @@ target_link_libraries(dream_render_view PRIVATE dream::render_vk)
 dream_target_defaults(dream_render_view)
 
 if(DREAM_VULKAN_DX11)
-  message(STATUS "dream::render: Vulkan and Direct3D 11 enabled (glslc ${DREAM_GLSLC}, fxc ${DREAM_FXC})")
+  message(STATUS "dream::render: Vulkan, D3D11, D3D9Ex and OpenGL 3.3 enabled (glslc ${DREAM_GLSLC}, fxc ${DREAM_FXC})")
 else()
   message(STATUS "dream::render: Vulkan backend enabled (glslc ${DREAM_GLSLC})")
 endif()

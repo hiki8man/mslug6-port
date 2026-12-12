@@ -1,5 +1,6 @@
 #include "runtime/boot/boot_cli.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 
@@ -22,7 +23,16 @@ void print_usage(const char* argv0, std::FILE* out) {
         "  --dx11                 start with Direct3D 11\n"
 #endif
 #ifdef DREAM_WITH_VULKAN
-        "  --vulkan               request Vulkan (combined builds fall back to Direct3D 11)\n"
+        "  --vulkan               start with Vulkan\n"
+#endif
+#ifdef DREAM_WITH_DX9
+        "  --dx9                  start with Direct3D 9Ex\n"
+#endif
+#ifdef DREAM_WITH_DX9_CLASSIC
+        "  --dx9classic           start with standard Direct3D 9\n"
+#endif
+#ifdef DREAM_WITH_OPENGL
+        "  --opengl               start with OpenGL 3.3\n"
 #endif
         "  --scale N              fix internal rendering at N times 640x480 (1 to 4, steps of "
         "0.5)\n"
@@ -174,20 +184,22 @@ ParseResult parse_boot_args(int argc, char** argv, BootOptions& opt) {
             opt.max_seconds = std::strtoull(argv[++i], nullptr, 0);
         else if (!std::strcmp(argv[i], "--window"))
             opt.window_mode = true;
-        else if (!std::strcmp(argv[i], "--dx11")) {
-#ifdef DREAM_WITH_DX11
+        else if (!std::strcmp(argv[i], "--dx11") || !std::strcmp(argv[i], "--vulkan") ||
+                 !std::strcmp(argv[i], "--dx9") || !std::strcmp(argv[i], "--dx9ex") ||
+                 !std::strcmp(argv[i], "--dx9classic") || !std::strcmp(argv[i], "--gl") ||
+                 !std::strcmp(argv[i], "--opengl")) {
+#ifdef DREAM_WITH_RENDERER
+            const auto backend = render::parse_backend(argv[i] + 2);
+            if (std::find(render::kBackends.begin(), render::kBackends.end(), backend) ==
+                render::kBackends.end()) {
+                std::fprintf(stderr, "This build does not include %s\n",
+                             render::backend_name(backend));
+                return ParseResult::Error;
+            }
             opt.window_mode = true;
-            opt.renderer_override = render::Backend::Direct3D11;
+            opt.renderer_override = backend;
 #else
-            std::fprintf(stderr, "This build does not include Direct3D 11\n");
-            return ParseResult::Error;
-#endif
-        } else if (!std::strcmp(argv[i], "--vulkan")) {
-#ifdef DREAM_WITH_VULKAN
-            opt.window_mode = true;
-            opt.renderer_override = render::Backend::Vulkan;
-#else
-            std::fprintf(stderr, "This build does not include Vulkan\n");
+            std::fprintf(stderr, "%s needs a build with the renderer\n", argv[i]);
             return ParseResult::Error;
 #endif
         } else if (!std::strcmp(argv[i], "--validation"))

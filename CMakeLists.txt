@@ -19,7 +19,8 @@ option(DREAM_WERROR "Treat warnings as errors in project targets" ON)
 option(DREAM_RENDERER
   "Build the SDL3 window and chosen graphics backend." ON)
 option(DREAM_DX11 "Use Direct3D 11 instead of Vulkan for the Windows build" OFF)
-option(DREAM_VULKAN_DX11 "Build switchable Vulkan and Direct3D 11 renderers on Windows" OFF)
+# Keep the original option name for existing build directories and packaging scripts.
+option(DREAM_VULKAN_DX11 "Build the switchable Vulkan, D3D11, D3D9Ex and OpenGL window on Windows" OFF)
 if(DREAM_VULKAN_DX11 AND (NOT MSVC OR NOT WIN32 OR NOT DREAM_RENDERER OR DREAM_DX11))
   message(FATAL_ERROR "DREAM_VULKAN_DX11 requires Windows MSVC and DREAM_RENDERER")
 endif()

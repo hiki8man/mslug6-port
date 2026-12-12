@@ -38,7 +38,8 @@ int main(int argc, char** argv) {
     }
 
     dream::render::vk::Window window;
-    if (!window.create("dream-recomp renderer probe", 960, 720, validation)) {
+    if (!window.create("dream-recomp renderer probe", 960, 720, validation, 0.0f,
+                       dream::render::Backend::Vulkan)) {
         std::fprintf(stderr, "probe: %s\n", window.error().c_str());
         return 1;
     }
