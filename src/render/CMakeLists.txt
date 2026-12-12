@@ -30,14 +30,14 @@ endif()
 
 find_package(SDL3 QUIET CONFIG)
 if(NOT SDL3_FOUND)
-  if(DREAM_DX11 OR DREAM_OPENGL)
+  if(DREAM_DX11 OR DREAM_DX9 OR DREAM_OPENGL)
     message(FATAL_ERROR "The selected graphics backend needs SDL3. Set SDL3_DIR to its CMake package directory.")
   endif()
   message(STATUS "dream::render: SDL3 is missing; windowed rendering is skipped")
   return()
 endif()
 
-if(NOT DREAM_DX11 AND NOT DREAM_OPENGL)
+if(NOT DREAM_DX11 AND NOT DREAM_DX9 AND NOT DREAM_OPENGL)
   find_package(Vulkan QUIET)
   if(NOT Vulkan_FOUND)
     message(STATUS "dream::render: Vulkan is missing; windowed rendering is skipped")
@@ -66,39 +66,53 @@ set(_window_sources src/vk/window.cpp src/vk/arcade_input.cpp src/vk/imgui_overl
 set(_shader_dir ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 file(MAKE_DIRECTORY ${_shader_dir})
 
-if(DREAM_DX11)
+if(DREAM_DX11 OR DREAM_DX9)
   find_program(DREAM_FXC NAMES fxc
     HINTS "$ENV{WindowsSdkVerBinPath}/x64" "$ENV{WindowsSdkDir}/bin/$ENV{WindowsSDKVersion}/x64"
     REQUIRED)
-  set(_hlsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/pvr_dx11.hlsl)
-  set(_dx11_headers)
+  if(DREAM_DX9)
+    set(_backend dx9)
+    set(_model 3_0)
+    set(_api_libraries d3d9)
+    set(_definitions DREAM_WITH_DX9 DREAM_RENDER_ON_WINDOW_THREAD)
+  else()
+    set(_backend dx11)
+    set(_model 5_0)
+    set(_api_libraries d3d11 dxgi d3dcompiler)
+    set(_definitions DREAM_WITH_DX11)
+  endif()
+
+  set(_hlsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/pvr_${_backend}.hlsl)
+  set(_headers)
   foreach(_entry geometry_vertex geometry_pixel present_vertex present_pixel)
     if(_entry MATCHES "vertex$")
-      set(_profile vs_5_0)
+      set(_profile vs_${_model})
     else()
-      set(_profile ps_5_0)
+      set(_profile ps_${_model})
     endif()
-    set(_out ${_shader_dir}/dx11_${_entry}.h)
+    set(_name ${_backend}_${_entry})
+    set(_out ${_shader_dir}/${_name}.h)
     add_custom_command(
       OUTPUT ${_out}
       COMMAND ${DREAM_FXC} /nologo /O3 /T ${_profile} /E ${_entry}
-              /Fh ${_out} /Vn dx11_${_entry} ${_hlsl}
+              /Fh ${_out} /Vn ${_name} ${_hlsl}
       DEPENDS ${_hlsl}
-      COMMENT "fxc ${_entry}"
+      COMMENT "fxc ${_name}"
       VERBATIM)
-    list(APPEND _dx11_headers ${_out})
+    list(APPEND _headers ${_out})
   endforeach()
 
-  target_sources(dream_imgui PRIVATE ${_imgui_dir}/backends/imgui_impl_dx11.cpp)
-  target_link_libraries(dream_imgui PRIVATE d3d11 dxgi d3dcompiler)
-  add_library(dream_render_dx11 STATIC ${_window_sources} src/dx11/renderer.cpp ${_dx11_headers})
-  target_include_directories(dream_render_dx11 PUBLIC include PRIVATE ${_shader_dir})
-  target_link_libraries(dream_render_dx11 PUBLIC dream::render SDL3::SDL3
-                        PRIVATE dream_imgui d3d11 dxgi)
-  target_compile_definitions(dream_render_dx11 PUBLIC DREAM_WITH_DX11)
-  dream_target_defaults(dream_render_dx11)
-  add_library(dream::render_window ALIAS dream_render_dx11)
-  message(STATUS "dream::render: Direct3D 11 enabled (fxc ${DREAM_FXC})")
+  target_sources(dream_imgui PRIVATE ${_imgui_dir}/backends/imgui_impl_${_backend}.cpp)
+  target_link_libraries(dream_imgui PRIVATE ${_api_libraries})
+  set(_target dream_render_${_backend})
+  add_library(${_target} STATIC ${_window_sources} src/${_backend}/renderer.cpp ${_headers})
+  target_include_directories(${_target} PUBLIC include PRIVATE ${_shader_dir})
+  target_link_libraries(${_target} PUBLIC dream::render SDL3::SDL3
+                        PRIVATE dream_imgui ${_api_libraries})
+  target_compile_definitions(${_target} PUBLIC ${_definitions})
+  dream_target_defaults(${_target})
+  add_library(dream::render_window ALIAS ${_target})
+  message(STATUS "dream::render: ${_backend} enabled (fxc ${DREAM_FXC})")
   return()
 endif()
 
@@ -110,7 +124,7 @@ if(DREAM_OPENGL)
   target_include_directories(dream_render_gl PUBLIC include)
   target_link_libraries(dream_render_gl PUBLIC dream::render SDL3::SDL3
                         PRIVATE dream_imgui OpenGL::GL)
-  target_compile_definitions(dream_render_gl PUBLIC DREAM_WITH_OPENGL)
+  target_compile_definitions(dream_render_gl PUBLIC DREAM_WITH_OPENGL DREAM_RENDER_ON_WINDOW_THREAD)
   dream_target_defaults(dream_render_gl)
   add_library(dream::render_window ALIAS dream_render_gl)
   message(STATUS "dream::render: OpenGL 3.3 enabled")

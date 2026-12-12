@@ -282,6 +282,8 @@ bool Live::start(unsigned scale_steps, bool validation, const std::string& title
     backend_.set_memory(vram_, transform);
 #ifdef DREAM_WITH_DX11
     const bool menu_ready = imgui.init(window, backend_.device(), backend_.context());
+#elif defined(DREAM_WITH_DX9)
+    const bool menu_ready = imgui.init(window, backend_.device());
 #else
     const bool menu_ready = imgui.init(window);
 #endif

@@ -26,6 +26,8 @@
 
 #ifdef DREAM_WITH_DX11
 #include "dream/render/dx11/renderer.h"
+#elif defined(DREAM_WITH_DX9)
+#include "dream/render/dx9/renderer.h"
 #elif defined(DREAM_WITH_OPENGL)
 #include "dream/render/gl/renderer.h"
 #else
@@ -38,6 +40,8 @@ namespace dream::boot {
 
 #if defined(DREAM_WITH_DX11)
 namespace renderer_backend = render::dx11;
+#elif defined(DREAM_WITH_DX9)
+namespace renderer_backend = render::dx9;
 #elif defined(DREAM_WITH_OPENGL)
 namespace renderer_backend = render::gl;
 #endif

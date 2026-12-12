@@ -72,7 +72,7 @@ bool Window::create(const char* title, int width, int height, bool want_validati
     }
     (void)want_validation;
     constexpr SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL;
-#elif defined(DREAM_WITH_DX11)
+#elif !defined(DREAM_WITH_VULKAN)
     (void)want_validation;
     constexpr SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE;
 #else

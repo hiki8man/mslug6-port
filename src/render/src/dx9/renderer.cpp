@@ -1,0 +1,643 @@
+#include "dream/render/dx9/renderer.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <cstring>
+#include <utility>
+
+#include "dream/render/presentation.h"
+#include "dream/render/tsp.h"
+
+#include "dx9_geometry_pixel.h"
+#include "dx9_geometry_vertex.h"
+#include "dx9_present_pixel.h"
+#include "dx9_present_vertex.h"
+#include <SDL3/SDL.h>
+
+namespace dream::render::dx9 {
+namespace {
+
+constexpr D3DFORMAT kColourFormat = D3DFMT_A8R8G8B8;
+constexpr DWORD kBlack = 0xff000000u;
+
+constexpr std::uint64_t texture_key(std::uint32_t tcw, std::uint32_t tsp) {
+    return (static_cast<std::uint64_t>(tcw) << 32) | (tsp & 63u);
+}
+
+constexpr std::uint32_t swap_red_blue(std::uint32_t pixel) {
+    return (pixel & 0xff00ff00u) | (pixel & 0xffu) << 16 | (pixel & 0xff0000u) >> 16;
+}
+
+void unpack_rgba(std::uint32_t rgba, float* out) {
+    for (unsigned i = 0; i < 4; ++i) out[i] = static_cast<float>((rgba >> (i * 8)) & 255u) / 255.0f;
+}
+
+D3DTEXTUREADDRESS address_mode(bool clamp, bool flip, bool tiled) {
+    if (clamp || !tiled)
+        return D3DTADDRESS_CLAMP;
+    return flip ? D3DTADDRESS_MIRROR : D3DTADDRESS_WRAP;
+}
+
+struct DrawItem {
+    const Polygon* polygon;
+    float depth;
+    bool translucent, punch_through;
+};
+
+template <std::size_t Size>
+auto shader_words(const BYTE (&bytes)[Size]) {
+    static_assert(Size % sizeof(DWORD) == 0);
+    std::array<DWORD, Size / sizeof(DWORD)> words;
+    std::memcpy(words.data(), bytes, Size);
+    return words;
+}
+
+}  // namespace
+
+bool Renderer::check(HRESULT result, const char* operation) {
+    if (SUCCEEDED(result))
+        return true;
+    char code[16]{};
+    std::snprintf(code, sizeof code, "0x%08lx", static_cast<unsigned long>(result));
+    error_ = std::string(operation) + " failed (" + code + ')';
+    return false;
+}
+
+bool Renderer::create(SDL_Window* window, bool vsync, bool validation) {
+    (void)validation;  // D3D9Ex uses the installed runtime's validation configuration.
+    const auto hwnd = static_cast<HWND>(SDL_GetPointerProperty(
+        SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+    if (!hwnd) {
+        error_ = "SDL window has no Win32 handle";
+        return false;
+    }
+    ComPtr<IDirect3D9Ex> d3d;
+    if (!check(Direct3DCreate9Ex(D3D_SDK_VERSION, &d3d), "Direct3DCreate9Ex"))
+        return false;
+
+    D3DCAPS9 caps{};
+    D3DDISPLAYMODE mode{};
+    if (!check(d3d->GetDeviceCaps(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, &caps), "GetDeviceCaps") ||
+        !check(d3d->GetAdapterDisplayMode(D3DADAPTER_DEFAULT, &mode), "GetAdapterDisplayMode"))
+        return false;
+    if (caps.VertexShaderVersion < D3DVS_VERSION(3, 0) ||
+        caps.PixelShaderVersion < D3DPS_VERSION(3, 0) || !(caps.Caps2 & D3DCAPS2_DYNAMICTEXTURES)) {
+        error_ = "Direct3D 9Ex needs Shader Model 3.0 and dynamic textures";
+        return false;
+    }
+    const auto depth_supported = [&](D3DFORMAT format) {
+        return SUCCEEDED(d3d->CheckDeviceFormat(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, mode.Format,
+                                                D3DUSAGE_DEPTHSTENCIL, D3DRTYPE_SURFACE, format)) &&
+               SUCCEEDED(d3d->CheckDepthStencilMatch(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL,
+                                                     mode.Format, kColourFormat, format));
+    };
+    if (depth_supported(D3DFMT_D32F_LOCKABLE))
+        depth_format_ = D3DFMT_D32F_LOCKABLE;
+    else if (!depth_supported(depth_format_)) {
+        error_ = "Direct3D 9Ex has no compatible depth format";
+        return false;
+    }
+    if (SUCCEEDED(d3d->CheckDeviceFormat(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, mode.Format,
+                                         D3DUSAGE_DYNAMIC, D3DRTYPE_TEXTURE, D3DFMT_A8B8G8R8)))
+        texture_format_ = D3DFMT_A8B8G8R8;
+
+    int w = 0, h = 0;
+    SDL_GetWindowSizeInPixels(window, &w, &h);
+    width_ = static_cast<std::uint32_t>(std::max(w, 1));
+    height_ = static_cast<std::uint32_t>(std::max(h, 1));
+    presentation_.Windowed = TRUE;
+    presentation_.hDeviceWindow = hwnd;
+    presentation_.BackBufferWidth = width_;
+    presentation_.BackBufferHeight = height_;
+    presentation_.BackBufferFormat = D3DFMT_X8R8G8B8;
+    presentation_.BackBufferCount = 2;
+    presentation_.SwapEffect = D3DSWAPEFFECT_FLIPEX;
+    presentation_.PresentationInterval =
+        vsync ? D3DPRESENT_INTERVAL_ONE : D3DPRESENT_INTERVAL_IMMEDIATE;
+    constexpr DWORD flags = D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_FPU_PRESERVE;
+    auto initial = presentation_;
+    if (!check(d3d->CreateDeviceEx(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, hwnd, flags, &initial,
+                                   nullptr, &device_),
+               "CreateDeviceEx"))
+        return false;
+    D3DADAPTER_IDENTIFIER9 adapter{};
+    if (SUCCEEDED(d3d->GetAdapterIdentifier(D3DADAPTER_DEFAULT, 0, &adapter)))
+        std::printf("window: Direct3D 9Ex on %s (%s depth)\n", adapter.Description,
+                    depth_format_ == D3DFMT_D32F_LOCKABLE ? "32-bit float" : "24-bit");
+    return create_shaders();
+}
+
+bool Renderer::create_shaders() {
+    const auto geometry_vertex = shader_words(dx9_geometry_vertex);
+    const auto geometry_pixel = shader_words(dx9_geometry_pixel);
+    const auto present_vertex = shader_words(dx9_present_vertex);
+    const auto present_pixel = shader_words(dx9_present_pixel);
+    if (!check(device_->CreateVertexShader(geometry_vertex.data(), &geometry_vs_),
+               "geometry vertex shader") ||
+        !check(device_->CreatePixelShader(geometry_pixel.data(), &geometry_ps_),
+               "geometry pixel shader") ||
+        !check(device_->CreateVertexShader(present_vertex.data(), &present_vs_),
+               "present vertex shader") ||
+        !check(device_->CreatePixelShader(present_pixel.data(), &present_ps_),
+               "present pixel shader"))
+        return false;
+
+    constexpr D3DVERTEXELEMENT9 layout[]{
+        {0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
+        {0, offsetof(Vertex, u), D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD,
+         0},
+        {0, offsetof(Vertex, base), D3DDECLTYPE_D3DCOLOR, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR,
+         0},
+        {0, offsetof(Vertex, offset), D3DDECLTYPE_D3DCOLOR, D3DDECLMETHOD_DEFAULT,
+         D3DDECLUSAGE_COLOR, 1},
+        D3DDECL_END()};
+    constexpr D3DVERTEXELEMENT9 present_layout[]{
+        {0, 0, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0}, D3DDECL_END()};
+    return check(device_->CreateVertexDeclaration(layout, &geometry_layout_), "geometry layout") &&
+           check(device_->CreateVertexDeclaration(present_layout, &present_layout_),
+                 "present layout");
+}
+
+bool Renderer::resize_target(Target& target, std::uint32_t width, std::uint32_t height) {
+    if (target.width == width && target.height == height)
+        return true;
+    Target next;
+    const BOOL discard_depth = depth_format_ == D3DFMT_D24S8 ? TRUE : FALSE;
+    if (!check(device_->CreateTexture(width, height, 1, D3DUSAGE_RENDERTARGET, kColourFormat,
+                                      D3DPOOL_DEFAULT, &next.colour, nullptr),
+               "offscreen texture") ||
+        !check(next.colour->GetSurfaceLevel(0, &next.surface), "offscreen surface") ||
+        !check(device_->CreateDepthStencilSurface(width, height, depth_format_, D3DMULTISAMPLE_NONE,
+                                                  0, discard_depth, &next.depth, nullptr),
+               "offscreen depth"))
+        return false;
+    next.width = width;
+    next.height = height;
+    target = std::move(next);
+    return true;
+}
+
+bool Renderer::upload_texture(IDirect3DTexture9* texture, std::uint32_t width, std::uint32_t height,
+                              const std::uint32_t* pixels) {
+    D3DLOCKED_RECT locked{};
+    if (!check(texture->LockRect(0, &locked, nullptr, D3DLOCK_DISCARD), "lock texture"))
+        return false;
+    auto* dest = static_cast<std::uint8_t*>(locked.pBits);
+    const auto row_bytes = static_cast<std::size_t>(width) * sizeof(std::uint32_t);
+    for (std::uint32_t y = 0; y < height; ++y) {
+        if (texture_format_ == D3DFMT_A8B8G8R8) {
+            std::memcpy(dest, pixels, row_bytes);
+        } else {
+            std::transform(pixels, pixels + width, reinterpret_cast<std::uint32_t*>(dest),
+                           swap_red_blue);
+        }
+        dest += locked.Pitch;
+        pixels += width;
+    }
+    return check(texture->UnlockRect(0), "unlock texture");
+}
+
+void Renderer::set_memory(std::span<const std::uint8_t> vram, TextureTransform transform) {
+    vram_ = vram;
+    transform_ = std::move(transform);
+}
+
+bool Renderer::set_palette(const std::uint32_t* words, PaletteFormat format) {
+    std::array<std::uint32_t, 1024> next{};
+    unpack_palette(words, format, next.data());
+    if (next == palette_)
+        return false;
+    for (auto& [key, entry] : textures_) {
+        const auto& info = entry.info;
+        if (!info.indexed())
+            continue;
+        const auto count = info.format == PixelFormat::Palette4 ? 16u : 256u;
+        const auto* old = palette_.data() + info.palette_base;
+        if (!std::equal(old, old + count, next.data() + info.palette_base))
+            entry.dirty = true;
+    }
+    palette_ = next;
+    return true;
+}
+
+void Renderer::invalidate_range(std::uint32_t begin, std::uint32_t end) {
+    for (auto& [key, entry] : textures_) {
+        const auto bytes = entry.info.size_bytes();
+        if (bytes && entry.info.address < end && begin < entry.info.address + bytes) {
+            entry.dirty = true;
+            ++overwritten;
+        }
+    }
+}
+
+void Renderer::set_sampler(DWORD slot, std::uint32_t tsp, bool tiled) {
+    const DWORD filter = tsp_filter_mode(tsp) ? D3DTEXF_LINEAR : D3DTEXF_POINT;
+    device_->SetSamplerState(slot, D3DSAMP_MINFILTER, filter);
+    device_->SetSamplerState(slot, D3DSAMP_MAGFILTER, filter);
+    device_->SetSamplerState(slot, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+    device_->SetSamplerState(slot, D3DSAMP_ADDRESSU,
+                             address_mode(tsp_clamp_u(tsp) != 0, tsp_flip_u(tsp) != 0, tiled));
+    device_->SetSamplerState(slot, D3DSAMP_ADDRESSV,
+                             address_mode(tsp_clamp_v(tsp) != 0, tsp_flip_v(tsp) != 0, tiled));
+}
+
+Renderer::Binding Renderer::texture(std::uint32_t tcw, std::uint32_t tsp, bool tiled) {
+    auto [it, inserted] = textures_.try_emplace(texture_key(tcw, tsp));
+    auto& entry = it->second;
+    if (inserted && !describe_texture(tcw, tsp, 0, entry.info)) {
+        entry.dirty = false;
+        ++failed;
+    }
+    if (entry.dirty) {
+        const auto& info = entry.info;
+        const auto hash = texture_content_hash(info, vram_.data(), vram_.size(), palette_.data());
+        if (!entry.image || hash != entry.hash) {
+            if (!decode_texture(info, vram_.data(), vram_.size(), palette_.data(),
+                                decoded_pixels_)) {
+                entry.dirty = false;
+                ++failed;
+                return {};
+            }
+            if (transform_)
+                transform_(info, hash, decoded_pixels_);
+            if (!entry.image && !check(device_->CreateTexture(
+                                           info.width, info.height, 1, D3DUSAGE_DYNAMIC,
+                                           texture_format_, D3DPOOL_DEFAULT, &entry.image, nullptr),
+                                       "guest texture")) {
+                ++failed;
+                return {};
+            }
+            if (!upload_texture(entry.image.Get(), info.width, info.height,
+                                decoded_pixels_.data())) {
+                ++failed;
+                return {};
+            }
+            entry.hash = hash;
+            ++decoded;
+        }
+        entry.dirty = false;
+    }
+    return {entry.image.Get(), tsp, tiled, entry.hash};
+}
+
+void Renderer::prepare_textures(const Frame& frame) {
+    if (textures_.size() >= 8192)
+        textures_.clear();
+    struct Use {
+        std::uint32_t tcw, tsp;
+        bool tiled;
+    };
+    std::unordered_map<std::uint64_t, Use> use;
+    for (const auto& list : frame.lists)
+        for (const auto& p : list) {
+            if ((p.pcw & 8u) == 0)
+                continue;
+            auto& u = use[texture_key(p.tcw, p.tsp)];
+            u.tcw = p.tcw;
+            u.tsp = p.tsp;
+            u.tiled = u.tiled || polygon_tiles(frame, p);
+        }
+    bindings_.clear();
+    for (const auto& [key, u] : use) bindings_[key] = texture(u.tcw, u.tsp, u.tiled);
+}
+
+std::uint64_t Renderer::texture_hash(const Polygon& polygon) const {
+    const auto it = bindings_.find(texture_key(polygon.tcw, polygon.tsp));
+    return it != bindings_.end() && it->second.image ? it->second.hash : 0;
+}
+
+bool Renderer::update_vertices(std::span<const Vertex> vertices) {
+    if (vertices.size_bytes() > vertex_capacity_) {
+        const auto bytes = static_cast<UINT>(std::max(vertices.size_bytes(), vertex_capacity_ * 2));
+        ComPtr<IDirect3DVertexBuffer9> next;
+        if (!check(device_->CreateVertexBuffer(bytes, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, 0,
+                                               D3DPOOL_DEFAULT, &next, nullptr),
+                   "vertex buffer"))
+            return false;
+        vertices_ = std::move(next);
+        vertex_capacity_ = bytes;
+    }
+    void* dest = nullptr;
+    if (!check(vertices_->Lock(0, static_cast<UINT>(vertices.size_bytes()), &dest, D3DLOCK_DISCARD),
+               "lock vertex buffer"))
+        return false;
+    std::memcpy(dest, vertices.data(), vertices.size_bytes());
+    return check(vertices_->Unlock(), "unlock vertex buffer");
+}
+
+bool Renderer::update_fog_table(const FogSettings& fog) {
+    std::array<std::uint32_t, 128> texels{};
+    for (std::size_t i = 0; i < texels.size(); ++i)
+        texels[i] = static_cast<std::uint32_t>(fog.factor[i]) |
+                    (static_cast<std::uint32_t>(fog.delta[i]) << 8) | kBlack;
+
+    if (fog_texture_ && fog_texels_ == texels)
+        return true;
+    if (!fog_texture_ && !check(device_->CreateTexture(128, 1, 1, D3DUSAGE_DYNAMIC, texture_format_,
+                                                       D3DPOOL_DEFAULT, &fog_texture_, nullptr),
+                                "fog table texture"))
+        return false;
+    if (!upload_texture(fog_texture_.Get(), 128, 1, texels.data()))
+        return false;
+    fog_texels_ = texels;
+    return true;
+}
+
+bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSettings& fog,
+                      const std::function<void()>& textures_ready) {
+    device_->SetTexture(0, nullptr);
+    device_->SetTexture(1, nullptr);
+    prepare_textures(frame);
+    if (textures_ready)
+        textures_ready();
+    if (!check(device_->SetDepthStencilSurface(nullptr), "clear depth binding") ||
+        !check(device_->SetRenderTarget(0, target.surface.Get()), "bind offscreen target") ||
+        !check(device_->SetDepthStencilSurface(target.depth.Get()), "bind offscreen depth") ||
+        !check(device_->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, kBlack, 0.0f, 0),
+               "clear offscreen target"))
+        return false;
+    if (frame.vertices.empty())
+        return true;
+    if (!update_vertices(frame.vertices) || !update_fog_table(fog))
+        return false;
+    if (!check(device_->BeginScene(), "begin geometry scene"))
+        return false;
+
+    device_->SetVertexDeclaration(geometry_layout_.Get());
+    device_->SetVertexShader(geometry_vs_.Get());
+    device_->SetPixelShader(geometry_ps_.Get());
+    device_->SetStreamSource(0, vertices_.Get(), 0, sizeof(Vertex));
+    device_->SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE);
+    device_->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+    device_->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+    device_->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+    device_->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    device_->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+    device_->SetRenderState(D3DRS_FOGENABLE, FALSE);
+    device_->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+    device_->SetTexture(1, fog_texture_.Get());
+    set_sampler(1, 0, false);
+
+    // D3D9 rasterizes on integer pixel centres. Offset the geometry by half
+    // a host pixel so point sampling agrees with the other backends.
+    const float projection[]{2.0f / 640.0f, -2.0f / 480.0f,
+                             -1.0f - 1.0f / static_cast<float>(target.width),
+                             1.0f + 1.0f / static_cast<float>(target.height)};
+    device_->SetVertexShaderConstantF(0, projection, 1);
+    float fog_constant[4][4]{};
+    unpack_rgba(fog.table_colour, fog_constant[0]);
+    unpack_rgba(fog.vertex_colour, fog_constant[1]);
+    unpack_rgba(fog.clamp_min, fog_constant[2]);
+    unpack_rgba(fog.clamp_max, fog_constant[3]);
+    std::swap(fog_constant[2][0], fog_constant[2][2]);
+    std::swap(fog_constant[3][0], fog_constant[3][2]);
+    device_->SetPixelShaderConstantF(5, fog_constant[0], 4);
+
+    std::vector<DrawItem> items;
+    items.reserve(frame.polygon_count());
+    for (const auto list : {ListType::Opaque, ListType::PunchThrough, ListType::Translucent}) {
+        const auto first = items.size();
+        for (const auto& p : frame.lists[static_cast<unsigned>(list)]) {
+            if (p.count < 3)
+                continue;
+            float depth = 0.0f;
+            if (list == ListType::Translucent)
+                for (const auto& v : std::span(frame.vertices).subspan(p.first, p.count))
+                    depth = std::max(depth, v.z);
+            items.push_back(
+                {&p, depth, list == ListType::Translucent, list == ListType::PunchThrough});
+        }
+        if (list == ListType::Translucent)
+            std::stable_sort(
+                items.begin() + static_cast<std::ptrdiff_t>(first), items.end(),
+                [](const DrawItem& a, const DrawItem& b) { return a.depth < b.depth; });
+    }
+
+    constexpr D3DBLEND src_factors[]{
+        D3DBLEND_ZERO,     D3DBLEND_ONE,         D3DBLEND_DESTCOLOR, D3DBLEND_INVDESTCOLOR,
+        D3DBLEND_SRCALPHA, D3DBLEND_INVSRCALPHA, D3DBLEND_DESTALPHA, D3DBLEND_INVDESTALPHA};
+    constexpr D3DBLEND dst_factors[]{
+        D3DBLEND_ZERO,     D3DBLEND_ONE,         D3DBLEND_SRCCOLOR,  D3DBLEND_INVSRCCOLOR,
+        D3DBLEND_SRCALPHA, D3DBLEND_INVSRCALPHA, D3DBLEND_DESTALPHA, D3DBLEND_INVDESTALPHA};
+    IDirect3DTexture9* image = nullptr;
+    DWORD depth_mode = 8, cull_mode = 0, blend_factors = 64, sampler_mode = ~0u;
+    bool depth_write = true, blended = false, first_draw = true;
+    std::array<float, 16> last_constants{};
+    for (const auto& item : items) {
+        const auto& p = *item.polygon;
+        const auto next_depth_mode = p.isp >> 29;
+        if (next_depth_mode != depth_mode) {
+            depth_mode = next_depth_mode;
+            device_->SetRenderState(D3DRS_ZFUNC, D3DCMP_NEVER + depth_mode);
+        }
+        const bool next_depth_write = !item.translucent && (p.isp & (1u << 26)) == 0;
+        if (next_depth_write != depth_write) {
+            depth_write = next_depth_write;
+            device_->SetRenderState(D3DRS_ZWRITEENABLE, depth_write);
+        }
+        const auto next_cull = (p.isp >> 27) & 3u;
+        if (next_cull != cull_mode) {
+            cull_mode = next_cull;
+            device_->SetRenderState(
+                D3DRS_CULLMODE,
+                cull_mode < 2 ? D3DCULL_NONE : (cull_mode == 2 ? D3DCULL_CCW : D3DCULL_CW));
+        }
+        if (blended != item.translucent) {
+            blended = item.translucent;
+            device_->SetRenderState(D3DRS_ALPHABLENDENABLE, blended);
+        }
+        if (blended) {
+            const auto src = tsp_src_instr(p.tsp);
+            const auto dst = tsp_dst_instr(p.tsp);
+            const auto next_factors = src * 8u + dst;
+            if (next_factors != blend_factors) {
+                blend_factors = next_factors;
+                device_->SetRenderState(D3DRS_SRCBLEND, src_factors[src]);
+                device_->SetRenderState(D3DRS_DESTBLEND, dst_factors[dst]);
+            }
+        }
+        const auto it = bindings_.find(texture_key(p.tcw, p.tsp));
+        const auto binding = (p.pcw & 8u) && it != bindings_.end() ? it->second : Binding{};
+        if (image != binding.image) {
+            image = binding.image;
+            device_->SetTexture(0, image);
+        }
+        if (image) {
+            const auto next_sampler = tsp_sampler_key(binding.tsp) | (binding.tiled ? 64u : 0u);
+            if (sampler_mode != next_sampler) {
+                sampler_mode = next_sampler;
+                set_sampler(0, binding.tsp, binding.tiled);
+            }
+        }
+
+        const std::array constants{static_cast<float>(p.clip_x0),
+                                   static_cast<float>(p.clip_y0),
+                                   static_cast<float>(p.clip_x1),
+                                   static_cast<float>(p.clip_y1),
+                                   image ? 1.0f : 0.0f,
+                                   static_cast<float>(tsp_shading_instruction(p.tsp)),
+                                   tsp_ignore_texture_alpha(p.tsp) ? 1.0f : 0.0f,
+                                   tsp_use_alpha(p.tsp) ? 1.0f : 0.0f,
+                                   (p.pcw & 4u) ? 1.0f : 0.0f,
+                                   tsp_colour_clamp(p.tsp) ? 1.0f : 0.0f,
+                                   static_cast<float>(tsp_fog_control(p.tsp)),
+                                   static_cast<float>(p.tile_clip),
+                                   item.punch_through ? 1.0f : 0.0f,
+                                   alpha_ref,
+                                   fog.density,
+                                   0.0f};
+        if (first_draw || constants != last_constants) {
+            device_->SetPixelShaderConstantF(1, constants.data(), 4);
+            last_constants = constants;
+            first_draw = false;
+        }
+        if (!check(device_->DrawPrimitive(D3DPT_TRIANGLESTRIP, p.first, p.count - 2),
+                   "draw polygon")) {
+            device_->EndScene();
+            return false;
+        }
+    }
+    return check(device_->EndScene(), "end geometry scene");
+}
+
+bool Renderer::begin_present(std::uint32_t width, std::uint32_t height) {
+    if (!width || !height)
+        return false;
+    if (width != width_ || height != height_) {
+        auto next = presentation_;
+        next.BackBufferWidth = width;
+        next.BackBufferHeight = height;
+        if (!check(device_->ResetEx(&next, nullptr), "resize swap chain"))
+            return false;
+        width_ = width;
+        height_ = height;
+    }
+    ComPtr<IDirect3DSurface9> back_buffer;
+    if (!check(device_->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back_buffer),
+               "get backbuffer") ||
+        !check(device_->SetDepthStencilSurface(nullptr), "unbind depth") ||
+        !check(device_->SetRenderTarget(0, back_buffer.Get()), "bind backbuffer") ||
+        !check(device_->Clear(0, nullptr, D3DCLEAR_TARGET, kBlack, 0.0f, 0), "clear backbuffer") ||
+        !check(device_->BeginScene(), "begin presentation scene"))
+        return false;
+    return true;
+}
+
+void Renderer::present_image(const Target* target, const std::uint32_t* pixels, std::uint32_t width,
+                             std::uint32_t height, bool crop_448p) {
+    if (!target && !pixels)
+        return;
+    IDirect3DTexture9* image = target ? target->colour.Get() : nullptr;
+    if (!target) {
+        device_->SetTexture(0, nullptr);
+        if (width != uploaded_width_ || height != uploaded_height_) {
+            ComPtr<IDirect3DTexture9> next;
+            if (!check(device_->CreateTexture(width, height, 1, D3DUSAGE_DYNAMIC, texture_format_,
+                                              D3DPOOL_DEFAULT, &next, nullptr),
+                       "framebuffer texture"))
+                return;
+            uploaded_ = std::move(next);
+            uploaded_width_ = width;
+            uploaded_height_ = height;
+        }
+        if (!upload_texture(uploaded_.Get(), width, height, pixels))
+            return;
+        image = uploaded_.Get();
+    }
+    const auto rect = fit_presentation(width_, height_, 640, crop_448p ? 448u : 480u);
+    if (!rect.width || !rect.height)
+        return;
+
+    const D3DVIEWPORT9 viewport{rect.x, rect.y, rect.width, rect.height, 0.0f, 1.0f};
+    device_->SetViewport(&viewport);
+    device_->SetVertexDeclaration(present_layout_.Get());
+    device_->SetVertexShader(present_vs_.Get());
+    device_->SetPixelShader(present_ps_.Get());
+    device_->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+    device_->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+    device_->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    device_->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+    device_->SetTexture(0, image);
+    set_sampler(0, 1u << 13, false);
+    const float projection[]{2.0f, -2.0f, -1.0f - 1.0f / static_cast<float>(rect.width),
+                             1.0f + 1.0f / static_cast<float>(rect.height)};
+    device_->SetVertexShaderConstantF(0, projection, 1);
+    const float crop = crop_448p ? 16.0f / 480.0f : 0.0f;
+    const float vertical_uv[]{crop, 1.0f - crop, 0.0f, 0.0f};
+    device_->SetVertexShaderConstantF(1, vertical_uv, 1);
+    const float w = static_cast<float>(width);
+    const float h = static_cast<float>(height);
+    const float ratio_x = w / static_cast<float>(rect.width);
+    const float ratio_y = h * (1.0f - 2.0f * crop) / static_cast<float>(rect.height);
+    const float taps[]{1.0f / w, 1.0f / h, std::clamp(std::ceil(ratio_x - 0.05f), 1.0f, 4.0f),
+                       std::clamp(std::ceil(ratio_y - 0.05f), 1.0f, 4.0f)};
+    device_->SetPixelShaderConstantF(0, taps, 1);
+    constexpr float triangle[][2]{{0, 0}, {2, 0}, {0, 2}};
+    device_->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, triangle, sizeof triangle[0]);
+}
+
+bool Renderer::end_present(bool capture) {
+    if (!check(device_->EndScene(), "end presentation scene"))
+        return false;
+    if (capture) {
+        ComPtr<IDirect3DSurface9> back_buffer;
+        if (check(device_->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back_buffer),
+                  "read backbuffer") &&
+            read_surface(back_buffer.Get(), presented_pixels_)) {
+            presented_width_ = width_;
+            presented_height_ = height_;
+        }
+    }
+    return check(device_->PresentEx(nullptr, nullptr, nullptr, nullptr, 0), "PresentEx");
+}
+
+bool Renderer::read_surface(IDirect3DSurface9* surface, std::vector<std::uint32_t>& pixels) {
+    D3DSURFACE_DESC desc{}, cached{};
+    if (!check(surface->GetDesc(&desc), "read surface description"))
+        return false;
+    if (read_buffer_)
+        read_buffer_->GetDesc(&cached);
+    if (cached.Width != desc.Width || cached.Height != desc.Height ||
+        cached.Format != desc.Format) {
+        read_buffer_.Reset();
+        if (!check(device_->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format,
+                                                        D3DPOOL_SYSTEMMEM, &read_buffer_, nullptr),
+                   "readback surface"))
+            return false;
+    }
+    if (!check(device_->GetRenderTargetData(surface, read_buffer_.Get()), "copy render target"))
+        return false;
+    D3DLOCKED_RECT locked{};
+    if (!check(read_buffer_->LockRect(&locked, nullptr, D3DLOCK_READONLY), "lock readback"))
+        return false;
+    pixels.resize(static_cast<std::size_t>(desc.Width) * desc.Height);
+    const auto* data = static_cast<const std::uint8_t*>(locked.pBits);
+    auto* out = pixels.data();
+    for (UINT y = 0; y < desc.Height; ++y) {
+        const auto* row = reinterpret_cast<const std::uint32_t*>(data);
+        out = std::transform(row, row + desc.Width, out, swap_red_blue);
+        data += locked.Pitch;
+    }
+    return check(read_buffer_->UnlockRect(), "unlock readback");
+}
+
+bool Renderer::readback(const Target& target, std::vector<std::uint32_t>& pixels) {
+    return read_surface(target.surface.Get(), pixels);
+}
+
+bool Renderer::read_presented(std::vector<std::uint8_t>& rgb, std::uint32_t& width,
+                              std::uint32_t& height) const {
+    if (presented_pixels_.empty())
+        return false;
+    width = presented_width_;
+    height = presented_height_;
+    rgb.resize(presented_pixels_.size() * 3);
+    for (std::size_t i = 0; i < presented_pixels_.size(); ++i)
+        for (unsigned channel = 0; channel < 3; ++channel)
+            rgb[i * 3 + channel] = static_cast<std::uint8_t>(presented_pixels_[i] >> (channel * 8));
+    return true;
+}
+
+}  // namespace dream::render::dx9

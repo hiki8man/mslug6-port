@@ -16,6 +16,8 @@
 #include <imgui.h>
 #ifdef DREAM_WITH_DX11
 #include <backends/imgui_impl_dx11.h>
+#elif defined(DREAM_WITH_DX9)
+#include <backends/imgui_impl_dx9.h>
 #elif defined(DREAM_WITH_OPENGL)
 #include <backends/imgui_impl_opengl3.h>
 #else
@@ -214,6 +216,20 @@ bool ImGuiOverlay::init(Window& window, ID3D11Device* device, ID3D11DeviceContex
     initialized_ = true;
     return true;
 }
+#elif defined(DREAM_WITH_DX9)
+bool ImGuiOverlay::init(Window& window, IDirect3DDevice9* device) {
+    window_ = &window;
+    create_ui_context();
+    if (!ImGui_ImplSDL3_InitForD3D(window.sdl_window()) || !ImGui_ImplDX9_Init(device)) {
+        if (ImGui::GetIO().BackendPlatformUserData)
+            ImGui_ImplSDL3_Shutdown();
+        ImGui::DestroyContext();
+        window_ = nullptr;
+        return false;
+    }
+    initialized_ = true;
+    return true;
+}
 #elif defined(DREAM_WITH_OPENGL)
 bool ImGuiOverlay::init(Window& window) {
     window_ = &window;
@@ -242,6 +258,8 @@ void ImGuiOverlay::destroy() {
     if (initialized_) {
 #ifdef DREAM_WITH_DX11
         ImGui_ImplDX11_Shutdown();
+#elif defined(DREAM_WITH_DX9)
+        ImGui_ImplDX9_Shutdown();
 #elif defined(DREAM_WITH_OPENGL)
         ImGui_ImplOpenGL3_Shutdown();
 #else
@@ -1079,8 +1097,10 @@ ImGuiOverlay::Actions ImGuiOverlay::draw_overlay(VkCommandBuffer cmd, const Over
 
 #ifdef DREAM_WITH_DX11
     ImGui_ImplDX11_NewFrame();
+#elif defined(DREAM_WITH_DX9)
+    ImGui_ImplDX9_NewFrame();
 #elif defined(DREAM_WITH_OPENGL)
-    ImGui_ImplOpenGL3_NewFrame();
+ImGui_ImplOpenGL3_NewFrame();
 #else
 ImGui_ImplVulkan_NewFrame();
 #endif
@@ -1298,8 +1318,10 @@ ImGui_ImplVulkan_NewFrame();
     ImGui::Render();
 #ifdef DREAM_WITH_DX11
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+#elif defined(DREAM_WITH_DX9)
+    ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
 #elif defined(DREAM_WITH_OPENGL)
-    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 #else
 ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
 #endif

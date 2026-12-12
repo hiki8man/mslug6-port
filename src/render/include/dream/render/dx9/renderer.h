@@ -1,0 +1,105 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <span>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "dream/render/display_list.h"
+#include "dream/render/fog.h"
+#include "dream/render/texture.h"
+
+#include <d3d9.h>
+#include <wrl/client.h>
+
+struct SDL_Window;
+
+namespace dream::render::dx9 {
+
+using Microsoft::WRL::ComPtr;
+
+struct Target {
+    std::uint32_t width = 0, height = 0;
+    ComPtr<IDirect3DTexture9> colour;
+    ComPtr<IDirect3DSurface9> surface, depth;
+};
+
+class Renderer {
+public:
+    using TextureTransform =
+        std::function<void(const TextureInfo&, std::uint64_t, std::span<std::uint32_t>)>;
+
+    bool create(SDL_Window* window, bool vsync, bool validation);
+    bool resize_target(Target& target, std::uint32_t width, std::uint32_t height);
+    void set_memory(std::span<const std::uint8_t> vram, TextureTransform transform);
+    bool set_palette(const std::uint32_t* words, PaletteFormat format);
+    void invalidate_range(std::uint32_t begin, std::uint32_t end);
+    std::uint64_t texture_hash(const Polygon& polygon) const;
+    bool render(Target& target, Frame& frame, float alpha_ref, const FogSettings& fog,
+                const std::function<void()>& textures_ready);
+
+    bool begin_present(std::uint32_t width, std::uint32_t height);
+    void present_image(const Target* target, const std::uint32_t* pixels, std::uint32_t width,
+                       std::uint32_t height, bool crop_448p);
+    bool end_present(bool capture);
+    bool readback(const Target& target, std::vector<std::uint32_t>& pixels);
+    bool read_presented(std::vector<std::uint8_t>& rgb, std::uint32_t& width,
+                        std::uint32_t& height) const;
+
+    IDirect3DDevice9* device() const noexcept { return device_.Get(); }
+    const std::string& error() const noexcept { return error_; }
+    std::uint32_t decoded = 0, failed = 0, overwritten = 0;
+
+private:
+    struct Texture {
+        TextureInfo info;
+        ComPtr<IDirect3DTexture9> image;
+        std::uint64_t hash = 0;
+        bool dirty = true;
+    };
+    struct Binding {
+        IDirect3DTexture9* image = nullptr;
+        std::uint32_t tsp = 0;
+        bool tiled = false;
+        std::uint64_t hash = 0;
+    };
+
+    bool create_shaders();
+    bool update_vertices(std::span<const Vertex> vertices);
+    bool upload_texture(IDirect3DTexture9* texture, std::uint32_t width, std::uint32_t height,
+                        const std::uint32_t* pixels);
+    bool update_fog_table(const FogSettings& fog);
+    void prepare_textures(const Frame& frame);
+    Binding texture(std::uint32_t tcw, std::uint32_t tsp, bool tiled);
+    void set_sampler(DWORD slot, std::uint32_t tsp, bool tiled);
+    bool read_surface(IDirect3DSurface9* surface, std::vector<std::uint32_t>& pixels);
+    bool check(HRESULT result, const char* operation);
+
+    ComPtr<IDirect3DDevice9Ex> device_;
+    ComPtr<IDirect3DVertexShader9> geometry_vs_, present_vs_;
+    ComPtr<IDirect3DPixelShader9> geometry_ps_, present_ps_;
+    ComPtr<IDirect3DVertexDeclaration9> geometry_layout_, present_layout_;
+    ComPtr<IDirect3DVertexBuffer9> vertices_;
+    ComPtr<IDirect3DTexture9> fog_texture_, uploaded_;
+    ComPtr<IDirect3DSurface9> read_buffer_;
+    D3DPRESENT_PARAMETERS presentation_{};
+    D3DFORMAT depth_format_ = D3DFMT_D24S8;
+    D3DFORMAT texture_format_ = D3DFMT_A8R8G8B8;
+
+    std::span<const std::uint8_t> vram_;
+    TextureTransform transform_;
+    std::array<std::uint32_t, 1024> palette_{};
+    std::array<std::uint32_t, 128> fog_texels_{};
+    std::unordered_map<std::uint64_t, Texture> textures_;
+    std::unordered_map<std::uint64_t, Binding> bindings_;
+    std::vector<std::uint32_t> decoded_pixels_, presented_pixels_;
+    std::size_t vertex_capacity_ = 0;
+    std::uint32_t uploaded_width_ = 0, uploaded_height_ = 0;
+    std::uint32_t width_ = 0, height_ = 0, presented_width_ = 0, presented_height_ = 0;
+    std::string error_;
+};
+
+}  // namespace dream::render::dx9

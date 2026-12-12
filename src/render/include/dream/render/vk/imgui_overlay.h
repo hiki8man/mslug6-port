@@ -17,6 +17,8 @@
 #ifdef DREAM_WITH_DX11
 struct ID3D11Device;
 struct ID3D11DeviceContext;
+#elif defined(DREAM_WITH_DX9)
+struct IDirect3DDevice9;
 #elif defined(DREAM_WITH_VULKAN)
 #include <vulkan/vulkan.h>
 #endif
@@ -61,6 +63,8 @@ public:
 
 #ifdef DREAM_WITH_DX11
     bool init(Window& window, ID3D11Device* device, ID3D11DeviceContext* context);
+#elif defined(DREAM_WITH_DX9)
+    bool init(Window& window, IDirect3DDevice9* device);
 #else
     bool init(Window& window);
 #endif

@@ -99,7 +99,7 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
         return live.stress.point == VideoStress::Point::Baseline && frame >= live.stress.first &&
                frame <= live.stress.last;
     };
-#ifdef DREAM_WITH_OPENGL
+#ifdef DREAM_RENDER_ON_WINDOW_THREAD
     Clock::time_point next_paused_present{};
 #endif
     using Status = VideoQueue::TakeStatus;
@@ -133,7 +133,7 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
             }
         }
         if (state.paused.load() && !state.close_requested.load()) {
-#ifdef DREAM_WITH_OPENGL
+#ifdef DREAM_RENDER_ON_WINDOW_THREAD
             const auto now = Clock::now();
             if (now < next_paused_present)
                 return status;
@@ -146,7 +146,7 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
 
     std::thread graphics, emulation;
     try {
-#ifndef DREAM_WITH_OPENGL
+#ifndef DREAM_RENDER_ON_WINDOW_THREAD
         graphics = std::thread([&] {
             try {
                 while (process_video(state.paused.load() ? 16 : 50) != Status::Closed) {
@@ -230,9 +230,9 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
                     live.read_controls(input1, input2, coin1, coin2);
                 video.publish_input(input1, input2, coin1, coin2);
             }
-#ifdef DREAM_WITH_OPENGL
-            // SDL_GL_SwapWindow belongs on the SDL event thread. Process a small
-            // batch of queued frames between input polls, while the guest runs independently.
+#ifdef DREAM_RENDER_ON_WINDOW_THREAD
+            // Process a small batch on the window thread between input polls.
+            // The guest continues on its own thread.
             bool did_work = false;
             for (unsigned i = 0; i < 4; ++i) {
                 if (process_video(0) != Status::Work)
@@ -245,7 +245,7 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
             render::vk::sleep_precise_ns(2'000'000);
 #endif
         }
-#ifdef DREAM_WITH_OPENGL
+#ifdef DREAM_RENDER_ON_WINDOW_THREAD
         if (!state.close_requested.load()) {
             while (process_video(0) == Status::Work) {
             }
