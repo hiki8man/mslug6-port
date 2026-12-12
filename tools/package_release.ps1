@@ -15,8 +15,8 @@ $compat = if (Test-Path -LiteralPath $cache) {
 if ($compat -eq 'xp' -and !$PSBoundParameters.ContainsKey('OutDir')) {
     $OutDir = 'dist\MetalSlug6-x86'
 }
-$ExeSrc = Join-Path $RepoRoot "$BuildDir\src\game\mslug6_boot.exe"
-$SdlSrc = Join-Path $RepoRoot "$BuildDir\src\game\SDL3.dll"
+$ExeSrc = Join-Path $RepoRoot "$BuildDir\game\mslug6_boot.exe"
+$SdlSrc = Join-Path $RepoRoot "$BuildDir\game\SDL3.dll"
 if (!$compat -and !(Test-Path $SdlSrc)) {
     $SdlSrc = Join-Path $RepoRoot "third_party\win-deps\sdl3\SDL3-3.4.22\lib\x64\SDL3.dll"
 }

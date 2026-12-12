@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
-project(mslug6_port VERSION 0.1.0 LANGUAGES C CXX)
+project(aw_recomp VERSION 0.1.0 LANGUAGES C CXX)
 
-# Metal Slug 6 (Atomiswave, ax3001) static recompilation port.
+# One Atomiswave game per checkout.
 set(DREAM_ROOT ${CMAKE_CURRENT_SOURCE_DIR} CACHE INTERNAL "project source root")
 
 set(CMAKE_CXX_STANDARD 20)
@@ -51,7 +51,6 @@ else()
   message(FATAL_ERROR "third_party/libchdr is empty: run `git submodule update --init --recursive`")
 endif()
 
-add_subdirectory(src/runtime)
 
 # toml++ (MIT, third_party/tomlplusplus): configuration file parser (header-only).
 add_library(dream_toml INTERFACE)
@@ -59,21 +58,17 @@ target_include_directories(dream_toml SYSTEM INTERFACE ${DREAM_ROOT}/third_party
 target_compile_definitions(dream_toml INTERFACE TOML_EXCEPTIONS=0)
 add_library(dream::toml ALIAS dream_toml)
 
-add_subdirectory(src/render)
-add_subdirectory(src/audio)
-add_subdirectory(src/translator)
-
-add_subdirectory(src/aw)
-add_subdirectory(src/runtime/boot)
-
-if(PROJECT_IS_TOP_LEVEL AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/game/CMakeLists.txt)
-  add_subdirectory(src/game)
+add_subdirectory(translator)
+add_subdirectory(framework)
+option(AW_BUILD_GAME "Build the single game in game/ when present" ON)
+if(PROJECT_IS_TOP_LEVEL AND AW_BUILD_GAME AND EXISTS "${DREAM_ROOT}/game/CMakeLists.txt")
+  add_subdirectory(game)
 endif()
 
 if(DREAM_BUILD_TESTS)
   add_subdirectory(tests)
 endif()
 
-message(STATUS "mslug6-port ${PROJECT_VERSION}: dev interpreter ${DREAM_DEV_INTERPRETER}, "
+message(STATUS "aw-recomp ${PROJECT_VERSION}: dev interpreter ${DREAM_DEV_INTERPRETER}, "
                "tests ${DREAM_BUILD_TESTS}, renderer ${DREAM_RENDERER}, "
                "host ${CMAKE_SYSTEM_NAME}/${CMAKE_SYSTEM_PROCESSOR}")

@@ -1,0 +1,5 @@
+add_library(dream_patches STATIC patches.cpp)
+target_include_directories(dream_patches PUBLIC "${DREAM_ROOT}/framework")
+target_link_libraries(dream_patches PUBLIC dream::runtime PRIVATE dream::toml)
+dream_target_defaults(dream_patches)
+add_library(dream::patches ALIAS dream_patches)

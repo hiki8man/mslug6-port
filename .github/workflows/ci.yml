@@ -52,7 +52,7 @@ jobs:
       # with the same compatibility settings that is always available in CI.
       - name: Check x86 architecture and XP imports
         if: matrix.name == 'windows-x86'
-        run: python tools/check_windows_imports.py xp build/src/translator/Release/dream-translate.exe
+        run: python tools/check_windows_imports.py xp build/translator/Release/dream-translate.exe
 
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure --timeout 300
@@ -88,8 +88,8 @@ jobs:
       - name: Check formatting
         run: |
           pipx install "clang-format==20.1.7"
-          git ls-files 'src/translator/*.cpp' 'src/translator/*.h' \
-            'src/runtime/*.cpp' 'src/runtime/*.h' \
-            'src/render/*.cpp' 'src/render/*.h' \
-            'src/audio/*.cpp' 'src/audio/*.h' \
+          git ls-files 'framework/boot/*.cpp' 'framework/boot/*.h' 'framework/patches/*.cpp' 'framework/patches/*.h' 'framework/rom/*.cpp' 'framework/rom/*.h' 'translator/*.cpp' 'translator/*.h' \
+            'framework/runtime/*.cpp' 'framework/runtime/*.h' \
+            'framework/render/*.cpp' 'framework/render/*.h' \
+            'framework/audio/*.cpp' 'framework/audio/*.h' \
             | xargs clang-format --dry-run --Werror

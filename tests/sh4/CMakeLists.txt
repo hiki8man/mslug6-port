@@ -56,7 +56,7 @@ endforeach()
 string(APPEND _umbrella_content "\nnamespace dream::gen {\nstruct Program {\n    const char* name;\n    void (*entry)(dream::sh4::Ctx&, dream::Memory&);\n};\ninline constexpr Program kPrograms[] = {\n${_program_table}};\n}  // namespace dream::gen\n")
 file(WRITE ${_umbrella} "${_umbrella_content}")
 
-add_executable(dream_emit_tests test_programs.cpp test_golden.cpp ${DREAM_ROOT}/src/runtime/tests/test_main.cpp ${_gen_sources})
+add_executable(dream_emit_tests test_programs.cpp test_golden.cpp ${DREAM_ROOT}/framework/runtime/tests/test_main.cpp ${_gen_sources})
 target_include_directories(dream_emit_tests PRIVATE ${_gen_dir})
 target_compile_definitions(dream_emit_tests PRIVATE
   DREAM_SH4_PROGRAMS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/programs"

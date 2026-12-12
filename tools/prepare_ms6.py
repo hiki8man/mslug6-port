@@ -97,7 +97,7 @@ def main() -> int:
     port = pathlib.Path(args.root).resolve()
     roms = pathlib.Path(args.roms).resolve()
     dec_dir = port / "decrypted"
-    extracted = port / "src" / "game" / "extracted"
+    extracted = port / "game" / "extracted"
 
     missing = [src for src, _, _, _ in CHIPS if not (roms / src).is_file()]
     if missing:
