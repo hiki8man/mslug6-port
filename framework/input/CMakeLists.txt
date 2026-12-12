@@ -1,5 +1,5 @@
 # The window thread owns SDL device handles. Boot and ImGui only see snapshots.
-add_library(dream_input STATIC device_manager.cpp controller_db.cpp)
+add_library(dream_input STATIC device_manager.cpp controller_db.cpp input_mapper.cpp input_capture.cpp)
 target_include_directories(dream_input PUBLIC ${DREAM_ROOT}/framework
   PRIVATE ${DREAM_ROOT}/framework/render/include ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(dream_input PUBLIC SDL3::SDL3)

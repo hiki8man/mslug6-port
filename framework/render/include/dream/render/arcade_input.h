@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -66,6 +67,12 @@ struct ArcadeInputMap {
     std::array<std::vector<Binding>, kArcadeActionCount> bindings{};
     std::array<std::array<ComboSlot, kComboSlotCount>, 2> combos{};  // [0]=P1, [1]=P2
 
+    // P1, P2 and system controls. Empty selects the keyboard. Only persistent
+    // device keys belong here, never SDL instance IDs or enumeration positions.
+    std::array<std::string, 3> selected_device{};
+    std::array<std::string, 3> selected_name{};
+    bool select_device(int slot, const std::string& key, const std::string& name, bool raw);
+
     std::vector<Binding>& operator[](ArcadeAction a) { return bindings[static_cast<unsigned>(a)]; }
     const std::vector<Binding>& operator[](ArcadeAction a) const {
         return bindings[static_cast<unsigned>(a)];
@@ -82,11 +89,26 @@ struct ArcadeInputMap {
     void reset_combo_defaults(int player, bool is_gamepad);
     void reset_game_defaults();
     void reset_system_defaults();
+    void reset_system_defaults(bool is_gamepad);
 
     static ArcadeInputMap defaults();
     std::string to_text() const;
     std::string to_toml_input_section() const;
     static ArcadeInputMap from_text(std::string_view text);
+
+private:
+    struct PadProfile {
+        std::string name;
+        bool raw = false;
+        std::map<ArcadeAction, std::vector<Binding>> buttons;
+        std::array<Binding, kComboSlotCount> triggers{};
+        std::array<std::uint8_t, kComboSlotCount> masks{};
+    };
+    // The active bindings above stay directly editable by the menu. While a
+    // pad is active the empty entry backs up the keyboard view for that slot.
+    std::array<std::map<std::string, PadProfile>, 3> profiles_;
+    std::array<std::array<std::uint8_t, kComboSlotCount>, 2> legacy_pad_masks_{};
+    std::string serialize(bool toml) const;
 };
 
 }  // namespace dream::render

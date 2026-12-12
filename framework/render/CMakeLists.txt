@@ -25,6 +25,7 @@ if(DREAM_BUILD_TESTS)
     tests/test_sprite_atlas.cpp tests/test_linear_sprite_atlas.cpp tests/test_framebuffer.cpp
     tests/test_presentation.cpp tests/test_tsp.cpp tests/test_background.cpp tests/test_fog.cpp
     tests/test_overlay.cpp tests/test_input.cpp tests/test_input_menu.cpp
+    ${DREAM_ROOT}/framework/input/tests/test_profiles.cpp
     ${DREAM_ROOT}/framework/runtime/tests/test_main.cpp)
   target_link_libraries(dream_render_tests PRIVATE dream::render)
   target_include_directories(dream_render_tests SYSTEM PRIVATE ${DREAM_ROOT}/third_party/doctest)

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <iomanip>
 #include <sstream>
 
 #include "dream/runtime/i18n.h"
@@ -57,10 +58,57 @@ std::string trim(std::string_view s) {
     return std::string(s);
 }
 
-std::string unquote(std::string s) {
-    if (s.size() >= 2 && s.front() == '"' && s.back() == '"')
-        return s.substr(1, s.size() - 2);
-    return s;
+std::string read_value(std::string_view text) {
+    // A device name may contain quotes, backslashes or '#'. Only treat '#'
+    // as a comment outside the string.
+    const std::string value = trim(text);
+    if (value.starts_with('"')) {
+        std::string parsed;
+        for (std::size_t i = 1; i < value.size(); ++i) {
+            if (value[i] == '"')
+                return parsed;
+            // Old [input] files wrote the backslash key literally, even just
+            // before the closing quote. New files escape '\' and '"'.
+            if (value[i] == '\\' && i + 1 < value.size() &&
+                (value[i + 1] == '\\' ||
+                 (value[i + 1] == '"' && value.find('"', i + 2) != std::string::npos)))
+                ++i;
+            parsed += value[i];
+        }
+    }
+    return trim(std::string_view(value).substr(0, value.find('#')));
+}
+
+constexpr std::array<std::string_view, 3> kSlots{"p1", "p2", "sys"};
+
+int action_slot(ArcadeAction action) {
+    if (action >= ArcadeAction::SysMenu)
+        return 2;
+    return arcade_action_is_p2(action) ? 1 : 0;
+}
+
+bool valid_device_key(std::string_view id) {
+    return id.find_first_not_of(
+               "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-") ==
+           std::string_view::npos;
+}
+
+std::vector<Binding> parse_bindings(std::string_view text, bool pad_only) {
+    std::vector<Binding> result;
+    while (!text.empty()) {
+        auto end = text.find(',');
+        // The SDL name of the keyboard comma key is itself a comma.
+        if (end != std::string_view::npos && trim(text.substr(0, end)) == "key:")
+            end = text.find(',', end + 1);
+        Binding binding;
+        if (Binding::parse(trim(text.substr(0, end)), binding) &&
+            (!pad_only || binding.source != BindSource::Key))
+            result.push_back(std::move(binding));
+        if (end == std::string_view::npos)
+            break;
+        text.remove_prefix(end + 1);
+    }
+    return result;
 }
 
 Binding key(const char* name) {
@@ -99,6 +147,74 @@ bool arcade_action_is_p2(ArcadeAction a) noexcept {
            idx <= static_cast<unsigned>(ArcadeAction::P2Coin);
 }
 
+bool ArcadeInputMap::select_device(int slot, const std::string& key, const std::string& name,
+                                   bool raw) {
+    if (slot < 0 || slot >= 3 || !valid_device_key(key))
+        return false;
+    if (slot < 2 && !key.empty() && key == selected_device[1 - slot])
+        return false;
+    if (key == selected_device[slot]) {
+        if (!key.empty())
+            selected_name[slot] = name;
+        return true;
+    }
+
+    auto& bank = profiles_[slot];
+    auto& old = bank[selected_device[slot]];
+    old.name = selected_name[slot];
+    for (const auto& meta : kMeta) {
+        if (action_slot(meta.action) != slot)
+            continue;
+        auto& saved = old.buttons[meta.action];
+        saved.clear();
+        for (const auto& binding : (*this)[meta.action]) {
+            if (binding.source != BindSource::Key)
+                saved.push_back(binding);
+        }
+    }
+    if (slot < 2) {
+        for (unsigned i = 0; i < kComboSlotCount; ++i) {
+            old.triggers[i] = combos[slot][i].pad;
+            old.masks[i] = combos[slot][i].mask;
+        }
+    }
+
+    auto [it, created] = bank.try_emplace(key);
+    auto& next = it->second;
+    if (!raw && !key.empty()) {
+        // The pre-profile file had one shared pad layout. Use that as the
+        // initial template for mapped controllers only. Raw indices are local
+        // to each device and must be learned from scratch.
+        const auto& seed = bank.at("");
+        // Fill missing actions in a partial profile, but respect explicitly
+        // empty bindings written when the player cleared a button.
+        for (const auto& [action, list] : seed.buttons) next.buttons.try_emplace(action, list);
+        if (created && slot < 2) {
+            next.triggers = seed.triggers;
+            next.masks = legacy_pad_masks_[slot];
+        }
+    }
+    next.raw = !key.empty() && raw;
+    next.name = key.empty() ? std::string{} : name;
+    selected_device[slot] = key;
+    selected_name[slot] = next.name;
+    for (const auto& meta : kMeta) {
+        if (action_slot(meta.action) != slot)
+            continue;
+        auto& dst = (*this)[meta.action];
+        std::erase_if(dst, [](const Binding& b) { return b.source != BindSource::Key; });
+        if (const auto b = next.buttons.find(meta.action); b != next.buttons.end())
+            dst.insert(dst.end(), b->second.begin(), b->second.end());
+    }
+    if (slot < 2) {
+        for (unsigned i = 0; i < kComboSlotCount; ++i) {
+            combos[slot][i].pad = next.triggers[i];
+            combos[slot][i].mask = next.masks[i];
+        }
+    }
+    return true;
+}
+
 Binding ArcadeInputMap::get_device_binding(ArcadeAction a, bool is_gamepad) const {
     for (const auto& b : (*this)[a]) {
         const bool pad = b.source != BindSource::Key;
@@ -110,17 +226,23 @@ Binding ArcadeInputMap::get_device_binding(ArcadeAction a, bool is_gamepad) cons
 
 void ArcadeInputMap::set_device_binding(ArcadeAction a, bool is_gamepad, const Binding& b) {
     auto& list = (*this)[a];
-    list.erase(std::remove_if(list.begin(), list.end(),
-                              [is_gamepad](const Binding& item) {
-                                  return (item.source != BindSource::Key) == is_gamepad;
-                              }),
-               list.end());
+    // A direction can have a D-pad/hat and an analog stick at the same time.
+    // Clearing it explicitly still removes both.
+    const bool direction =
+        a <= ArcadeAction::P1Right || (a >= ArcadeAction::P2Up && a <= ArcadeAction::P2Right);
+    std::erase_if(list, [&](const Binding& item) {
+        if (is_gamepad && direction && b.bound())
+            return item.source == b.source;
+        return (item.source != BindSource::Key) == is_gamepad;
+    });
     if (b.bound())
         list.push_back(b);
 }
 
 void ArcadeInputMap::clear_device_binding(ArcadeAction a, bool is_gamepad) {
-    set_device_binding(a, is_gamepad, Binding{});
+    // Always keep a route to settings, even with a disconnected system pad.
+    const bool menu = !is_gamepad && a == ArcadeAction::SysMenu;
+    set_device_binding(a, is_gamepad, menu ? key("Tab") : Binding{});
 }
 
 void ArcadeInputMap::add_binding(ArcadeAction a, const Binding& b) {
@@ -138,6 +260,10 @@ void ArcadeInputMap::remove_binding(ArcadeAction a, std::size_t index) {
 }
 
 void ArcadeInputMap::reset_player_defaults(int player, bool is_gamepad) {
+    if (player < 0 || player >= 2)
+        return;
+    const auto profile = profiles_[player].find(selected_device[player]);
+    const bool raw = is_gamepad && profile != profiles_[player].end() && profile->second.raw;
     const ArcadeInputMap def = ArcadeInputMap::defaults();
     const unsigned base =
         static_cast<unsigned>(player == 0 ? ArcadeAction::P1Up : ArcadeAction::P2Up);
@@ -150,7 +276,7 @@ void ArcadeInputMap::reset_player_defaults(int player, bool is_gamepad) {
                                  }),
                   dst.end());
         for (const auto& b : def[a]) {
-            if ((b.source != BindSource::Key) == is_gamepad)
+            if (!raw && (b.source != BindSource::Key) == is_gamepad)
                 dst.push_back(b);
         }
     }
@@ -164,7 +290,7 @@ void ArcadeInputMap::reset_combo_defaults(int player, bool is_gamepad) {
             combos[player][c].pad = Binding{};
         else
             combos[player][c].kbd = Binding{};
-        if (!combos[player][c].kbd.bound() && !combos[player][c].pad.bound())
+        if (is_gamepad == !selected_device[player].empty())
             combos[player][c].mask = 0;
     }
 }
@@ -209,6 +335,15 @@ void ArcadeInputMap::reset_system_defaults() {
     (*this)[ArcadeAction::SysScreenshot] = {key("F12")};
 }
 
+void ArcadeInputMap::reset_system_defaults(bool is_gamepad) {
+    const auto def = ArcadeInputMap::defaults();
+    for (const auto& meta : kMeta) {
+        if (action_slot(meta.action) == 2)
+            set_device_binding(meta.action, is_gamepad,
+                               def.get_device_binding(meta.action, is_gamepad));
+    }
+}
+
 ArcadeInputMap ArcadeInputMap::defaults() {
     ArcadeInputMap map;
     map.reset_game_defaults();
@@ -217,55 +352,76 @@ ArcadeInputMap ArcadeInputMap::defaults() {
 }
 
 std::string ArcadeInputMap::to_text() const {
-    std::ostringstream o;
-    o << "# Arcade input bindings.\n"
-      << "format = arcade_v1\n"
-      << "language = " << (language.empty() ? "en" : language) << "\n\n";
-    for (unsigned i = 0; i < kArcadeActionCount; ++i) {
-        const auto a = static_cast<ArcadeAction>(i);
-        o << arcade_action_key(a) << " = ";
-        const auto& list = (*this)[a];
-        for (std::size_t j = 0; j < list.size(); ++j) {
-            if (j > 0)
-                o << ", ";
-            o << list[j].text();
-        }
-        o << "\n";
-    }
-    o << "\n";
-    for (int p = 0; p < 2; ++p) {
-        for (unsigned c = 0; c < kComboSlotCount; ++c) {
-            const auto& slot = combos[p][c];
-            o << "p" << (p + 1) << "_combo" << c << "_kbd = " << slot.kbd.text() << "\n";
-            o << "p" << (p + 1) << "_combo" << c << "_pad = " << slot.pad.text() << "\n";
-            o << "p" << (p + 1) << "_combo" << c
-              << "_mask = " << static_cast<unsigned>(slot.mask & 0x3Fu) << "\n";
-        }
-    }
-    return o.str();
+    return serialize(false);
 }
 
 std::string ArcadeInputMap::to_toml_input_section() const {
+    return serialize(true);
+}
+
+std::string ArcadeInputMap::serialize(bool toml) const {
+    // Write the same base layout regardless of which controller happens to be
+    // active. Switching a copy back to keyboard saves all edits in its profiles.
+    ArcadeInputMap base = *this;
+    for (int slot = 0; slot < 3; ++slot) base.select_device(slot, "", "", false);
+
     std::ostringstream o;
-    o << "[input]\n";
-    for (unsigned i = 0; i < kArcadeActionCount; ++i) {
-        const auto a = static_cast<ArcadeAction>(i);
-        o << arcade_action_key(a) << " = \"";
-        const auto& list = (*this)[a];
-        for (std::size_t j = 0; j < list.size(); ++j) {
-            if (j > 0)
-                o << ", ";
-            o << list[j].text();
+    if (toml)
+        o << "[input]\n";
+    else
+        o << "# Arcade input bindings.\nformat = arcade_v1\nlanguage = "
+          << (language.empty() ? "en" : language) << "\n\n";
+
+    auto field = [&](std::string_view k, const std::string& val) {
+        o << k << " = ";
+        if (toml || val.find('#') != std::string::npos)
+            o << std::quoted(val);
+        else
+            o << val;
+        o << '\n';
+    };
+    auto write_action = [&](ArcadeAction action, const std::vector<Binding>& list) {
+        std::string val;
+        for (const auto& binding : list) {
+            if (!val.empty())
+                val += ", ";
+            val += binding.text();
         }
-        o << "\"\n";
-    }
+        field(arcade_action_key(action), val);
+    };
+
+    for (int slot = 0; slot < 3; ++slot)
+        field(std::string(kSlots[slot]) + "_device", selected_device[slot]);
+    for (const auto& meta : kMeta) write_action(meta.action, base[meta.action]);
     for (int p = 0; p < 2; ++p) {
         for (unsigned c = 0; c < kComboSlotCount; ++c) {
-            const auto& slot = combos[p][c];
-            o << "p" << (p + 1) << "_combo" << c << "_kbd = \"" << slot.kbd.text() << "\"\n";
-            o << "p" << (p + 1) << "_combo" << c << "_pad = \"" << slot.pad.text() << "\"\n";
-            o << "p" << (p + 1) << "_combo" << c
-              << "_mask = " << static_cast<unsigned>(slot.mask & 0x3Fu) << "\n";
+            const auto prefix = std::string(kSlots[p]) + "_combo" + std::to_string(c);
+            const auto& slot = base.combos[p][c];
+            field(prefix + "_kbd", slot.kbd.text());
+            field(prefix + "_pad", slot.pad.text());
+            o << prefix << "_mask = " << (slot.mask & 0x3Fu) << '\n';
+            o << prefix << "_pad_mask = " << (legacy_pad_masks_[p][c] & 0x3Fu) << '\n';
+        }
+    }
+    for (int slot = 0; slot < 3; ++slot) {
+        for (const auto& [id, profile] : base.profiles_[slot]) {
+            if (id.empty())
+                continue;
+            o << "\n[input." << kSlots[slot] << "." << id << "]\n";
+            std::string name = profile.name;
+            for (char& ch : name)
+                if (static_cast<unsigned char>(ch) < 0x20 || ch == 0x7f)
+                    ch = ' ';
+            o << "name = " << std::quoted(name) << '\n';
+            o << "raw = " << (profile.raw ? "true" : "false") << '\n';
+            for (const auto& [action, list] : profile.buttons) write_action(action, list);
+            if (slot == 2)
+                continue;
+            for (unsigned c = 0; c < kComboSlotCount; ++c) {
+                const auto prefix = std::string(kSlots[slot]) + "_combo" + std::to_string(c);
+                field(prefix + "_pad", profile.triggers[c].text());
+                o << prefix << "_mask = " << (profile.masks[c] & 0x3Fu) << '\n';
+            }
         }
     }
     return o.str();
@@ -277,22 +433,37 @@ ArcadeInputMap ArcadeInputMap::from_text(std::string_view text) {
     std::string line;
     bool recognized_legacy = false;
     std::string section;
+    std::array<std::string, 3> requested{};
+    std::array<std::array<bool, kComboSlotCount>, 2> pad_masks_read{};
+    PadProfile* profile = nullptr;
+    int owner = -1;
     while (std::getline(in, line)) {
-        const auto hash = line.find('#');
-        if (hash != std::string::npos)
-            line.resize(hash);
         const std::string s = trim(line);
-        if (s.empty())
+        if (s.empty() || s.front() == '#')
             continue;
-        if (s.front() == '[' && s.back() == ']') {
-            section = trim(std::string_view(s).substr(1, s.size() - 2));
+        if (s.front() == '[') {
+            const auto end = s.find(']');
+            section = trim(std::string_view(s).substr(1, end - 1));
+            profile = nullptr;
+            owner = -1;
+            for (int slot = 0; slot < 3; ++slot) {
+                const auto prefix = "input." + std::string(kSlots[slot]) + ".";
+                if (!section.starts_with(prefix))
+                    continue;
+                const std::string id = section.substr(prefix.size());
+                if (!id.empty() && valid_device_key(id)) {
+                    profile = &out.profiles_[slot][id];
+                    owner = slot;
+                }
+                break;
+            }
             continue;
         }
         const auto eq = s.find('=');
         if (eq == std::string::npos)
             continue;
         const std::string k = trim(std::string_view(s).substr(0, eq));
-        const std::string v = unquote(trim(std::string_view(s).substr(eq + 1)));
+        const std::string v = read_value(std::string_view(s).substr(eq + 1));
         if (section.empty() && k == "format" && v == "arcade_v1") {
             recognized_legacy = true;
             continue;
@@ -302,30 +473,47 @@ ArcadeInputMap ArcadeInputMap::from_text(std::string_view text) {
                 out.language = v;
             continue;
         }
-        if (!recognized_legacy && section != "input")
+        if (!profile && section != "input" && !(section.empty() && recognized_legacy))
             continue;
-
-        if (k == "language" && !v.empty()) {
-            out.language = v;
-            continue;
+        if (!profile) {
+            if (k == "language" && !v.empty())
+                out.language = v;
+            for (int slot = 0; slot < 3; ++slot) {
+                if (k == std::string(kSlots[slot]) + "_device")
+                    requested[slot] = v;
+            }
+        } else if (k == "name") {
+            profile->name = v;
+        } else if (k == "raw") {
+            profile->raw = v == "true";
         }
 
-        // Parse combo keys: p[12]_combo[0-3]_(kbd|pad|mask)
+        // Parse combo keys: p[12]_combo[0-3]_(kbd|pad|mask|pad_mask).
         if (k.size() >= 13 && k[0] == 'p' && (k[1] == '1' || k[1] == '2') &&
             k.compare(2, 6, "_combo") == 0 && k[8] >= '0' &&
             k[8] < '0' + static_cast<char>(kComboSlotCount) && k[9] == '_') {
             const int p = k[1] - '1';
-            const unsigned c = static_cast<unsigned>(k[8] - '0');
+            if (profile && owner != p)
+                continue;
+            const unsigned c = k[8] - '0';
             const std::string_view field = std::string_view(k).substr(10);
-            if (field == "kbd") {
+            if (field == "kbd" || field == "pad") {
                 Binding b;
-                out.combos[p][c].kbd = (!v.empty() && Binding::parse(v, b)) ? b : Binding{};
-            } else if (field == "pad") {
-                Binding b;
-                out.combos[p][c].pad = (!v.empty() && Binding::parse(v, b)) ? b : Binding{};
-            } else if (field == "mask") {
+                if (!Binding::parse(v, b))
+                    b = {};
+                if (field == "kbd" && !profile)
+                    out.combos[p][c].kbd = b;
+                else if (field == "pad")
+                    (profile ? profile->triggers[c] : out.combos[p][c].pad) = b;
+            } else if (field == "mask" || (field == "pad_mask" && !profile)) {
                 try {
-                    out.combos[p][c].mask = static_cast<std::uint8_t>(std::stoul(v) & 0x3Fu);
+                    const auto mask = static_cast<std::uint8_t>(std::stoul(v) & 0x3Fu);
+                    if (field == "pad_mask") {
+                        out.legacy_pad_masks_[p][c] = mask;
+                        pad_masks_read[p][c] = true;
+                    } else {
+                        (profile ? profile->masks[c] : out.combos[p][c].mask) = mask;
+                    }
                 } catch (...) {
                 }
             }
@@ -335,21 +523,36 @@ ArcadeInputMap ArcadeInputMap::from_text(std::string_view text) {
         ArcadeAction action{};
         if (!arcade_action_from_key(k, action))
             continue;
-        std::vector<Binding> parsed;
-        std::size_t start = 0;
-        while (start < v.size()) {
-            const auto comma = v.find(',', start);
-            const std::string token =
-                trim(comma == std::string::npos ? std::string_view(v).substr(start)
-                                                : std::string_view(v).substr(start, comma - start));
-            Binding b;
-            if (!token.empty() && Binding::parse(token, b))
-                parsed.push_back(std::move(b));
-            if (comma == std::string::npos)
-                break;
-            start = comma + 1;
+        auto parsed = parse_bindings(v, profile != nullptr);
+        if (!v.empty() && parsed.empty())
+            continue;
+        if (!profile)
+            out[action] = std::move(parsed);
+        else if (owner == action_slot(action))
+            profile->buttons[action] = std::move(parsed);
+    }
+    auto& menu = out[ArcadeAction::SysMenu];
+    std::erase_if(menu, [](const Binding& binding) {
+        if (binding.source != BindSource::Key)
+            return false;
+        std::string code = binding.code;
+        for (auto& ch : code) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        return code == "escape" || code == "esc" || code == "f11";
+    });
+    if (!out.get_device_binding(ArcadeAction::SysMenu, false).bound())
+        menu.push_back(key("Tab"));
+    // Old files had a shared keyboard/pad mask. Preserve it for any existing
+    // pad trigger before allowing either side to be edited independently.
+    for (int p = 0; p < 2; ++p) {
+        for (unsigned c = 0; c < kComboSlotCount; ++c) {
+            if (!pad_masks_read[p][c] && out.combos[p][c].pad.bound())
+                out.legacy_pad_masks_[p][c] = out.combos[p][c].mask;
         }
-        out[action] = std::move(parsed);
+    }
+    for (int slot = 0; slot < 3; ++slot) {
+        const auto it = out.profiles_[slot].find(requested[slot]);
+        if (it != out.profiles_[slot].end())
+            out.select_device(slot, it->first, it->second.name, it->second.raw);
     }
     return out;
 }

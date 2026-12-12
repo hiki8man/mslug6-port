@@ -1,0 +1,95 @@
+#include "input/input_mapper.h"
+
+#include "input/device_manager.h"
+#include <SDL3/SDL.h>
+
+namespace dream::input {
+namespace {
+
+using render::ArcadeAction;
+using render::Binding;
+using render::BindSource;
+
+constexpr unsigned index(ArcadeAction a) {
+    return static_cast<unsigned>(a);
+}
+
+constexpr unsigned slot_for(unsigned action) {
+    return action < index(ArcadeAction::P2Up)      ? 0u
+           : action < index(ArcadeAction::SysMenu) ? 1u
+                                                   : 2u;
+}
+
+}  // namespace
+
+void InputMapper::configure(const render::ArcadeInputMap& map) {
+    selected_ = map.selected_device;
+    rules_.clear();
+    rearm_ = true;
+    bool keyboard_menu = false;
+    const auto add = [&](unsigned action, const Binding& b, unsigned mask) {
+        const unsigned slot = slot_for(action);
+        if (!b.bound())
+            return;
+        if (b.source == BindSource::Key) {
+            if (slot != 2 && !selected_[slot].empty())
+                return;
+            const auto scan = SDL_GetScancodeFromName(b.code.c_str());
+            if (scan == SDL_SCANCODE_UNKNOWN || scan == SDL_SCANCODE_F11 ||
+                scan == SDL_SCANCODE_ESCAPE)
+                return;
+            keyboard_menu |= action == index(ArcadeAction::SysMenu);
+            rules_.push_back({static_cast<int>(scan), {}, slot, action, mask});
+        } else if (!selected_[slot].empty()) {
+            rules_.push_back({0, b, slot, action, mask});
+        }
+    };
+    for (unsigned i = 0; i < map.bindings.size(); ++i)
+        for (const auto& binding : map.bindings[i]) add(i, binding, 0);
+    // An old or invalid pad-only menu binding must never lock the user out.
+    if (!keyboard_menu)
+        add(index(ArcadeAction::SysMenu), {BindSource::Key, "Tab"}, 0);
+    for (unsigned p = 0; p < 2; ++p) {
+        const auto first = index(p ? ArcadeAction::P2Btn1 : ArcadeAction::P1Btn1);
+        for (const auto& c : map.combos[p])
+            if (c.mask)
+                add(first, selected_[p].empty() ? c.kbd : c.pad, c.mask);
+    }
+}
+
+void InputMapper::update(const DeviceManager& devices, const bool* keys, bool blocked,
+                         bool menu_open) {
+    decltype(instance_) now{};
+    for (const auto& device : devices.devices())
+        for (unsigned p = 0; p < selected_.size(); ++p)
+            if (device.key == selected_[p])
+                now[p] = device.instance;
+    decltype(held_) active{};
+    for (const auto& r : rules_) {
+        const bool down = r.scan ? (keys && keys[r.scan]) : devices.down(selected_[r.slot], r.pad);
+        if (!down)
+            continue;
+        if (!r.mask)
+            active[r.action] = true;
+        else
+            for (unsigned b = 0; b < 6; ++b)
+                if (r.mask & (1u << b))
+                    active[r.action + b] = true;
+    }
+    for (unsigned i = 0; i < active.size(); ++i) {
+        const auto p = slot_for(i);
+        // Require a fresh press after binding, focus recovery or a new connection.
+        // Unplugging the other player's device must never clear a held input.
+        if (blocked || rearm_ || now[p] != instance_[p] || (menu_open && p < 2))
+            wait_release_[i] = active[i];
+        if (!active[i])
+            wait_release_[i] = false;
+        const bool down = active[i] && !wait_release_[i];
+        pressed_[i] = down && !held_[i];
+        held_[i] = down;
+    }
+    instance_ = now;
+    rearm_ = blocked;
+}
+
+}  // namespace dream::input
