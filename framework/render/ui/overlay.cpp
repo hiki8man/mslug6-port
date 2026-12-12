@@ -35,6 +35,8 @@ void ImGuiOverlay::reset_to_root() {
     std::lock_guard lock(mutex_);
     page_ = Page::Main;
     last_drawn_page_.reset();
+    event_bytes_.clear();
+    reset_menu_input_ = true;
     selected_ = {};
     capturing_ = {};
     patches_dirty_notice_ = false;

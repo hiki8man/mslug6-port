@@ -75,11 +75,19 @@ How to Run:
 BIOS flash and TEST settings are stored in data/nvram/. Existing images in
 data/save/ are read when their counterparts in data/nvram/ are missing.
 Open Tab and choose Arcade Settings to edit game and system options or Free Play.
+In Input Settings, open Game Input and choose an Input Device for each player.
+Both players can share the keyboard. Each controller belongs to one player.
+Use Guide or press both sticks together to open the menu on a standard gamepad.
+
+Window shortcuts
+- F11 or Alt+Enter toggles borderless fullscreen.
+- Ctrl+F11 saves a diagnostic frame capture.
 
 Default Controls (customizable via the in-game menu, saved to data/config.toml):
 - Menu: Tab (Language can be switched between English / 简体中文 / 繁體中文)
 - Pause: ~
 - Show FPS: F10
+- Screenshot: F12
 - Coin: 5 (1P) / 6 (2P)
 - Start: 1 (1P) / 2 (2P)
 - 1P Movement / Buttons 1-6: WASD / J K L U I O
@@ -89,6 +97,8 @@ Note: This package contains NO copyrighted ROMs, BIOS, or game assets.
 Set-Content -LiteralPath (Join-Path $Dest "README.txt") -Value $Readme -Encoding UTF8
 
 $ImGuiLic = Join-Path $RepoRoot "third_party\imgui\LICENSE.txt"
+Copy-Item -LiteralPath (Join-Path $RepoRoot "third_party\SDL_GameControllerDB\LICENSE") `
+    -Destination (Join-Path $Dest "LICENSE-SDL_GameControllerDB.txt")
 if (Test-Path -LiteralPath $ImGuiLic -PathType Leaf) {
     Copy-Item -LiteralPath $ImGuiLic -Destination (Join-Path $Dest "LICENSE-imgui.txt")
 }

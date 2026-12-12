@@ -1,9 +1,9 @@
 #include "input/controller_db.h"
 
-#include <SDL3/SDL.h>
-
 #include <string>
 #include <unordered_set>
+
+#include <SDL3/SDL.h>
 
 namespace dream::input {
 
@@ -19,8 +19,7 @@ int supplement_controller_mappings() {
     if (!mappings)
         return 0;
     std::unordered_set<std::string> original;
-    for (int i = 0; i < count; ++i)
-        original.emplace(mappings[i], 32);
+    for (int i = 0; i < count; ++i) original.emplace(mappings[i], 32);
     SDL_free(mappings);
     int added = 0;
     for (const char* row : rows) {

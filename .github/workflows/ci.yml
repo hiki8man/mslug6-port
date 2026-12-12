@@ -91,5 +91,6 @@ jobs:
           git ls-files 'framework/boot/*.cpp' 'framework/boot/*.h' 'framework/patches/*.cpp' 'framework/patches/*.h' 'framework/rom/*.cpp' 'framework/rom/*.h' 'translator/*.cpp' 'translator/*.h' \
             'framework/runtime/*.cpp' 'framework/runtime/*.h' \
             'framework/render/*.cpp' 'framework/render/*.h' \
+            'framework/input/*.cpp' 'framework/input/*.h' \
             'framework/audio/*.cpp' 'framework/audio/*.h' \
             | xargs clang-format --dry-run --Werror

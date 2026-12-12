@@ -12,6 +12,8 @@ turning the captured stream into a picture.
 **`dream::render_window`** adds SDL3, the menu and the configured graphics backends.
 Every backend uses the same [`dream::render::Window`](../framework/render/include/dream/render/window.h)
 and [arcade input map](../framework/render/include/dream/render/arcade_input.h).
+[`dream::input`](../framework/input/) manages SDL devices on the window thread, samples
+the selected bindings and handles rebinding. The UI receives device snapshots.
 
 1. [Guest callbacks](../framework/boot/video/guest_video.cpp) queue draw requests and
    display snapshots separately. Unchanged VRAM pages can be shared across snapshots.
@@ -213,7 +215,7 @@ explicitly select another filter.
   1152×864 viewport uses 960×720 internal rendering and 3× sprite textures. At half steps, the
   renderer interpolates ordinary textured draws on the lower integer sampling grid.
 
-`F11` captures record the requested and active sprite factors and the number of filtered draws.
+`Ctrl+F11` captures record the requested and active sprite factors and the number of filtered draws.
 Vulkan and Direct3D 11 also report cache usage and fallback reasons. [Shader and scaler attribution](THIRD-PARTY.md#vendored-dependencies)
 
 ## Transparency (WP2.3 step 5)
@@ -425,11 +427,11 @@ so the window keeps the last frame until the next one is drawn. Rez renders a 25
 way between its frames. Without the write-back, the texture kept stale bytes, which showed as
 stripes across Area 1.
 
-**Input.** The window maps keyboard and gamepad input to the arcade controls.
-See [the default bindings](atomiswave.md#inputs). Press `Tab` for the settings menu,
-`~` to pause, `F10` for the counter, `F11` for a capture or `F12` for a screenshot.
-The [input menu](../framework/render/ui/menus/input.cpp) lets players change bindings
-while the guest is paused. A scripted `--press` takes priority while held.
+**Input.** Press `F11` or `Alt+Enter` to toggle borderless fullscreen, `Ctrl+F11` to capture
+a frame for diagnostics and `F12` to save a screenshot. `~` pauses the game and `F10` toggles
+the counter. Open the [input menu](../framework/render/ui/menus/input.cpp) with `Tab` to
+[choose devices and change bindings](atomiswave.md#inputs) while the guest is paused.
+A scripted `--press` takes priority while held.
 
 **Pacing.** The guest clock is the reference: the vertical-blank handler sleeps while the host is
 ahead of it and never speeds anything up to catch up, because a frame that took too long is gone

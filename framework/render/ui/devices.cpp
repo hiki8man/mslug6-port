@@ -208,9 +208,12 @@ OverlayDevice::Actions OverlayDevice::draw_overlay(const OverlayState& state, Vk
             raw.swap(menu_.event_bytes_);
         else
             menu_.event_bytes_.clear();
-        if (menu_.dirty_) {
-            actions.bindings_changed = true;
-            menu_.dirty_ = false;
+        if (state.show_menu && menu_.reset_menu_input_) {
+            // Keys released while the menu was closed never reached ImGui.
+            // Clear stale state on its owning thread, before replaying fresh events.
+            ImGui::GetIO().ClearEventsQueue();
+            ImGui::GetIO().ClearInputKeys();
+            menu_.reset_menu_input_ = false;
         }
     }
     for (std::size_t off = 0; off + sizeof(SDL_Event) <= raw.size(); off += sizeof(SDL_Event)) {

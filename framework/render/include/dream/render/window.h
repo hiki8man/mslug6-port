@@ -151,6 +151,7 @@ private:
     void apply_window_aspect();
     void toggle_fullscreen();
     std::array<bool, 2> shortcut_enter_{};  // main Return and keypad Enter until release
+    int capture_modifier_ = 0;  // Ctrl/Alt are bindable on release unless used in a chord.
 
     SDL_Window* window_ = nullptr;
     Backend backend_ = kDefaultBackend;

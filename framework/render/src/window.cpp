@@ -253,6 +253,7 @@ void Window::set_bindings(const Bindings& b) {
 }
 
 void Window::begin_capture(const std::string& device) {
+    capture_modifier_ = SDL_SCANCODE_UNKNOWN;
     capture_.begin(controllers_, device);
 }
 
@@ -284,6 +285,7 @@ bool Window::poll() {
             if (ev.type == SDL_EVENT_KEY_DOWN) {
                 const auto cmd = window_shortcut(ev.key, capture_poll);
                 if (cmd != WindowShortcut::None) {
+                    capture_modifier_ = SDL_SCANCODE_UNKNOWN;
                     if (enter)
                         shortcut_enter_[index] = true;
                     if (cmd == WindowShortcut::Fullscreen)
@@ -333,12 +335,24 @@ bool Window::poll() {
                 break;
             case SDL_EVENT_KEY_DOWN:
                 if (capture_poll) {
-                    if (!ev.key.repeat)
-                        capture_.key_down(ev.key.key == SDLK_ESCAPE
-                                              ? nullptr
-                                              : SDL_GetScancodeName(ev.key.scancode));
+                    if (ev.key.repeat)
+                        break;
+                    const auto sc = ev.key.scancode;
+                    if (sc == SDL_SCANCODE_LCTRL || sc == SDL_SCANCODE_RCTRL ||
+                        sc == SDL_SCANCODE_LALT || sc == SDL_SCANCODE_RALT)
+                        capture_modifier_ = sc;
+                    else
+                        capture_.key_down(sc == SDL_SCANCODE_ESCAPE ? nullptr
+                                                                    : SDL_GetScancodeName(sc));
                 } else if (ev.key.key == SDLK_ESCAPE && escape_quits_ && !ev.key.repeat) {
                     running_ = false;
+                }
+                break;
+            case SDL_EVENT_KEY_UP:
+                if (capture_poll && capture_modifier_ &&
+                    capture_modifier_ == static_cast<int>(ev.key.scancode)) {
+                    capture_modifier_ = SDL_SCANCODE_UNKNOWN;
+                    capture_.key_down(SDL_GetScancodeName(ev.key.scancode));
                 }
                 break;
             default:

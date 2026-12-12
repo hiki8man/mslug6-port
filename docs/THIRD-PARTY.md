@@ -61,6 +61,10 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
   coverage weights from Zenju's
   [xBRZ scaler](https://github.com/hrydgard/ppsspp/blob/master/ext/xbrz/xbrz.cpp).
 - `third_party/imgui` — Dear ImGui (MIT), its own `LICENSE.txt`.
+- [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB) — The bundled
+  [Windows GUID subset](../third_party/SDL_GameControllerDB/gamecontrollerdb.txt) omits the
+  generic XInput rule and other platforms. It only adds mappings missing from SDL.
+  [zlib license](../third_party/SDL_GameControllerDB/LICENSE), © 1997–2025 Sam Lantinga.
 - `third_party/libchdr` — BSD-3-Clause (including bundled `miniz`, MIT), its own `LICENSE.txt`.
 - `third_party/tomlplusplus` — MIT, its own `LICENSE`.
 - `third_party/doctest` — MIT, its own `LICENSE.txt`.

@@ -20,6 +20,19 @@ constexpr unsigned slot_for(unsigned action) {
                                                    : 2u;
 }
 
+// Window sends these controls directly to the menu. A custom system binding
+// on the same physical input must not also pause, close or reset the game.
+bool navigates_menu(int scan, const Binding& binding) {
+    if (scan)
+        return scan == SDL_SCANCODE_RETURN || scan == SDL_SCANCODE_KP_ENTER ||
+               scan == SDL_SCANCODE_UP || scan == SDL_SCANCODE_DOWN || scan == SDL_SCANCODE_LEFT ||
+               scan == SDL_SCANCODE_RIGHT;
+    const auto& code = binding.code;
+    return code == "a" || code == "b" || code == "south" || code == "east" ||
+           code.starts_with("dp") || code == "leftx" || code == "lefty" || code == "raw_b0" ||
+           code == "raw_b1" || code == "raw_a0" || code == "raw_a1" || code.starts_with("raw_h0_");
+}
+
 }  // namespace
 
 void InputMapper::configure(const render::ArcadeInputMap& map) {
@@ -64,11 +77,13 @@ void InputMapper::update(const DeviceManager& devices, const bool* keys, bool bl
         for (unsigned p = 0; p < selected_.size(); ++p)
             if (device.key == selected_[p])
                 now[p] = device.instance;
-    decltype(held_) active{};
+    decltype(held_) active{}, consumed{};
     for (const auto& r : rules_) {
         const bool down = r.scan ? (keys && keys[r.scan]) : devices.down(selected_[r.slot], r.pad);
         if (!down)
             continue;
+        if (menu_open && r.slot == 2 && navigates_menu(r.scan, r.pad))
+            consumed[r.action] = true;
         if (!r.mask)
             active[r.action] = true;
         else
@@ -80,7 +95,7 @@ void InputMapper::update(const DeviceManager& devices, const bool* keys, bool bl
         const auto p = slot_for(i);
         // Require a fresh press after binding, focus recovery or a new connection.
         // Unplugging the other player's device must never clear a held input.
-        if (blocked || rearm_ || now[p] != instance_[p] || (menu_open && p < 2))
+        if (blocked || rearm_ || now[p] != instance_[p] || (menu_open && p < 2) || consumed[i])
             wait_release_[i] = active[i];
         if (!active[i])
             wait_release_[i] = false;

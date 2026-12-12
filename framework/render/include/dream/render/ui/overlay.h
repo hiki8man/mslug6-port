@@ -167,7 +167,7 @@ private:
     Target selected_{};
     Target capturing_{};
     float current_scale_ = 0.0f;
-    bool dirty_ = false;
+    bool reset_menu_input_ = false;
 };
 
 }  // namespace dream::render::ui

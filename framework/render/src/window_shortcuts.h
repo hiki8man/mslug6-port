@@ -10,9 +10,9 @@ enum class WindowShortcut { None, Fullscreen, Capture, Consume };
 // Checking modifiers on every frame can turn a Ctrl+F11 into a second, plain F11.
 inline WindowShortcut window_shortcut(const SDL_KeyboardEvent& key, bool capturing) {
     const auto mods = key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI | SDL_KMOD_SHIFT);
-    const bool alt_return = (key.scancode == SDL_SCANCODE_RETURN ||
-                             key.scancode == SDL_SCANCODE_KP_ENTER) &&
-                            (mods & SDL_KMOD_ALT) && !(mods & ~SDL_KMOD_ALT);
+    const bool alt_return =
+        (key.scancode == SDL_SCANCODE_RETURN || key.scancode == SDL_SCANCODE_KP_ENTER) &&
+        (mods & SDL_KMOD_ALT) && !(mods & ~SDL_KMOD_ALT);
     if (!alt_return && key.scancode != SDL_SCANCODE_F11)
         return WindowShortcut::None;
     if (capturing || key.repeat)

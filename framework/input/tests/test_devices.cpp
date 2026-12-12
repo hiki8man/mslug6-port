@@ -2,7 +2,6 @@
 #include <cstdio>
 
 #include "input/device_manager.h"
-
 #include <SDL3/SDL.h>
 
 namespace {

@@ -4,8 +4,9 @@
 #include <string_view>
 #include <vector>
 
-#include "input/device.h"
 #include "dream/render/input.h"
+
+#include "input/device.h"
 
 struct SDL_Gamepad;
 

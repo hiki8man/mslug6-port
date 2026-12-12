@@ -140,7 +140,6 @@ void ImGuiOverlay::finish_capture(const Binding& captured, bool cancelled) {
             auto& combo = arcade_map_.combos[capturing_.combo_player][capturing_.combo_slot];
             (is_pad ? combo.pad : combo.kbd) = captured;
         }
-        dirty_ = true;
         save_config_toml();
     }
     capturing_ = {};
@@ -337,7 +336,10 @@ void ImGuiOverlay::draw_game_input_page(Actions& actions, float scale) {
         static_cast<unsigned>(player_tab_ == 0 ? ArcadeAction::P1Up : ArcadeAction::P2Up);
     constexpr unsigned kOrder[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 10};
 
-    const float list_h = std::min(294.0f * scale, ImGui::GetIO().DisplaySize.y * 0.56f);
+    // Leave room for both selectors, reset, back and the hint. Only the
+    // bindings list should scroll at the native 640x480 window size.
+    const float list_h = std::clamp(ImGui::GetIO().DisplaySize.y * 0.96f - 212.0f * scale,
+                                    112.0f * scale, 294.0f * scale);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
     if (ImGui::BeginChild("##game_input_list", ImVec2(-1.0f, list_h),
                           ImGuiChildFlags_NavFlattened)) {

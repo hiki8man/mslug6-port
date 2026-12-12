@@ -13,7 +13,8 @@ The port supports a full playthrough and remains under active development. This 
 - **Static recompilation** of the game's SH-4 code to C++20 at build time, with Atomiswave hardware emulation and PVR rendering.
 - **MAME-style settings menu (`Tab`)** for input, video, arcade settings, and patches, with English, Simplified Chinese, and Traditional Chinese interfaces. [Arcade settings guide](docs/atomiswave.md#arcade-settings)
 - **Video settings** include optional 448p overscan cropping and two modes on every renderer, Original and Linear Softening. Vulkan and Direct3D 11 also support ScaleNxPlus and xBrz. ScaleNxPlus scales sprites on the GPU at 2× for 1× internal rendering and at 4× for higher integer internal resolutions. The finished frame is scaled linearly to the window. xBrz automatically selects a GPU sprite scaling factor from 2× to 6× based on the viewport and internal resolution. [Sprite filter details](docs/runtime-render.md#metal-slug-6-sprite-filters)
-- **Window shortcuts** include Pause (`~`) and the frame-rate and emulation-speed display (`F10`).
+- **[Input Settings](docs/atomiswave.md#inputs)** supports a shared keyboard and separate controllers. You can reconnect a controller during play without losing its bindings.
+- **Window shortcuts** include fullscreen (`F11` or `Alt+Enter`), pause (`~`), the frame-rate and speed counter (`F10`), screenshots (`F12`) and diagnostic frame captures (`Ctrl+F11`).
 - **`config.toml`** stores interface language, video settings, input bindings, and patch preferences. The menu can import legacy `patches.toml` and `bindings.txt` from the same directory when `config.toml` is missing.
 - **Runtime patches**
   - **Force Maximum Brightness** (`maximum_brightness`) applies the game's maximum-brightness setting, including startup logos, the opening animation, and the Rush gauge.
@@ -52,7 +53,8 @@ framework/
 ├── rom/             Portable dump verification and first-launch preparation
 ├── runtime/         SH-4 execution, AICA, PVR, memory and other devices
 ├── audio/           SDL3 audio output
-├── render/          Shared SDL window and input, graphics devices, presentation and UI
+├── input/           SDL device discovery, hotplug, action mapping and binding capture
+├── render/          Shared SDL window, graphics devices, presentation and UI
 ├── boot/            Profile checks, board setup, guest execution and video queue
 └── patches/         Shared patch interface and lifecycle
 game/                Metal Slug 6 profile, hooks, patches, settings and translations
@@ -148,6 +150,7 @@ Licensed under **GPL-2.0** (see [LICENSE](LICENSE)). See [docs/THIRD-PARTY.md](d
 - **[Flycast](https://github.com/flyinghead/flycast)** — A Dreamcast and Atomiswave emulator that provided code and references for dream-recomp's AICA, ARM7, and PVR implementations.
 - **[DEmul](https://www.emulation64.com/files/info/835/k/)** — A Dreamcast and Atomiswave emulator used as a reference for comparing Metal Slug 6 audio playback.
 - **[nullDC](https://github.com/skmp/nullDC-v1)** — An early Dreamcast emulator used as a reference for AICA audio emulation.
+- **[SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB)** — Community controller mappings that supplement SDL on Windows. [zlib license](third_party/SDL_GameControllerDB/LICENSE)
 - **[kofxi-port](https://github.com/LetramChi/kofxi-port) (LetramChi)** — An independent Atomiswave static recompilation port of The King of Fighters XI.
 - **Andrea Mazzoleni** for the Scale2x rules and **Hawkynt** for the ScaleNxPlus reference implementation. [Scale2x](https://www.scale2x.it/algorithm) · [ScaleNxPlus](https://github.com/Hawkynt/C--FrameworkExtensions/blob/89c3f77fb80bef1b0b5c37e44e638816a03d6541/System.Drawing.Extensions/ColorProcessing/Resizing/Rescalers/ScaleNxPlus.cs)
 - **The DeSmuME team and Hyllian** for the xBRZ texture shaders adapted from PPSSPP, and **Zenju** for the xBRZ algorithm and corner coverage weights. [Shader and scaler attribution](docs/THIRD-PARTY.md#vendored-dependencies)

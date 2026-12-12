@@ -65,9 +65,28 @@ image it can also read the adjacent legacy `save/` directory and persist later w
 ## Inputs
 
 Cart titles read the controllers through Maple and the active-low coin switch through the board
-window at `0x600280`. WASD and the arrow keys send directions. J/K/L/U/I/O send arcade Buttons 1–6
-in order. The top-row 1 starts P1, 5 inserts a coin, F2 sends Service, and F3 sends Test. The game's Test menu
-controls the actions assigned to the numbered buttons. Use **Tab → Input Settings** to change bindings.
+window at `0x600280`. The game's Test menu assigns actions to the numbered buttons.
+
+| Keyboard defaults | Directions | Buttons 1–6 | Start | Coin |
+|---|---|---|---|---|
+| P1 | WASD | J K L U I O | 1 | 5 |
+| P2 | Arrow keys | Keypad 1–6 | 2 | 6 |
+
+`F2` sends Service and `F3` sends Test. Open **Tab → Input Settings → Game Input** and choose
+**Input Device** for each player. Both can share the keyboard. Each controller can serve one
+player at a time. **Combo Keys** shares that player's selection. **System Input** has its own
+device selector, and keyboard shortcuts remain active when you select a controller there.
+Bindings and combos are saved per device in `config.toml`. Unplugging a controller keeps its
+assignment until it reconnects or you select another device. If two identical pads lack a
+serial number and stable device path, reconnecting both in a different order can swap them.
+
+Controllers without an SDL mapping appear as **(raw)**. Bind their buttons, axes and hats
+manually for gameplay. Menu navigation works even before you assign controls.
+
+| Controller | Toggle menu | Navigate | Confirm / Back |
+|---|---|---|---|
+| Standard gamepad | Guide or press both sticks together | D-pad or left stick | A / B |
+| Raw joystick | Buttons 8 + 9 | Hat 0 or axes 0 and 1 | Button 0 / Button 1 |
 
 ## Arcade settings
 
