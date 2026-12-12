@@ -18,6 +18,9 @@ void print_usage(const char* argv0, std::FILE* out) {
         "\n"
         "Playing:\n"
         "  --window               open a window and play; implies sound\n"
+#ifdef DREAM_WITH_DX11
+        "  --dx11                 open the Direct3D 11 window (alias of --window)\n"
+#endif
         "  --scale N              fix internal rendering at N times 640x480 (1 to 4, steps of "
         "0.5)\n"
         "                         Defaults to following the window. xBRZ allows half steps.\n"
@@ -90,7 +93,7 @@ void print_usage(const char* argv0, std::FILE* out) {
         "  --replay               check each translated call against the interpreter\n"
         "  --replay-self-check    check the replay harness against itself\n"
         "  --replay-only ADDR     restrict the replay check to one function\n"
-        "  --validation           turn on Vulkan validation layers\n"
+        "  --validation           enable graphics API validation\n"
         "  --framebuffer-writeback  write rendered frames back into video memory\n",
         argv0);
 }
@@ -168,7 +171,14 @@ ParseResult parse_boot_args(int argc, char** argv, BootOptions& opt) {
             opt.max_seconds = std::strtoull(argv[++i], nullptr, 0);
         else if (!std::strcmp(argv[i], "--window"))
             opt.window_mode = true;
-        else if (!std::strcmp(argv[i], "--validation"))
+        else if (!std::strcmp(argv[i], "--dx11")) {
+#ifdef DREAM_WITH_DX11
+            opt.window_mode = true;
+#else
+            std::fprintf(stderr, "--dx11 needs a build with DREAM_DX11=ON\n");
+            return ParseResult::Error;
+#endif
+        } else if (!std::strcmp(argv[i], "--validation"))
             opt.validation = true;
         else if (!std::strcmp(argv[i], "--unthrottled"))
             opt.unthrottled = true;

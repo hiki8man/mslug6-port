@@ -10,7 +10,6 @@
 
 #include "dream/render/display_list.h"
 #include "dream/render/tsp.h"
-#include "dream/render/vk/renderer.h"
 #endif
 
 namespace dream::boot {
@@ -38,20 +37,20 @@ bool near(float value, float expected) {
     return std::abs(value - expected) < 2.0f;
 }
 
-bool textured_quad(const render::Polygon& quad, const render::vk::Renderer& renderer,
+bool textured_quad(const render::Polygon& quad, const TextureHash& texture_hash,
                    std::uint64_t hash) {
     return quad.count == 4 && quad.pcw == 0x828c000a && quad.isp == 0xc8000000 &&
-           quad.tile_clip == 0 && renderer.texture_hash(quad) == hash;
+           quad.tile_clip == 0 && texture_hash(quad) == hash;
 }
 
 bool selector_wall(const render::Frame& frame, std::span<const render::Polygon> list,
-                   const render::vk::Renderer& renderer) {
+                   const TextureHash& texture_hash) {
     if (list.size() < kWallHashes.size() + 2)
         return false;
     const auto vertices = std::span(frame.vertices);
     for (std::size_t i = 0; i < kWallHashes.size(); ++i) {
         const auto& quad = list[i];
-        if (!textured_quad(quad, renderer, kWallHashes[i]))
+        if (!textured_quad(quad, texture_hash, kWallHashes[i]))
             return false;
         const auto tile = vertices.subspan(quad.first, quad.count);
         const float x = static_cast<float>(i % kColumns) * kTile;
@@ -62,7 +61,7 @@ bool selector_wall(const render::Frame& frame, std::span<const render::Polygon> 
     }
     for (std::size_t band = 0; band < 2; ++band) {
         const auto& quad = list[kWallHashes.size() + band];
-        if (!textured_quad(quad, renderer, kMaskHash))
+        if (!textured_quad(quad, texture_hash, kMaskHash))
             return false;
         const auto mask = vertices.subspan(quad.first, quad.count);
         const float y = band == 0 ? 0.0f : kHeight - kBand;
@@ -147,12 +146,11 @@ public:
     }
 
     void on_render_background(std::uint32_t, render::Frame& frame, const render::Polygon&,
-                              const render::vk::Renderer& renderer,
-                              bool show_overscan) const override {
+                              const TextureHash& texture_hash, bool show_overscan) const override {
         if (!show_overscan)
             return;
         auto& list = frame.lists[static_cast<unsigned>(render::ListType::Translucent)];
-        if (selector_wall(frame, list, renderer))
+        if (selector_wall(frame, list, texture_hash))
             extend_wall(frame, list);
     }
 #endif

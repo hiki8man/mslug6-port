@@ -25,9 +25,6 @@ namespace render {
 struct Frame;
 struct Polygon;
 struct TextureInfo;
-namespace vk {
-class Renderer;
-}
 }  // namespace render
 }  // namespace dream
 
@@ -42,6 +39,7 @@ struct PatchOptions {
 
 class Patch;
 using PatchFactory = std::unique_ptr<Patch> (*)();
+using TextureHash = std::function<std::uint64_t(const render::Polygon&)>;
 
 struct RenderBackgroundPatch {
     const Patch* patch;  // owned by Patches until the video worker exits
@@ -68,7 +66,7 @@ public:
     std::vector<RenderBackgroundPatch> capture_render_background(System& sys) const;
     static void on_render_background(std::span<const RenderBackgroundPatch> captured,
                                      render::Frame& frame, const render::Polygon& background,
-                                     const render::vk::Renderer& renderer, bool show_overscan);
+                                     const TextureHash& texture_hash, bool show_overscan);
     void on_run_stopped(System& sys);
 
 private:

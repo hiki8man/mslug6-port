@@ -17,7 +17,11 @@ option(DREAM_DEV_INTERPRETER
 option(DREAM_BUILD_TESTS "Build unit tests and register them with CTest" ON)
 option(DREAM_WERROR "Treat warnings as errors in project targets" ON)
 option(DREAM_RENDERER
-  "Build the Vulkan renderer and SDL3 window. Needs the Vulkan SDK and SDL3." ON)
+  "Build the SDL3 window and chosen graphics backend." ON)
+option(DREAM_DX11 "Use Direct3D 11 instead of Vulkan for the Windows build" OFF)
+if(DREAM_DX11 AND (NOT DREAM_RENDERER OR NOT WIN32))
+  message(FATAL_ERROR "DREAM_DX11 requires a Windows build with DREAM_RENDERER enabled")
+endif()
 
 include(cmake/DreamTargetDefaults.cmake)
 

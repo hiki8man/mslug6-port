@@ -28,7 +28,7 @@ public:
         return std::nullopt;
     }
     virtual void on_render_background(std::uint32_t, render::Frame&, const render::Polygon&,
-                                      const render::vk::Renderer&, bool) const {}
+                                      const TextureHash&, bool) const {}
     virtual void on_run_stopped(System&) {}
 
 protected:

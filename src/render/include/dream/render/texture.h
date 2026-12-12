@@ -67,6 +67,9 @@ bool describe_texture(std::uint32_t tcw, std::uint32_t tsp, std::uint32_t stride
 bool decode_texture(const TextureInfo& info, const std::uint8_t* vram, std::size_t vram_size,
                     const std::uint32_t* palette, std::vector<std::uint32_t>& out);
 
+std::uint64_t texture_content_hash(const TextureInfo& info, const std::uint8_t* vram,
+                                   std::size_t vram_size, const std::uint32_t* palette) noexcept;
+
 // Unpacks the 1024 words of palette memory into RGBA8888.
 void unpack_palette(const std::uint32_t* palette_ram, PaletteFormat format, std::uint32_t* out);
 

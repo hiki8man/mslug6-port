@@ -1,5 +1,4 @@
-// SDL3 window and Vulkan swapchain (WP2.3). Presentation only: what to draw comes from the
-// renderer, and the probe draws a triangle to prove the stack works on this machine.
+// SDL3 window and input. The Vulkan build also owns its window swapchain here.
 #pragma once
 
 #include <atomic>
@@ -9,10 +8,12 @@
 
 #include "dream/render/input.h"
 #include "dream/render/vk/arcade_input.h"
+#ifndef DREAM_WITH_DX11
 #include "dream/render/vk/context.h"
 #include "dream/render/vk/resources.h"
 
 #include <vulkan/vulkan.h>
+#endif
 
 struct SDL_Window;
 struct SDL_Gamepad;
@@ -65,6 +66,7 @@ public:
     // Call before create(). A mode the surface does not offer falls back to FIFO rather than
     // failing: a benchmark flag should not be able to stop the window opening.
     void set_present_mode(PresentMode m) noexcept { wanted_present_ = m; }
+    PresentMode present_mode() const noexcept { return wanted_present_; }
 
     // Opens the window and creates the context, surface and swapchain. False on failure with
     // error() set; a machine with no display is an ordinary failure, not an exception.
@@ -74,6 +76,7 @@ public:
     void set_aspect_ratio(std::uint32_t guest_w, std::uint32_t guest_h);
     void destroy();
 
+#ifndef DREAM_WITH_DX11
     // Acquires the next image. Returns false when the swapchain needs rebuilding (a resize), in
     // which case the caller should call recreate_swapchain() and try again.
     bool begin_frame(std::uint32_t& image_index, VkCommandBuffer& cmd);
@@ -82,6 +85,7 @@ public:
                             std::uint64_t timeout_ns);
     bool end_frame(std::uint32_t image_index);
     bool recreate_swapchain();
+#endif
 
     // True while the user has not closed the window; pumps the event queue and refreshes the
     // control state below.
@@ -134,18 +138,29 @@ public:
     // binding, because those mean different things to the caller.
     bool take_capture(Binding& out, bool& cancelled) noexcept;
 
+#ifndef DREAM_WITH_DX11
     // Copies the last presented image into `out` as 8-bit RGB rows, top to bottom. For
     // screenshots and for tests that want to look at what was drawn.
     bool read_pixels(std::vector<std::uint8_t>& out, std::uint32_t& width, std::uint32_t& height);
 
     Context& context() noexcept { return ctx_; }
-    SDL_Window* sdl_window() const noexcept { return window_; }
+#endif
+#ifndef DREAM_WITH_DX11
     std::uint32_t image_count() const noexcept {
         return static_cast<std::uint32_t>(images_.size());
     }
     VkRenderPass render_pass() const noexcept { return render_pass_; }
     VkFramebuffer framebuffer(std::uint32_t i) const noexcept { return framebuffers_[i]; }
     VkExtent2D extent() const noexcept { return extent_; }
+#endif
+    SDL_Window* sdl_window() const noexcept { return window_; }
+    struct DrawableExtent {
+        std::uint32_t width, height;
+    };
+    DrawableExtent drawable_extent() const noexcept {
+        const auto size = drawable_size_.load();
+        return {static_cast<std::uint32_t>(size >> 32), static_cast<std::uint32_t>(size)};
+    }
     const std::string& error() const noexcept { return error_; }
 
     // Optional hook receiving every raw SDL_Event (passed as const SDL_Event*) on the poll thread.
@@ -155,11 +170,14 @@ public:
     }
 
 private:
-    bool create_swapchain();
-    void destroy_swapchain();
     void apply_window_aspect();
 
     SDL_Window* window_ = nullptr;
+#ifndef DREAM_WITH_DX11
+    bool create_swapchain();
+    void destroy_swapchain();
+    VkPresentModeKHR choose_present_mode() const;
+    std::uint64_t swapchain_size_ = 0;
     Context ctx_;
     VkSurfaceKHR surface_ = VK_NULL_HANDLE;
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
@@ -177,12 +195,12 @@ private:
     std::vector<VkSemaphore> acquired_, rendered_;
     std::uint32_t frame_ = 0;
     std::uint32_t last_presented_ = 0;
+#endif
     bool held_[static_cast<unsigned>(Control::Count)]{};
     bool pressed_[static_cast<unsigned>(Control::Count)]{};
     bool running_ = true;
     // SDL publishes drawable size on the event thread. The Vulkan owner keeps its own copy.
     std::atomic<std::uint64_t> drawable_size_{0};
-    std::uint64_t swapchain_size_ = 0;
     std::atomic<std::uint64_t> requested_aspect_{0};
     std::uint64_t applied_aspect_ = 0;
     std::string error_;
@@ -217,7 +235,6 @@ private:
     std::vector<SDL_Gamepad*> pads_;
     std::vector<std::string> devices_;
     void refresh_devices();
-    VkPresentModeKHR choose_present_mode() const;
 
     bool capturing_ = false, captured_ = false, capture_cancelled_ = false;
     bool escape_quits_ = true;

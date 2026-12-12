@@ -14,7 +14,12 @@
 #include "dream/runtime/arcade_settings.h"
 #include "dream/runtime/patch_menu.h"
 
+#ifdef DREAM_WITH_DX11
+struct ID3D11Device;
+struct ID3D11DeviceContext;
+#else
 #include <vulkan/vulkan.h>
+#endif
 
 namespace dream::render::vk {
 
@@ -54,7 +59,11 @@ public:
     ImGuiOverlay(const ImGuiOverlay&) = delete;
     ImGuiOverlay& operator=(const ImGuiOverlay&) = delete;
 
+#ifdef DREAM_WITH_DX11
+    bool init(Window& window, ID3D11Device* device, ID3D11DeviceContext* context);
+#else
     bool init(Window& window);
+#endif
     void destroy();
     bool ready() const noexcept { return initialized_; }
 
@@ -77,9 +86,14 @@ public:
     void reset_to_root();
     ArcadeInputMap take_arcade_input() const;
 
+#ifdef DREAM_WITH_DX11
+    Actions draw_overlay(const OverlayState& state);
+#else
     Actions draw_overlay(VkCommandBuffer cmd, const OverlayState& state);
+#endif
 
 private:
+    void create_ui_context();
     enum class TargetKind { None, Action, Combo };
     struct Target {
         TargetKind kind = TargetKind::None;
@@ -120,7 +134,9 @@ private:
     };
 
     Window* window_ = nullptr;
+#ifndef DREAM_WITH_DX11
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
+#endif
     bool initialized_ = false;
 
     mutable std::mutex mutex_;

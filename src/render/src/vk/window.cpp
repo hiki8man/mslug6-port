@@ -6,12 +6,16 @@
 #include <cstdio>
 
 #include <SDL3/SDL.h>
+#ifndef DREAM_WITH_DX11
 #include <SDL3/SDL_vulkan.h>
+#endif
 
 namespace dream::render::vk {
 
 namespace {
+#ifndef DREAM_WITH_DX11
 constexpr std::uint32_t kFramesInFlight = 2;
+#endif
 
 std::uint64_t pack_size(int width, int height) {
     return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(width)) << 32) |
@@ -58,7 +62,13 @@ bool Window::create(const char* title, int width, int height, bool want_validati
         error_ = std::string("SDL_Init: ") + SDL_GetError();
         return false;
     }
-    window_ = SDL_CreateWindow(title, width, height, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
+#ifdef DREAM_WITH_DX11
+    (void)want_validation;
+    constexpr SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE;
+#else
+    constexpr SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN;
+#endif
+    window_ = SDL_CreateWindow(title, width, height, flags);
     if (!window_) {
         error_ = std::string("SDL_CreateWindow: ") + SDL_GetError();
         return false;
@@ -67,7 +77,13 @@ bool Window::create(const char* title, int width, int height, bool want_validati
         std::fprintf(stderr, "SDL_SetWindowAspectRatio: %s\n", SDL_GetError());
     SDL_GetWindowSizeInPixels(window_, &width, &height);
     drawable_size_.store(pack_size(width, height));
-
+    // Default input bindings also apply to windows using another graphics API.
+    refresh_devices();
+    set_bindings(Bindings::defaults());
+    set_arcade_input(ArcadeInputMap::defaults());
+#ifdef DREAM_WITH_DX11
+    return true;
+#else
     std::uint32_t ext_count = 0;
     const char* const* sdl_exts = SDL_Vulkan_GetInstanceExtensions(&ext_count);
     std::vector<const char*> extensions(sdl_exts, sdl_exts + ext_count);
@@ -115,12 +131,8 @@ bool Window::create(const char* title, int width, int height, bool want_validati
         vkCreateSemaphore(ctx_.device(), &sci, nullptr, &acquired_[i]);
         vkCreateSemaphore(ctx_.device(), &sci, nullptr, &rendered_[i]);
     }
-    // Whatever is already plugged in, plus the default bindings, so a pad works on a first run
-    // with no configuration file and no visit to any UI.
-    refresh_devices();
-    set_bindings(Bindings::defaults());
-    set_arcade_input(ArcadeInputMap::defaults());
     return create_swapchain();
+#endif
 }
 
 void Window::set_aspect_ratio(std::uint32_t guest_w, std::uint32_t guest_h) {
@@ -154,6 +166,7 @@ void Window::apply_window_aspect() {
     applied_aspect_ = requested;
 }
 
+#ifndef DREAM_WITH_DX11
 // FIFO is the only mode the specification requires a surface to support, so everything else is
 // asked for and accepted only if the surface offers it. Silently falling back is deliberate: this
 // is reached from a measurement flag, and a benchmark option that can refuse to open a window is
@@ -344,6 +357,7 @@ bool Window::recreate_swapchain() {
     return create_swapchain();
 }
 
+#endif
 void Window::refresh_devices() {
     for (SDL_Gamepad* g : pads_)
         if (g)
@@ -709,6 +723,7 @@ bool Window::pressed(Control c) const noexcept {
     return pressed_[static_cast<unsigned>(c)];
 }
 
+#ifndef DREAM_WITH_DX11
 bool Window::begin_frame(std::uint32_t& image_index, VkCommandBuffer& cmd) {
     return begin_frame(image_index, cmd, UINT64_MAX) == FrameStatus::Ready;
 }
@@ -844,7 +859,9 @@ bool Window::read_pixels(std::vector<std::uint8_t>& out, std::uint32_t& width,
     return true;
 }
 
+#endif
 void Window::destroy() {
+#ifndef DREAM_WITH_DX11
     if (ctx_.device()) {
         vkDeviceWaitIdle(ctx_.device());
         destroy_swapchain();
@@ -864,6 +881,7 @@ void Window::destroy() {
         surface_ = VK_NULL_HANDLE;
     }
     ctx_.destroy();
+#endif
     for (SDL_Gamepad* g : pads_)
         if (g)
             SDL_CloseGamepad(g);

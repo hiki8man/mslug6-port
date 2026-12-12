@@ -8,9 +8,9 @@ add_library(dream_boot STATIC
   patches/patches.cpp
 )
 target_link_libraries(dream_boot PUBLIC dream::aw PRIVATE dream::translator dream::toml)
-if(TARGET dream_render_vk)
+if(TARGET dream::render_window)
   target_sources(dream_boot PRIVATE boot_video.cpp boot_window.cpp)
-  target_link_libraries(dream_boot PUBLIC dream::render_vk)
+  target_link_libraries(dream_boot PUBLIC dream::render_window)
   target_compile_definitions(dream_boot PUBLIC DREAM_WITH_RENDERER)
 endif()
 if(TARGET dream_audio)

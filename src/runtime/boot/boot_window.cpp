@@ -1,5 +1,6 @@
 #include "runtime/boot/boot_window.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <exception>
 #include <thread>
@@ -9,6 +10,20 @@
 #include "runtime/boot/patches/patches.h"
 
 namespace dream::boot {
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+void report_times(const char* label, std::vector<double>& samples) {
+    if (samples.empty())
+        return;
+    std::sort(samples.begin(), samples.end());
+    std::printf("video bench %s: %zu samples, CPU ms p50 %.3f, p99 %.3f, max %.3f\n", label,
+                samples.size(), samples[(samples.size() - 1) / 2],
+                samples[(samples.size() - 1) * 99 / 100], samples.back());
+}
+
+}  // namespace
 
 WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSettings* arcade,
                       WindowRunState& state, const std::function<bool()>& run_guest) {
@@ -83,6 +98,11 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
     try {
         graphics = std::thread([&] {
             try {
+                std::vector<double> render_times, present_times;
+                const auto measure = [&](std::uint64_t frame) {
+                    return live.stress.point == VideoStress::Point::Baseline &&
+                           frame >= live.stress.first && frame <= live.stress.last;
+                };
                 VideoWork work;
                 for (;;) {
                     const auto status = video.take_or_timeout(work, state.paused.load() ? 16 : 50);
@@ -90,19 +110,36 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
                         break;
                     if (status == VideoQueue::TakeStatus::Work) {
                         if (auto* draw = std::get_if<VideoRender>(&work)) {
+                            const bool sample = measure(draw->state.frame);
+                            const auto start = sample ? Clock::now() : Clock::time_point{};
                             const bool result = live.render(*draw);
+                            if (sample && result)
+                                render_times.push_back(
+                                    std::chrono::duration<double, std::milli>(Clock::now() - start)
+                                        .count());
                             if (draw->done)
                                 draw->done->set_value(result);
                         } else if (!state.paused.load()) {
-                            post_actions(
-                                live.present(std::get<VideoState>(work), video.guest_cycles.load(),
-                                             video.requests.exchange(0), menu_open.load()));
+                            const auto& display = std::get<VideoState>(work);
+                            const bool sample = measure(display.frame);
+                            const auto start = sample ? Clock::now() : Clock::time_point{};
+                            const auto before = live.presented;
+                            const auto actions =
+                                live.present(display, video.guest_cycles.load(),
+                                             video.requests.exchange(0), menu_open.load());
+                            if (sample && live.presented != before)
+                                present_times.push_back(
+                                    std::chrono::duration<double, std::milli>(Clock::now() - start)
+                                        .count());
+                            post_actions(actions);
                         }
                     }
                     if (state.paused.load() && !state.close_requested.load())
                         post_actions(
                             live.present_paused(menu_open.load(), video.requests.exchange(0)));
                 }
+                report_times("draw", render_times);
+                report_times("present", present_times);
             } catch (...) {
                 video_failed = true;
                 request_close();

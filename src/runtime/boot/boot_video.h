@@ -18,18 +18,27 @@
 #include "dream/render/display_list.h"
 #include "dream/render/framebuffer.h"
 #include "dream/render/vk/imgui_overlay.h"
-#include "dream/render/vk/offscreen.h"
-#include "dream/render/vk/present.h"
-#include "dream/render/vk/renderer.h"
 #include "dream/render/vk/window.h"
 #include "dream/runtime/maple/maple.h"
 #include "dream/runtime/mem/dc_memory.h"
 
 #include "runtime/boot/patches/patches.h"
 
+#ifdef DREAM_WITH_DX11
+#include "dream/render/dx11/renderer.h"
+#else
+#include "dream/render/vk/offscreen.h"
+#include "dream/render/vk/present.h"
+#include "dream/render/vk/renderer.h"
+#endif
+
 namespace dream::boot {
 
 constexpr unsigned kVideoPageSize = 4096;
+constexpr std::size_t kRenderTargetCount = 8;
+#ifndef DREAM_WITH_DX11
+static_assert(kRenderTargetCount <= render::vk::Presenter::kMaxExternalViews);
+#endif
 using VideoPage = std::array<std::uint8_t, kVideoPageSize>;
 using VideoPages =
     std::array<std::shared_ptr<const VideoPage>, dream::mem::DcMemory::kVramSize / kVideoPageSize>;
@@ -113,19 +122,29 @@ struct VideoStress {
 };
 
 struct Live {
+    struct TextureCounts {
+        std::uint32_t decoded, failed, overwritten;
+    };
+
     struct RenderedTarget {
+#ifdef DREAM_WITH_DX11
+        render::dx11::Target dx11_image;
+#else
         std::unique_ptr<dream::render::vk::Offscreen> image;
-        std::vector<std::uint32_t> stream;
-        std::vector<std::uint32_t> sprite_groups;
         std::vector<dream::render::vk::Renderer::SpriteFallbackDraw> sprite_fallbacks;
         dream::render::vk::TextureCache::SpriteCacheStats sprite_cache;
         std::size_t filtered_sprite_quads = 0;
         unsigned requested_sprite_level = 0;
         unsigned active_sprite_level = 0;
         render::vk::VideoFilter sprite_filter = render::vk::VideoFilter::Original;
+#endif
+        std::vector<std::uint32_t> stream;
+        std::vector<std::uint32_t> sprite_groups;
         std::uint32_t address = 0;
         std::uint64_t last_render = 0;
         std::uint64_t guest_frame = 0;
+        std::uint32_t width() const;
+        std::uint32_t height() const;
     };
 
     explicit Live(dream::render::vk::Window& host_window);
@@ -151,16 +170,21 @@ struct Live {
     void screenshot();
     void screenshot_to(const std::string& name);
     void capture(const VideoState& display);
+    TextureCounts texture_counts();
 
     static constexpr std::uint32_t kGuestWidth = 640;
     static constexpr std::uint32_t kGuestHeight = 480;
 
     dream::render::vk::Window& window;
+#ifndef DREAM_WITH_DX11
     dream::render::vk::Renderer renderer;
     dream::render::vk::Presenter presenter;
+#endif
     dream::render::vk::ImGuiOverlay imgui;
     dream::render::DisplayList decoder;
+#ifndef DREAM_WITH_DX11
     dream::render::vk::FrameGeometry geometry;
+#endif
     dream::render::FramebufferInfo shown;
     std::vector<std::uint32_t> pixels;
     std::string error;
@@ -183,14 +207,18 @@ struct Live {
     bool have_frame = false, reported_error = false;
 
 private:
+#ifndef DREAM_WITH_DX11
     bool report_render_error(const dream::render::vk::Offscreen& image);
+#endif
     RenderedTarget* rendered_target(std::uint32_t address);
     RenderedTarget& target_for_write(std::uint32_t address, std::uint32_t scanout);
     const std::uint32_t* frame_pixels();
-    void write_back(const dream::render::FramebufferInfo& target,
-                    const dream::render::vk::Offscreen& image, dream::mem::DcMemory& memory);
-    void write_texture(const dream::render::FramebufferInfo& target,
-                       const dream::render::vk::Offscreen& image, dream::mem::DcMemory& memory);
+    void write_back(const dream::render::FramebufferInfo& target, const std::uint32_t* pixels,
+                    std::uint32_t width, std::uint32_t height, dream::mem::DcMemory& memory,
+                    bool to_texture);
+    void invalidate_textures(std::uint32_t begin, std::uint32_t end);
+    std::optional<render::vk::ImGuiOverlay::Actions> draw_window(bool show_menu, bool paused,
+                                                                 bool capture_presented);
     static unsigned bytes_per_written_pixel(const dream::render::FramebufferInfo& info);
 
     std::vector<std::uint8_t> vram_ = std::vector<std::uint8_t>(dream::mem::DcMemory::kVramSize);
@@ -198,11 +226,20 @@ private:
     unsigned pending_requests_ = 0;
     unsigned fixed_scale_steps_ = 0;
     bool force_full_height_ = false;
+    std::array<RenderedTarget, kRenderTargetCount> targets_;
+    RenderedTarget* shown_target_ = nullptr;
+#ifdef DREAM_WITH_DX11
+    bool render_dx11(VideoRender& job, render::Frame& frame, const render::FramebufferInfo& target,
+                     RenderedTarget* slot, bool valid_target, bool to_texture,
+                     const std::function<void()>& textures_ready);
+    render::dx11::Renderer dx11_;
+    render::dx11::Target dx11_scratch_;
+    std::vector<std::uint32_t> dx11_readback_;
+#else
     dream::render::vk::VideoFilter video_filter_ = dream::render::vk::VideoFilter::Original;
-    std::array<RenderedTarget, dream::render::vk::Presenter::kMaxExternalViews> targets_;
     dream::render::vk::Offscreen scratch_;
     dream::render::vk::Offscreen* last_draw_ = nullptr;
-    RenderedTarget* shown_target_ = nullptr;
+#endif
 };
 
 }  // namespace dream::boot

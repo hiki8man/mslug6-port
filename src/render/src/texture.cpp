@@ -354,4 +354,33 @@ bool decode_texture(const TextureInfo& info, const std::uint8_t* vram, std::size
     }
 }
 
+// Fast FNV-1a content hash over the texture's raw VRAM bytes and (for indexed formats) its
+// palette slice, inspired by Demul's per-texture CRC check: skips CPU decode and GPU upload
+// whenever a 4 KB dirty page touches neighbouring tiles whose bytes did not actually change.
+std::uint64_t texture_content_hash(const TextureInfo& info, const std::uint8_t* vram,
+                                   std::size_t vram_size, const std::uint32_t* palette) noexcept {
+    std::uint64_t h = 14695981039346656037ull;
+    const auto mix = [&](const void* ptr, std::size_t n) {
+        const auto* p = static_cast<const std::uint8_t*>(ptr);
+        while (n >= 8) {
+            std::uint64_t v;
+            std::memcpy(&v, p, 8);
+            h = (h ^ v) * 1099511628211ull;
+            p += 8;
+            n -= 8;
+        }
+        while (n--) {
+            h = (h ^ *p++) * 1099511628211ull;
+        }
+    };
+    const std::uint32_t bytes = info.size_bytes();
+    if (bytes > 0 && static_cast<std::size_t>(info.address) + bytes <= vram_size)
+        mix(vram + info.address, bytes);
+    if (info.format == PixelFormat::Palette4)
+        mix(palette + info.palette_base, 16 * sizeof(std::uint32_t));
+    else if (info.format == PixelFormat::Palette8)
+        mix(palette + info.palette_base, 256 * sizeof(std::uint32_t));
+    return h;
+}
+
 }  // namespace dream::render

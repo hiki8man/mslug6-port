@@ -174,8 +174,10 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
             return 2;
         }
         live->imgui.set_game_menu(game.title, patches.menu_entries());
+#ifndef DREAM_WITH_DX11
         live->enable_sprite_tags = profile_matches ? game.enable_sprite_tags : nullptr;
         live->imgui.set_sprite_filters_available(live->enable_sprite_tags != nullptr);
+#endif
         if (arcade)
             live->imgui.set_arcade_settings(arcade->entries());
         live->imgui.set_config_path(
@@ -447,6 +449,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
 
 #ifdef DREAM_WITH_RENDERER
     if (live) {
+        const auto counts = live->texture_counts();
         std::printf(
             "window: %llu frames drawn (%llu with a background plane), %llu presented (%llu "
             "decoded from video memory), %llu written back, %llu rendered to texture; textures %u "
@@ -456,10 +459,8 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
             static_cast<unsigned long long>(live->presented),
             static_cast<unsigned long long>(live->decoded_frames),
             static_cast<unsigned long long>(live->written_back),
-            static_cast<unsigned long long>(live->texture_renders),
-            live->renderer.textures().decoded, live->renderer.textures().failed,
-            live->renderer.textures().overwritten,
-            static_cast<unsigned long long>(live->palette_changes));
+            static_cast<unsigned long long>(live->texture_renders), counts.decoded, counts.failed,
+            counts.overwritten, static_cast<unsigned long long>(live->palette_changes));
         if (live->have_frame)
             std::printf("window: last shown %s\n", live->shown.describe().c_str());
         session.show_fps = live->show_fps;

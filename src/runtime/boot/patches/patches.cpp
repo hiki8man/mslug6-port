@@ -162,9 +162,9 @@ std::vector<RenderBackgroundPatch> Patches::capture_render_background(System& sy
 
 void Patches::on_render_background(std::span<const RenderBackgroundPatch> captured,
                                    render::Frame& frame, const render::Polygon& background,
-                                   const render::vk::Renderer& renderer, bool show_overscan) {
+                                   const TextureHash& texture_hash, bool show_overscan) {
     for (const auto& [patch, state] : captured)
-        patch->on_render_background(state, frame, background, renderer, show_overscan);
+        patch->on_render_background(state, frame, background, texture_hash, show_overscan);
 }
 
 void Patches::on_run_stopped(System& sys) {

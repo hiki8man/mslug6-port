@@ -151,7 +151,7 @@ target_include_directories(mslug6_boot SYSTEM PRIVATE
   ${DREAM_ROOT}/third_party/libchdr/deps/miniz-3.1.2)
 target_link_libraries(mslug6_boot PRIVATE dream::boot dream::translator mslug6_native miniz)
 dream_target_defaults(mslug6_boot)
-if(TARGET dream_render_vk)
+if(TARGET dream::render_window)
   target_sources(mslug6_boot PRIVATE sprite_draws.cpp)
 endif()
 if(WIN32 AND DREAM_WIN32_GUI)

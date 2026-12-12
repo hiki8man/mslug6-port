@@ -1,10 +1,5 @@
-# dream::render — the Vulkan renderer (WP2.3). Optional: the build finds Vulkan and SDL3, and
-# without them everything else still builds, so CI runners that lack a GPU stack are unaffected.
-# Split in two on purpose:
-#   dream_render       device-independent: display-list decoding and texture decoding. No Vulkan,
-#                      no window, unit-tested headlessly on every CI runner.
-#   dream_render_vk    the Vulkan backend and the SDL3 window. Built only when the dependencies
-#                      are present.
+# Shared PowerVR decoding is available in headless and windowed builds.
+# The window target selects one graphics API at configure time.
 add_library(dream_render STATIC
   src/display_list.cpp
   src/texture.cpp
@@ -33,23 +28,83 @@ if(NOT DREAM_RENDERER)
   return()
 endif()
 
-find_package(Vulkan QUIET)
 find_package(SDL3 QUIET CONFIG)
-if(NOT Vulkan_FOUND OR NOT SDL3_FOUND)
-  message(STATUS "dream::render: Vulkan ${Vulkan_FOUND} SDL3 ${SDL3_FOUND}; the Vulkan backend is skipped")
+if(NOT SDL3_FOUND)
+  if(DREAM_DX11)
+    message(FATAL_ERROR "DREAM_DX11 needs SDL3. Set SDL3_DIR to its CMake package directory.")
+  endif()
+  message(STATUS "dream::render: SDL3 is missing; windowed rendering is skipped")
+  return()
+endif()
+
+if(NOT DREAM_DX11)
+  find_package(Vulkan QUIET)
+  if(NOT Vulkan_FOUND)
+    message(STATUS "dream::render: Vulkan is missing; windowed rendering is skipped")
+    return()
+  endif()
+  find_program(DREAM_GLSLC NAMES glslc HINTS ${Vulkan_GLSLC_EXECUTABLE} "$ENV{VULKAN_SDK}/bin")
+  if(NOT DREAM_GLSLC)
+    message(STATUS "dream::render: no glslc; the Vulkan backend is skipped")
+    return()
+  endif()
+endif()
+
+set(_imgui_dir ${DREAM_ROOT}/third_party/imgui)
+add_library(dream_imgui STATIC
+  ${_imgui_dir}/imgui.cpp
+  ${_imgui_dir}/imgui_draw.cpp
+  ${_imgui_dir}/imgui_tables.cpp
+  ${_imgui_dir}/imgui_widgets.cpp
+  ${_imgui_dir}/backends/imgui_impl_sdl3.cpp
+)
+target_include_directories(dream_imgui SYSTEM PUBLIC ${_imgui_dir} ${_imgui_dir}/backends)
+target_link_libraries(dream_imgui PUBLIC SDL3::SDL3)
+target_compile_features(dream_imgui PUBLIC cxx_std_20)
+
+set(_window_sources src/vk/window.cpp src/vk/arcade_input.cpp src/vk/imgui_overlay.cpp)
+set(_shader_dir ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+file(MAKE_DIRECTORY ${_shader_dir})
+
+if(DREAM_DX11)
+  find_program(DREAM_FXC NAMES fxc
+    HINTS "$ENV{WindowsSdkVerBinPath}/x64" "$ENV{WindowsSdkDir}/bin/$ENV{WindowsSDKVersion}/x64"
+    REQUIRED)
+  set(_hlsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/pvr_dx11.hlsl)
+  set(_dx11_headers)
+  foreach(_entry geometry_vertex geometry_pixel present_vertex present_pixel)
+    if(_entry MATCHES "vertex$")
+      set(_profile vs_5_0)
+    else()
+      set(_profile ps_5_0)
+    endif()
+    set(_out ${_shader_dir}/dx11_${_entry}.h)
+    add_custom_command(
+      OUTPUT ${_out}
+      COMMAND ${DREAM_FXC} /nologo /O3 /T ${_profile} /E ${_entry}
+              /Fh ${_out} /Vn dx11_${_entry} ${_hlsl}
+      DEPENDS ${_hlsl}
+      COMMENT "fxc ${_entry}"
+      VERBATIM)
+    list(APPEND _dx11_headers ${_out})
+  endforeach()
+
+  target_sources(dream_imgui PRIVATE ${_imgui_dir}/backends/imgui_impl_dx11.cpp)
+  target_link_libraries(dream_imgui PRIVATE d3d11 dxgi d3dcompiler)
+  add_library(dream_render_dx11 STATIC ${_window_sources} src/dx11/renderer.cpp ${_dx11_headers})
+  target_include_directories(dream_render_dx11 PUBLIC include PRIVATE ${_shader_dir})
+  target_link_libraries(dream_render_dx11 PUBLIC dream::render SDL3::SDL3
+                        PRIVATE dream_imgui d3d11 dxgi)
+  target_compile_definitions(dream_render_dx11 PUBLIC DREAM_WITH_DX11)
+  dream_target_defaults(dream_render_dx11)
+  add_library(dream::render_window ALIAS dream_render_dx11)
+  message(STATUS "dream::render: Direct3D 11 enabled (fxc ${DREAM_FXC})")
   return()
 endif()
 
 # Shaders are compiled to SPIR-V at build time and embedded, so a release build carries no shader
 # source and needs no compiler at run time. glslc ships with the Vulkan SDK.
-find_program(DREAM_GLSLC NAMES glslc HINTS ${Vulkan_GLSLC_EXECUTABLE} "$ENV{VULKAN_SDK}/bin")
-if(NOT DREAM_GLSLC)
-  message(STATUS "dream::render: no glslc; the Vulkan backend is skipped")
-  return()
-endif()
-
-set(_spv_dir ${CMAKE_CURRENT_BINARY_DIR}/shaders)
-file(MAKE_DIRECTORY ${_spv_dir})
+set(_spv_dir ${_shader_dir})
 set(_spv_headers)
 foreach(_shader triangle.vert triangle.frag geometry.vert geometry.frag present.vert present.frag
                 sprite_linear_softening.comp sprite_scale_nx_plus.comp sprite_xbrz.comp)
@@ -71,30 +126,15 @@ foreach(_shader triangle.vert triangle.frag geometry.vert geometry.frag present.
 endforeach()
 add_custom_target(dream_render_shaders DEPENDS ${_spv_headers})
 
-set(_imgui_dir ${DREAM_ROOT}/third_party/imgui)
-add_library(dream_imgui STATIC
-  ${_imgui_dir}/imgui.cpp
-  ${_imgui_dir}/imgui_draw.cpp
-  ${_imgui_dir}/imgui_tables.cpp
-  ${_imgui_dir}/imgui_widgets.cpp
-  ${_imgui_dir}/backends/imgui_impl_sdl3.cpp
-  ${_imgui_dir}/backends/imgui_impl_vulkan.cpp
-)
-target_include_directories(dream_imgui SYSTEM PUBLIC ${_imgui_dir} ${_imgui_dir}/backends)
-target_link_libraries(dream_imgui PUBLIC Vulkan::Vulkan SDL3::SDL3)
-target_compile_features(dream_imgui PUBLIC cxx_std_20)
-
 add_library(dream_render_vk STATIC
   src/vk/context.cpp
-  src/vk/window.cpp
+  ${_window_sources}
   src/vk/resources.cpp
   src/vk/renderer.cpp
   src/vk/sprite_filter.cpp
   src/vk/texture_cache.cpp
   src/vk/offscreen.cpp
   src/vk/present.cpp
-  src/vk/arcade_input.cpp
-  src/vk/imgui_overlay.cpp
 )
 add_dependencies(dream_render_vk dream_render_shaders)
 target_include_directories(dream_render_vk PUBLIC include PRIVATE ${_spv_dir})
@@ -104,7 +144,10 @@ if(NOT WIN32)
   target_link_libraries(dream_render_vk PUBLIC Threads::Threads)
 endif()
 dream_target_defaults(dream_render_vk)
+target_sources(dream_imgui PRIVATE ${_imgui_dir}/backends/imgui_impl_vulkan.cpp)
+target_link_libraries(dream_imgui PRIVATE Vulkan::Vulkan)
 add_library(dream::render_vk ALIAS dream_render_vk)
+add_library(dream::render_window ALIAS dream_render_vk)
 
 # A standalone check that the whole graphics stack works on this machine: opens a window and draws
 # a triangle. Not a test (it needs a display); run it by hand.

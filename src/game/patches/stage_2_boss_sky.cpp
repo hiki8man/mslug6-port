@@ -4,10 +4,11 @@
 #include <algorithm>
 #include <array>
 
-#include "display_dips.h"
 #include "dream/render/display_list.h"
-#include "dream/render/vk/renderer.h"
+#include "dream/render/texture.h"
 #include "dream/runtime/system.h"
+
+#include "display_dips.h"
 #endif
 
 namespace dream::boot {
@@ -38,13 +39,13 @@ bool is_slope_sky(std::uint64_t content_hash) {
     return std::ranges::find(kSlopeSkyHashes, content_hash) != kSlopeSkyHashes.end();
 }
 
-bool draws_slope_sky(const render::Polygon& polygon, const render::vk::Renderer& renderer) {
+bool draws_slope_sky(const render::Polygon& polygon, const TextureHash& texture_hash) {
     // This layer is modulated by the vertex colour, blended with source alpha and has no fog.
     // Sampling options can change in the debug menu without changing the solid sky colour.
     constexpr std::uint32_t kSamplerBits = 0x0007f000;
     return polygon.pcw == 0x828c000a && polygon.count == 4 &&
            (polygon.tsp & ~kSamplerBits) == (0x949184edu & ~kSamplerBits) &&
-           is_slope_sky(renderer.texture_hash(polygon));
+           is_slope_sky(texture_hash(polygon));
 }
 
 void repair_sky_edges(std::span<std::uint32_t> pixels) {
@@ -107,8 +108,8 @@ public:
     }
 
     void on_render_background(std::uint32_t brightness, render::Frame& frame,
-                              const render::Polygon& background,
-                              const render::vk::Renderer& renderer, bool) const override {
+                              const render::Polygon& background, const TextureHash& texture_hash,
+                              bool) const override {
         if (background.pcw != 2 || background.tsp != 0x208004c0)
             return;
 
@@ -121,7 +122,7 @@ public:
 
         const auto& translucent = frame.lists[static_cast<unsigned>(render::ListType::Translucent)];
         for (const auto& polygon : translucent) {
-            if (!draws_slope_sky(polygon, renderer))
+            if (!draws_slope_sky(polygon, texture_hash))
                 continue;
 
             // The DIP chooses the colour. During a fade, the submitted sky can use
