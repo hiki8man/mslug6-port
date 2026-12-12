@@ -15,8 +15,7 @@ void ImGuiOverlay::create_ui_context() {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    io.ConfigNavCursorVisibleAlways = true;
+    // MenuNavigation owns keyboard and controller focus on each page.
     apply_mame_style();
     apply_scaled_style(1.0f);
     load_cjk_font();

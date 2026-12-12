@@ -43,44 +43,50 @@ void ImGuiOverlay::draw_arcade_settings_page(Actions& actions, float scale) {
         }
         const int value = item.pending ? item.pending->value : item.state.value;
         const bool ready = value >= menu.first && value <= menu.last;
-        std::string display = "—";
-        if (ready) {
-            if (!menu.choices.empty())
-                display =
-                    tr(menu.choices[static_cast<std::size_t>((value - menu.first) / menu.step)]);
+        ImGui::PushID(static_cast<int>(i));
+        const bool selected = nav().selected("##arcade");
+        const bool is_switch = menu.choices.size() == 2 &&
+                               std::string_view(menu.choices.front()) == "arcade.off" &&
+                               std::string_view(menu.choices.back()) == "arcade.on";
+        int next = value;
+        if (!ready) {
+            nav().row("##arcade", tr(menu.label), row_scale, "—", false, RowKind::Disabled);
+        } else if (!menu.choices.empty() && !is_switch) {
+            std::vector<std::string> values;
+            for (const char* key : menu.choices) values.emplace_back(tr(key));
+            const int index = (value - menu.first) / menu.step;
+            const std::string display =
+                selected ? "< " + values[index] + " >" : values[index] + "   ";
+            if (const auto picked = choice_row("##arcade", tr(menu.label), row_scale, values, index,
+                                               true, display.c_str()))
+                next = menu.first + *picked * menu.step;
+        } else {
+            std::string display;
+            if (is_switch)
+                display = tr(menu.choices[(value - menu.first) / menu.step]);
             else if (menu.format)
                 display = dream::i18n::format(menu.format, {std::to_string(value)});
             else
                 display = std::to_string(value);
-            display = i == arcade_selection_ ? "< " + display + " >" : display + "   ";
+            display = selected ? "< " + display + " >" : display + "   ";
+            const auto row = nav().row("##arcade", tr(menu.label), row_scale, display.c_str(),
+                                       false, is_switch ? RowKind::Toggle : RowKind::Number);
+            if (row.delta)
+                next = is_switch ? (value == menu.first ? menu.last : menu.first)
+                                 : std::clamp(value + row.delta * menu.step, menu.first, menu.last);
         }
-
-        ImGui::PushID(static_cast<int>(i));
-        bool key_focus = false;
-        const bool clicked =
-            mame_row("##arcade", tr(menu.label), row_scale, display.c_str(), false, &key_focus);
-        const bool hovered = ImGui::IsItemHovered();
-        ImGui::PopID();
-        if (key_focus || hovered || clicked)
+        if (nav().selected("##arcade"))
             arcade_selection_ = i;
-        if (!ready || actions.arcade_setting)
+        ImGui::PopID();
+        if (next == value || actions.arcade_setting)
             continue;
-        const bool previous = key_focus && ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true);
-        const bool next_key = key_focus && ImGui::IsKeyPressed(ImGuiKey_RightArrow, true);
-        if (!clicked && !previous && !next_key)
-            continue;
-        int next = value + (previous ? -menu.step : menu.step);
-        if (next < menu.first)
-            next = menu.last;
-        else if (next > menu.last)
-            next = menu.first;
         const ArcadeSettingChange change{i, next, ++arcade_revision_};
         arcade_selection_ = i;
         item.pending = change;
         actions.arcade_setting = change;
     }
     ImGui::Separator();
-    if (mame_row("##arcade_back", tr("ui.back"), row_scale))
+    if (nav().row("##arcade_back", tr("ui.back"), row_scale))
         page_ = Page::Main;
     ImGui::Separator();
     const auto& selected = arcade_settings_[arcade_selection_];

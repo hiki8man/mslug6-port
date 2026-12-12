@@ -1,0 +1,214 @@
+// Drive the real menu at a fixed frame interval. No native window, GPU or ROM required.
+#include "dream/render/ui/overlay.h"
+
+#include "doctest.h"
+#include <imgui.h>
+
+namespace dream::render::ui {
+
+struct MenuTest {
+    using Page = ImGuiOverlay::Page;
+    ImGuiOverlay ui;
+    ImGuiOverlay::Actions result;
+
+    MenuTest() {
+        ImGui::CreateContext();
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = ImVec2(640, 480);
+        io.DeltaTime = 1.0f / 60.0f;
+        io.Fonts->AddFontDefault();
+        io.Fonts->Build();
+        ui.set_sprite_filters_available(true);
+        ui.reopen_menu();
+        frames();
+    }
+    ~MenuTest() { ImGui::DestroyContext(); }
+
+    void frames(int count = 4) {
+        for (int i = 0; i < count; ++i) {
+            ui.process_events(true);
+            ImGuiOverlay::Actions act;
+            ui.draw_contents({true}, act);
+            if (act.quit || act.resume || act.arcade_setting || act.bindings_changed ||
+                act.video_filter)
+                result = act;
+        }
+    }
+    void key(ImGuiKey code, int hold = 1) {
+        result = {};
+        ImGui::GetIO().AddKeyEvent(code, true);
+        frames(hold);
+        ImGui::GetIO().AddKeyEvent(code, false);
+        frames();
+    }
+    void back() {
+        REQUIRE(ui.handle_back());
+        frames();
+    }
+    Page page() const { return ui.page_; }
+    bool choosing() const { return ui.choices_.has_value(); }
+    void reopen() {
+        ui.reopen_menu();
+        frames();
+    }
+};
+
+TEST_CASE_FIXTURE(MenuTest, "menu wraps, jumps and restores the parent selection") {
+    key(ImGuiKey_UpArrow);
+    key(ImGuiKey_Enter);
+    CHECK(result.quit);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::Input);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::GameInput);
+    back();
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::GameInput);
+    back();
+    back();
+    key(ImGuiKey_End);
+    key(ImGuiKey_Enter);
+    CHECK(result.quit);
+    key(ImGuiKey_Home);
+    key(ImGuiKey_Enter);
+    CHECK(page() == Page::Input);
+}
+
+TEST_CASE_FIXTURE(MenuTest, "Tab retains the filter row and discrete options do not repeat") {
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::Video);
+    if constexpr (kBackends.size() > 1)
+        key(ImGuiKey_DownArrow);  // Skip the read-only active renderer.
+    reopen();
+    REQUIRE(page() == Page::Video);
+    key(ImGuiKey_RightArrow, 60);
+    REQUIRE(result.video_filter.has_value());
+    CHECK(*result.video_filter == VideoFilter::LinearSoftening);
+    key(ImGuiKey_Enter);
+    REQUIRE(choosing());
+    key(ImGuiKey_Home);
+    back();
+    CHECK_FALSE(choosing());
+    CHECK(ui.video_filter() == VideoFilter::LinearSoftening);
+    key(ImGuiKey_Enter);
+    REQUIRE(choosing());
+    key(ImGuiKey_Home);
+    key(ImGuiKey_Enter);
+    CHECK_FALSE(choosing());
+    CHECK(ui.video_filter() == VideoFilter::Original);
+    back();
+    key(ImGuiKey_Enter);
+    CHECK(page() == Page::Video);
+}
+
+TEST_CASE_FIXTURE(MenuTest, "device chooser, capture cancellation and single-binding reset") {
+    input::DeviceInfo device;
+    device.name = "Pad";
+    device.key = "123456789abcdef0";
+    device.instance = 12;
+    ui.sync_devices({device});
+    key(ImGuiKey_Enter);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::GameInput);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(choosing());
+    key(ImGuiKey_DownArrow);
+    ui.sync_devices({});
+    frames();
+    CHECK_FALSE(choosing());
+    CHECK(ui.take_arcade_input().selected_device[0].empty());
+    ui.sync_devices({device});
+    key(ImGuiKey_Enter);
+    REQUIRE(choosing());
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(ui.take_arcade_input().selected_device[0] == device.key);
+    key(ImGuiKey_LeftArrow);
+    REQUIRE(ui.take_arcade_input().selected_device[0].empty());
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(ui.capture_pending());
+    ui.finish_capture({}, true);
+    frames();
+    CHECK_FALSE(ui.capture_pending());
+    CHECK(page() == Page::GameInput);
+    key(ImGuiKey_Delete, 60);
+    CHECK_FALSE(ui.take_arcade_input().get_device_binding(ArcadeAction::P1Up, false).bound());
+    key(ImGuiKey_Delete);
+    CHECK(ui.take_arcade_input().get_device_binding(ArcadeAction::P1Up, false).code == "W");
+}
+
+TEST_CASE_FIXTURE(MenuTest, "only numeric settings repeat and Enter leaves numbers alone") {
+    static constexpr std::array toggles{"arcade.off", "arcade.on"};
+    const std::array settings{
+        ArcadeSettingEntry{ArcadeSettingGroup::Game, "arcade.hero", "arcade.now", 1, 99},
+        ArcadeSettingEntry{ArcadeSettingGroup::Game, "arcade.continue", "arcade.now", 0, 1, 1,
+                           toggles}};
+    ui.set_arcade_settings(settings);
+    const std::array values{ArcadeSettingState{3}, ArcadeSettingState{0}};
+    ui.sync_arcade_settings(values);
+    frames();
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::Arcade);
+    key(ImGuiKey_Enter);
+    CHECK_FALSE(result.arcade_setting.has_value());
+    key(ImGuiKey_RightArrow, 60);
+    REQUIRE(result.arcade_setting.has_value());
+    CHECK(result.arcade_setting->value > 4);
+    const auto revision = result.arcade_setting->revision;
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_RightArrow, 60);
+    REQUIRE(result.arcade_setting.has_value());
+    CHECK(result.arcade_setting->revision == revision + 1);
+    CHECK(result.arcade_setting->value == 1);
+}
+
+TEST_CASE_FIXTURE(MenuTest, "an idle mouse cannot take back the keyboard selection") {
+    MenuNavigation list;
+    ImVec2 second{};
+    int selected = -1;
+    const auto frame = [&] {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(20, 30));
+        ImGui::SetNextWindowSize(ImVec2(220, 160));
+        ImGui::Begin("##pointer_test", nullptr,
+                     ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoTitleBar);
+        list.begin(false, false);
+        const auto a = list.row("##a", "First", 1.0f);
+        second = ImGui::GetCursorScreenPos();
+        const auto b = list.row("##b", "Second", 1.0f);
+        const auto c = list.row("##c", "Third", 1.0f);
+        list.end();
+        ImGui::End();
+        ImGui::Render();
+        CHECK(int(a.selected) + int(b.selected) + int(c.selected) == 1);
+        selected = a.selected ? 0 : b.selected ? 1 : 2;
+    };
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent(5, 5);
+    frame();
+    frame();
+    io.AddMousePosEvent(second.x + 5, second.y + 5);
+    frame();
+    frame();
+    REQUIRE(selected == 1);
+    io.AddKeyEvent(ImGuiKey_DownArrow, true);
+    frame();
+    io.AddKeyEvent(ImGuiKey_DownArrow, false);
+    frame();
+    frame();
+    CHECK(selected == 2);
+    io.AddKeyEvent(ImGuiKey_PageUp, true);
+    frame();
+    CHECK(selected == 0);
+}
+
+}  // namespace dream::render::ui

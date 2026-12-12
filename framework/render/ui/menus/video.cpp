@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <array>
+#include <string>
+#include <vector>
 
 #include "dream/render/ui/overlay.h"
 #include "dream/runtime/i18n.h"
@@ -64,61 +66,51 @@ void ImGuiOverlay::draw_video_page(Actions& actions, float scale) {
     ImGui::Spacing();
 
     if constexpr (kBackends.size() > 1) {
-        const auto label = preferred_backend_ == Backend::Automatic
-                               ? dream::i18n::tr("video.backend_auto")
-                               : backend_name(preferred_backend_);
-        bool backend_focused = false;
-        const bool backend_clicked = mame_row("##video_backend", dream::i18n::tr("video.backend"),
-                                              scale, label, true, &backend_focused);
-        const bool backend_left = backend_focused && ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
-        if (backend_clicked || backend_left ||
-            (backend_focused && ImGui::IsKeyPressed(ImGuiKey_RightArrow))) {
-            const auto found = std::ranges::find(kMenuBackends, preferred_backend_);
-            const auto count = kMenuBackends.size();
-            const auto current = static_cast<std::size_t>(found - kMenuBackends.begin());
-            preferred_backend_ = kMenuBackends[(current + (backend_left ? count - 1 : 1)) % count];
+        std::vector<std::string> backends;
+        backends.reserve(kMenuBackends.size());
+        int current = -1;
+        for (const auto backend : kMenuBackends) {
+            if (backend == preferred_backend_)
+                current = static_cast<int>(backends.size());
+            backends.emplace_back(backend == Backend::Automatic
+                                      ? dream::i18n::tr("video.backend_auto")
+                                      : backend_name(backend));
+        }
+        // A shared config may prefer a backend that this build does not include.
+        const auto* missing = current < 0 ? backend_name(preferred_backend_) : nullptr;
+        if (const auto next = choice_row("##video_backend", dream::i18n::tr("video.backend"), scale,
+                                         backends, current, true, missing)) {
+            preferred_backend_ = kMenuBackends[static_cast<std::size_t>(*next)];
             backend_changed_ = true;
             save_config_toml();
         }
-        ImGui::BeginDisabled();
-        mame_row("##active_backend", dream::i18n::tr("video.backend_active"), scale,
-                 backend_name(active_backend_));
-        ImGui::EndDisabled();
+        nav().row("##active_backend", dream::i18n::tr("video.backend_active"), scale,
+                  backend_name(active_backend_), false, RowKind::Disabled);
         if (backend_fallback_)
             draw_centered_text(dream::i18n::tr("video.backend_fallback"), kHintCol);
         if (backend_changed_ &&
-            mame_row("##apply_backend", dream::i18n::tr("video.backend_restart"), scale))
+            nav().row("##apply_backend", dream::i18n::tr("video.backend_restart"), scale))
             actions.restart_renderer = true;
     }
     const auto options = menu_filters(active_backend_, sprite_filters_available_);
-    const auto index = filter_index(options, video_filter_);
-    bool foc_filter = false;
-    ImGui::BeginDisabled(!sprite_filters_available_);
-    const bool click_filter =
-        mame_row("##video_filter", dream::i18n::tr("video.filter"), scale,
-                 dream::i18n::tr(options[index].label), sprite_filters_available_, &foc_filter);
-    ImGui::EndDisabled();
-    const bool left_filter = foc_filter && ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
-    if (sprite_filters_available_ &&
-        (click_filter || left_filter || (foc_filter && ImGui::IsKeyPressed(ImGuiKey_RightArrow)))) {
-        const auto count = options.size();
-        const auto next = (index + (left_filter ? count - 1 : 1)) % count;
-        video_filter_ = options[next].mode;
+    std::vector<std::string> filters;
+    filters.reserve(options.size());
+    for (const auto& option : options) filters.emplace_back(dream::i18n::tr(option.label));
+    const int index = static_cast<int>(filter_index(options, video_filter_));
+    if (const auto next = choice_row("##video_filter", dream::i18n::tr("video.filter"), scale,
+                                     filters, index, sprite_filters_available_)) {
+        video_filter_ = options[static_cast<std::size_t>(*next)].mode;
         save_config_toml();
         actions.video_filter = video_filter_;
     }
 
-    bool foc_crop = false;
-    ImGui::BeginDisabled(crop_448p_locked_);
-    const bool click_crop = mame_row("##video_crop_448p", dream::i18n::tr("video.crop_448p"), scale,
-                                     crop_448p_locked_ ? dream::i18n::tr("video.crop_448p_locked")
-                                     : crop_448p_      ? dream::i18n::tr("ui.on")
-                                                       : dream::i18n::tr("ui.off"),
-                                     crop_448p_ && !crop_448p_locked_, &foc_crop);
-    ImGui::EndDisabled();
-    if (!crop_448p_locked_ &&
-        (click_crop || (foc_crop && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
-                                     ImGui::IsKeyPressed(ImGuiKey_RightArrow))))) {
+    const auto crop_label = dream::i18n::tr(crop_448p_locked_ ? "video.crop_448p_locked"
+                                            : crop_448p_      ? "ui.on"
+                                                              : "ui.off");
+    const auto crop = nav().row("##video_crop_448p", dream::i18n::tr("video.crop_448p"), scale,
+                                crop_label, crop_448p_ && !crop_448p_locked_,
+                                crop_448p_locked_ ? RowKind::Disabled : RowKind::Toggle);
+    if (crop.delta) {
         crop_448p_ = !crop_448p_;
         save_config_toml();
         actions.crop_448p_changed = true;
@@ -129,7 +121,7 @@ void ImGuiOverlay::draw_video_page(Actions& actions, float scale) {
     ImGui::Separator();
     ImGui::Spacing();
 
-    if (mame_row("##back6", dream::i18n::tr("ui.back"), scale))
+    if (nav().row("##back6", dream::i18n::tr("ui.back"), scale))
         page_ = Page::Main;
 
     ImGui::Spacing();

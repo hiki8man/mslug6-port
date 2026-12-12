@@ -34,18 +34,16 @@ void ImGuiOverlay::draw_patches_page(Actions& actions, float scale) {
     for (std::size_t i = 0; i < patches_.size(); ++i) {
         char id[32];
         std::snprintf(id, sizeof id, "##patch_%zu", i);
-        bool foc = false;
-        const bool clicked =
-            mame_row(id, dream::i18n::tr(patches_[i].menu.label), scale,
-                     patches_[i].enabled ? dream::i18n::tr("ui.on") : dream::i18n::tr("ui.off"),
-                     patches_[i].enabled, &foc);
-        if (clicked || (foc && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
-                                ImGui::IsKeyPressed(ImGuiKey_RightArrow)))) {
-            const bool enabled = !patches_[i].enabled;
-            if (patches_[i].menu.live) {
-                actions.live_patch.emplace(patches_[i].menu.key, enabled);
+        auto& patch = patches_[i];
+        const auto row = nav().row(id, dream::i18n::tr(patch.menu.label), scale,
+                                   dream::i18n::tr(patch.enabled ? "ui.on" : "ui.off"),
+                                   patch.enabled, RowKind::Toggle);
+        if (row.delta) {
+            const bool enabled = !patch.enabled;
+            if (patch.menu.live) {
+                actions.live_patch.emplace(patch.menu.key, enabled);
             } else {
-                patches_[i].enabled = enabled;
+                patch.enabled = enabled;
                 save_config_toml();
                 patches_dirty_notice_ = true;
             }
@@ -56,7 +54,7 @@ void ImGuiOverlay::draw_patches_page(Actions& actions, float scale) {
     ImGui::Separator();
     ImGui::Spacing();
 
-    if (mame_row("##back3", dream::i18n::tr("ui.back"), scale))
+    if (nav().row("##back3", dream::i18n::tr("ui.back"), scale))
         page_ = Page::Main;
 
     ImGui::Spacing();

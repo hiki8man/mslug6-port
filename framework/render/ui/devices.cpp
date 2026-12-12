@@ -186,8 +186,36 @@ void ImGuiOverlay::enqueue_sdl_event(const void* sdl_event) {
     if (!sdl_event)
         return;
     std::lock_guard lock(mutex_);
+    const auto& ev = *static_cast<const SDL_Event*>(sdl_event);
+    if ((ev.type == SDL_EVENT_KEY_DOWN && ev.key.repeat) ||
+        (is_capturing() && ev.type != SDL_EVENT_WINDOW_FOCUS_LOST))
+        return;
     const auto* bytes = static_cast<const std::uint8_t*>(sdl_event);
     event_bytes_.insert(event_bytes_.end(), bytes, bytes + sizeof(SDL_Event));
+}
+
+void ImGuiOverlay::process_events(bool visible) {
+    std::vector<std::uint8_t> raw;
+    {
+        std::lock_guard lock(mutex_);
+        if (visible)
+            raw.swap(event_bytes_);
+        else
+            event_bytes_.clear();
+        if (visible && reset_menu_input_) {
+            // Keys released while the menu was closed never reached ImGui.
+            // Clear stale state on its owning thread, before replaying fresh events.
+            ImGui::GetIO().ClearEventsQueue();
+            ImGui::GetIO().ClearInputKeys();
+            ImGui::GetIO().ClearInputMouse();
+            reset_menu_input_ = false;
+        }
+    }
+    for (std::size_t off = 0; off + sizeof(SDL_Event) <= raw.size(); off += sizeof(SDL_Event)) {
+        SDL_Event ev;
+        std::memcpy(&ev, raw.data() + off, sizeof(SDL_Event));
+        ImGui_ImplSDL3_ProcessEvent(&ev);
+    }
 }
 
 #ifndef DREAM_WITH_VULKAN
@@ -201,26 +229,7 @@ OverlayDevice::Actions OverlayDevice::draw_overlay(const OverlayState& state, Vk
     if (!state.show_menu && !state.dim_background && !state.show_fps)
         return actions;
 
-    std::vector<std::uint8_t> raw;
-    {
-        std::lock_guard lock(menu_.mutex_);
-        if (state.show_menu)
-            raw.swap(menu_.event_bytes_);
-        else
-            menu_.event_bytes_.clear();
-        if (state.show_menu && menu_.reset_menu_input_) {
-            // Keys released while the menu was closed never reached ImGui.
-            // Clear stale state on its owning thread, before replaying fresh events.
-            ImGui::GetIO().ClearEventsQueue();
-            ImGui::GetIO().ClearInputKeys();
-            menu_.reset_menu_input_ = false;
-        }
-    }
-    for (std::size_t off = 0; off + sizeof(SDL_Event) <= raw.size(); off += sizeof(SDL_Event)) {
-        SDL_Event ev;
-        std::memcpy(&ev, raw.data() + off, sizeof(SDL_Event));
-        ImGui_ImplSDL3_ProcessEvent(&ev);
-    }
+    menu_.process_events(state.show_menu);
 
 #ifdef DREAM_WITH_DX11
     if (window_->backend() == Backend::Direct3D11)

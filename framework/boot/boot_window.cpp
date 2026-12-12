@@ -216,7 +216,7 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
                                live.window.pad_menu_pressed())) {
                 const bool open = !menu_open.load();
                 if (open)
-                    live.imgui.reset_to_root();
+                    live.imgui.reopen_menu();
                 set_menu_open(open);
             } else if (menu_open.load() && !capturing && live.window.pressed(Control::Back)) {
                 if (!live.imgui.handle_back())

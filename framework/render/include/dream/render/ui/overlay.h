@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <mutex>
 #include <optional>
@@ -11,6 +12,7 @@
 
 #include "dream/render/arcade_input.h"
 #include "dream/render/backend.h"
+#include "dream/render/ui/navigation.h"
 #include "dream/render/video_options.h"
 #include "dream/runtime/arcade_settings.h"
 #include "dream/runtime/patch_menu.h"
@@ -72,11 +74,12 @@ public:
     void finish_capture(const Binding& captured, bool cancelled);
     bool capture_pending() const;
     bool handle_back();
-    void reset_to_root();
+    void reopen_menu();
     ArcadeInputMap take_arcade_input() const;
 
 private:
     friend class OverlayDevice;
+    friend struct MenuTest;
     enum class Page {
         Main,
         Input,
@@ -86,9 +89,24 @@ private:
         ComboDetail,
         Video,
         Arcade,
-        Patches
+        Patches,
+        Choices
     };
     static Page parent_page(Page page);
+    struct Choices {
+        std::uint32_t owner;
+        std::string title;
+        std::vector<std::string> labels;
+        int current;
+        int answer = -1;
+    };
+    MenuNavigation& nav() { return navigation_[static_cast<std::size_t>(*last_drawn_page_)]; }
+    void reset_input();
+    void process_events(bool visible);
+    std::optional<int> choice_row(const char* id, const char* label, float scale,
+                                  const std::vector<std::string>& options, int current,
+                                  bool enabled = true, const char* display = nullptr);
+    void draw_choices(float scale);
 
     void create_ui_context();
     void draw_contents(const OverlayState& state, Actions& actions);
@@ -159,12 +177,13 @@ private:
     bool patches_dirty_notice_ = false;
     Page page_ = Page::Main;
     std::optional<Page> last_drawn_page_;
+    std::array<MenuNavigation, static_cast<std::size_t>(Page::Choices) + 1> navigation_;
+    std::optional<Choices> choices_;
     int player_tab_ = 0;  // 0 = 1P, 1 = 2P
     std::vector<input::DeviceInfo> devices_;
     std::string capture_device_;
     std::uint32_t capture_instance_ = 0;
     int combo_edit_slot_ = 0;  // 0..3 on the combo detail page
-    Target selected_{};
     Target capturing_{};
     float current_scale_ = 0.0f;
     bool reset_menu_input_ = false;

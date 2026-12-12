@@ -1,6 +1,7 @@
 #include "dream/render/ui/overlay.h"
 
 #include <algorithm>
+#include <cstdio>
 
 #include "dream/runtime/i18n.h"
 
@@ -21,27 +22,75 @@ ImGuiOverlay::Page ImGuiOverlay::parent_page(Page page) {
     }
 }
 
+void ImGuiOverlay::reset_input() {
+    event_bytes_.clear();
+    reset_menu_input_ = true;
+}
+
 bool ImGuiOverlay::handle_back() {
     std::lock_guard lock(mutex_);
+    reset_input();
+    if (choices_) {
+        choices_.reset();
+        return true;
+    }
     if (page_ == Page::Main)
         return false;
     page_ = parent_page(page_);
-    selected_ = {};
-    capturing_ = {};
     return true;
 }
 
-void ImGuiOverlay::reset_to_root() {
+void ImGuiOverlay::reopen_menu() {
     std::lock_guard lock(mutex_);
-    page_ = Page::Main;
+    // Tab hides the current page. Returning with Esc is a separate operation.
+    reset_input();
     last_drawn_page_.reset();
-    event_bytes_.clear();
-    reset_menu_input_ = true;
-    selected_ = {};
-    capturing_ = {};
-    patches_dirty_notice_ = false;
     if (!config_path_.empty())
         load_patches_from_file(config_path_);
+}
+
+std::optional<int> ImGuiOverlay::choice_row(const char* id, const char* label, float scale,
+                                            const std::vector<std::string>& options, int current,
+                                            bool enabled, const char* display) {
+    const auto owner = ImGui::GetID(id);
+    const int count = static_cast<int>(options.size());
+    const bool valid = current >= 0 && current < count;
+    std::string value;
+    if (!display) {
+        value = valid ? "< " + options[current] + " >" : "—";
+        display = value.c_str();
+    }
+    const auto row =
+        nav().row(id, label, scale, display, enabled, RowKind::Choice, enabled && count);
+    int next = current;
+    if (choices_ && choices_->owner == owner && choices_->answer >= 0) {
+        // A device can disappear or be remapped while the list is open.
+        if (enabled && choices_->labels == options)
+            next = choices_->answer;
+    } else if (row.delta) {
+        next = valid ? (current + row.delta + count) % count : 0;
+    } else if (row.activate) {
+        choices_ = Choices{owner, label, options, current};
+        navigation_[static_cast<std::size_t>(Page::Choices)].select_on_open(valid ? current : 0);
+    }
+    return next == current ? std::nullopt : std::optional<int>(next);
+}
+
+void ImGuiOverlay::draw_choices(float scale) {
+    draw_centered_text(choices_->title.c_str(), kTitleCol);
+    ImGui::Separator();
+    for (std::size_t i = 0; i < choices_->labels.size(); ++i) {
+        ImGui::PushID(static_cast<int>(i));
+        const bool current = static_cast<int>(i) == choices_->current;
+        if (nav().row("##option", choices_->labels[i].c_str(), scale,
+                      current ? dream::i18n::tr("ui.current") : nullptr, current))
+            choices_->answer = static_cast<int>(i);
+        ImGui::PopID();
+    }
+    ImGui::Separator();
+    if (nav().row("##back", dream::i18n::tr("ui.back"), scale))
+        choices_.reset();
+    draw_centered_text(dream::i18n::tr("ui.choice_hint"), kHintCol);
 }
 
 void ImGuiOverlay::draw_main_page(Actions& actions, float scale) {
@@ -49,33 +98,34 @@ void ImGuiOverlay::draw_main_page(Actions& actions, float scale) {
     ImGui::Separator();
     ImGui::Spacing();
 
-    if (mame_row("##input", dream::i18n::tr("menu.input"), scale, ">")) {
-        selected_ = {};
+    if (nav().row("##input", dream::i18n::tr("menu.input"), scale, ">")) {
         page_ = Page::Input;
     }
-    if (mame_row("##video", dream::i18n::tr("menu.video"), scale, ">"))
+    if (nav().row("##video", dream::i18n::tr("menu.video"), scale, ">"))
         page_ = Page::Video;
     if (!arcade_settings_.empty() &&
-        mame_row("##arcade_settings", dream::i18n::tr("menu.arcade_settings"), scale, ">")) {
-        selected_ = {};
+        nav().row("##arcade_settings", dream::i18n::tr("menu.arcade_settings"), scale, ">")) {
         page_ = Page::Arcade;
     }
-    if (mame_row("##patches", dream::i18n::tr("menu.patches"), scale, ">")) {
+    if (nav().row("##patches", dream::i18n::tr("menu.patches"), scale, ">")) {
         if (!config_path_.empty())
             load_patches_from_file(config_path_);
         page_ = Page::Patches;
     }
 
-    const std::string lang_val = "< " + std::string(dream::i18n::global().language_name()) + " >";
-    bool foc_lang = false;
-    const bool click_lang = mame_row("##language", dream::i18n::tr("menu.language"), scale,
-                                     lang_val.c_str(), false, &foc_lang);
-    const bool prev_lang = foc_lang && ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
-    const bool next_lang = click_lang || (foc_lang && ImGui::IsKeyPressed(ImGuiKey_RightArrow));
-    if (next_lang || prev_lang) {
-        dream::i18n::global().cycle_language(prev_lang ? -1 : 1);
-        arcade_map_.language = dream::i18n::global().language();
-        save_config_toml();
+    auto& catalog = dream::i18n::global();
+    const auto& locales = catalog.locales();
+    std::vector<std::string> languages;
+    int current = 0;
+    for (const auto& locale : locales) {
+        if (locale.code == catalog.language())
+            current = static_cast<int>(languages.size());
+        languages.push_back(locale.name);
+    }
+    if (const auto next =
+            choice_row("##language", dream::i18n::tr("menu.language"), scale, languages, current)) {
+        catalog.set_language(locales[*next].code);
+        arcade_map_.language = catalog.language();
         actions.bindings_changed = true;
     }
 
@@ -83,11 +133,11 @@ void ImGuiOverlay::draw_main_page(Actions& actions, float scale) {
     ImGui::Separator();
     ImGui::Spacing();
 
-    if (mame_row("##resume", dream::i18n::tr("menu.resume"), scale))
+    if (nav().row("##resume", dream::i18n::tr("menu.resume"), scale))
         actions.resume = true;
-    if (mame_row("##restart", dream::i18n::tr("menu.restart"), scale))
+    if (nav().row("##restart", dream::i18n::tr("menu.restart"), scale))
         actions.restart = true;
-    if (mame_row("##exit", dream::i18n::tr("menu.exit"), scale))
+    if (nav().row("##exit", dream::i18n::tr("menu.exit"), scale))
         actions.quit = true;
 
     ImGui::Spacing();
@@ -115,21 +165,25 @@ void ImGuiOverlay::draw_contents(const OverlayState& state, Actions& actions) {
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f),
                                 ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(panel_w, 0.0f), ImGuiCond_Always);
-        if (page_ == Page::Arcade || page_ == Page::GameInput || page_ == Page::SystemInput ||
-            page_ == Page::ComboList || page_ == Page::ComboDetail)
-            ImGui::SetNextWindowSizeConstraints(ImVec2(panel_w, 0.0f),
-                                                ImVec2(panel_w, io.DisplaySize.y * 0.96f));
-
+        ImGui::SetNextWindowSizeConstraints(ImVec2(panel_w, 0.0f),
+                                            ImVec2(panel_w, io.DisplaySize.y * 0.96f));
+        const bool answering = choices_ && choices_->answer >= 0;
+        const Page drawing = choices_ && !answering ? Page::Choices : page_;
+        const bool changed = last_drawn_page_ != drawing;
+        // Separate windows let ImGui preserve the scroll offset of each page.
+        char name[36];
+        std::snprintf(name, sizeof name, "##ArcadeMenu%u", static_cast<unsigned>(drawing));
         constexpr ImGuiWindowFlags kFlags =
             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-            ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
-
-        if (ImGui::Begin("##MameMenu", nullptr, kFlags)) {
-            if (last_drawn_page_ != page_) {
-                last_drawn_page_ = page_;
-                ImGui::SetKeyboardFocusHere();
-            }
-            switch (page_) {
+            ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize |
+            ImGuiWindowFlags_NoNav;
+        if (ImGui::Begin(name, nullptr, kFlags)) {
+            last_drawn_page_ = drawing;
+            nav().begin(is_capturing() || answering || reset_menu_input_, changed);
+            switch (drawing) {
+                case Page::Choices:
+                    draw_choices(scale);
+                    break;
                 case Page::Main:
                     draw_main_page(actions, scale);
                     break;
@@ -158,6 +212,9 @@ void ImGuiOverlay::draw_contents(const OverlayState& state, Actions& actions) {
                     draw_patches_page(actions, scale);
                     break;
             }
+            nav().end();
+            if (answering)
+                choices_.reset();
             if (actions.bindings_changed)
                 save_config_toml();
         }

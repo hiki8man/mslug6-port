@@ -81,6 +81,7 @@ set(_window_sources
   frontend/presenter.cpp
   src/window.cpp
   ui/devices.cpp
+  ui/navigation.cpp
   ui/overlay.cpp
   ui/style.cpp
   ui/widgets.cpp

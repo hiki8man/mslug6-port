@@ -90,6 +90,10 @@ constexpr BuiltinRow kBuiltin[] = {
     {"ui.player", "Player", "玩家", "玩家"},
     {"ui.device", "Input Device", "输入设备", "輸入裝置"},
     {"ui.keyboard", "< Keyboard >", "< 键盘 >", "< 鍵盤 >"},
+    {"ui.keyboard_name", "Keyboard", "键盘", "鍵盤"},
+    {"ui.current", "Current", "当前", "目前"},
+    {"ui.choice_hint", "↑/↓ Select   Enter Apply   Esc Cancel", "↑/↓ 选择   Enter 确认   Esc 取消",
+     "↑/↓ 選擇   Enter 確認   Esc 取消"},
     {"ui.gamepad", "< Gamepad >", "< 手柄 >", "< 手把 >"},
     {"ui.reconnect", " (waiting for reconnect)", "（等待重连）", "（等待重新連線）"},
     {"ui.raw", " (raw)", "（原始输入）", "（原始輸入）"},
@@ -110,8 +114,9 @@ constexpr BuiltinRow kBuiltin[] = {
     {"ui.off", "< OFF >", "< 关 >", "< 關 >"},
     {"ui.capture_hint", "Use the selected device   Esc Cancel", "请操作所选设备进行绑定   Esc 取消",
      "請操作所選裝置進行綁定   Esc 取消"},
-    {"ui.input_hint", "←/→ Switch   Enter Bind   Del Clear   Esc Back",
-     "←/→ 切换   Enter 改键   Del 清除   Esc 返回", "←/→ 切換   Enter 改鍵   Del 清除   Esc 返回"},
+    {"ui.input_hint", "←/→ Switch   Enter Set   Del Clear/Reset   Esc Back",
+     "←/→ 切换   Enter 设置   Del 清除/还原   Esc 返回",
+     "←/→ 切換   Enter 設定   Del 清除/還原   Esc 返回"},
 
     // Combo menu
     {"combo.slot", "Combo {0}", "组合 {0}", "組合 {0}"},
@@ -140,8 +145,8 @@ constexpr BuiltinRow kBuiltin[] = {
     {"video.filter_sprite_xbrz", "xBrz", "xBrz", "xBrz"},
     {"video.crop_448p", "Crop to 448p", "裁剪画面为448p", "裁剪畫面為448p"},
     {"video.crop_448p_locked", "Locked to 480p", "锁定为 480p", "鎖定為 480p"},
-    {"video.hint", "←/→/Enter Toggle   Esc Back", "←/→/Enter 开关   Esc 返回上一级",
-     "←/→/Enter 開關   Esc 返回上一層"},
+    {"video.hint", "←/→ Change   Enter Select   Esc Back", "←/→ 调整   Enter 选择   Esc 返回",
+     "←/→ 調整   Enter 選擇   Esc 返回"},
 
     // Arcade operator settings
     {"arcade.game", "Game", "游戏", "遊戲"},

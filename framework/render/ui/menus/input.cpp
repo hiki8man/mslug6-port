@@ -56,7 +56,7 @@ std::string pretty_key_label(const Binding& b, const input::DeviceInfo* device) 
     return b.label();
 }
 
-// mame_row draws its value against the right edge. Clip long USB names at a UTF-8 boundary,
+// The menu draws its value against the right edge. Clip long USB names at a UTF-8 boundary,
 // leaving space for both the label and a disconnected device's status.
 std::string fit_value(std::string value, const char* label, float scale, const char* suffix = "") {
     const float available = ImGui::GetContentRegionAvail().x - 32.0f * scale -
@@ -71,10 +71,6 @@ std::string fit_value(std::string value, const char* label, float scale, const c
         value += "...";
     }
     return value + suffix;
-}
-
-bool clear_pressed() {
-    return ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace);
 }
 
 std::string format_combo_mask(std::uint8_t mask) {
@@ -103,6 +99,9 @@ void ImGuiOverlay::sync_arcade_input(const ArcadeInputMap& map) {
 
 void ImGuiOverlay::sync_devices(const std::vector<input::DeviceInfo>& devices) {
     std::lock_guard lock(mutex_);
+    if (choices_ &&
+        (page_ == Page::SystemInput || page_ == Page::GameInput || page_ == Page::ComboList))
+        choices_.reset();
     devices_ = devices;
 }
 
@@ -143,6 +142,7 @@ void ImGuiOverlay::finish_capture(const Binding& captured, bool cancelled) {
         save_config_toml();
     }
     capturing_ = {};
+    reset_input();
 }
 
 void ImGuiOverlay::draw_input_page(float scale) {
@@ -150,16 +150,16 @@ void ImGuiOverlay::draw_input_page(float scale) {
     ImGui::Separator();
     ImGui::Spacing();
 
-    if (mame_row("##sys_input", dream::i18n::tr("menu.sys_input"), scale, ">"))
+    if (nav().row("##sys_input", dream::i18n::tr("menu.sys_input"), scale, ">"))
         page_ = Page::SystemInput;
-    if (mame_row("##game_input", dream::i18n::tr("menu.game_input"), scale, ">"))
+    if (nav().row("##game_input", dream::i18n::tr("menu.game_input"), scale, ">"))
         page_ = Page::GameInput;
-    if (mame_row("##combo_input", dream::i18n::tr("menu.combo_input"), scale, ">"))
+    if (nav().row("##combo_input", dream::i18n::tr("menu.combo_input"), scale, ">"))
         page_ = Page::ComboList;
 
     ImGui::Spacing();
     ImGui::Separator();
-    if (mame_row("##input_back", dream::i18n::tr("ui.back"), scale))
+    if (nav().row("##input_back", dream::i18n::tr("ui.back"), scale))
         page_ = parent_page(page_);
 }
 
@@ -172,7 +172,7 @@ void ImGuiOverlay::begin_or_toggle_capture(const Target& target, Actions& action
     const int slot = page_ == Page::SystemInput ? kSystemSlot : player_tab_;
     if (!device_available(slot))
         return;
-    selected_ = target;
+    reset_input();
     if (capturing_ == target) {
         capturing_ = {};
         actions.cancel_capture = true;
@@ -187,11 +187,10 @@ void ImGuiOverlay::begin_or_toggle_capture(const Target& target, Actions& action
 
 void ImGuiOverlay::draw_device_selector(Actions& actions, float scale, bool system) {
     if (!system) {
-        bool focused = false;
-        const bool clicked = mame_row("##player", dream::i18n::tr("ui.player"), scale,
-                                      player_tab_ == 0 ? "< 1P >" : "< 2P >", true, &focused);
-        if (!is_capturing() && (clicked || (focused && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
-                                                        ImGui::IsKeyPressed(ImGuiKey_RightArrow)))))
+        if (nav()
+                .row("##player", dream::i18n::tr("ui.player"), scale,
+                     player_tab_ == 0 ? "< 1P >" : "< 2P >", true, RowKind::Toggle)
+                .delta)
             player_tab_ = 1 - player_tab_;
     }
     const int slot = system ? kSystemSlot : player_tab_;
@@ -214,26 +213,22 @@ void ImGuiOverlay::draw_device_selector(Actions& actions, float scale, bool syst
         suffix += " >";
         value = fit_value("< " + name.substr(0, ordinal), label, scale, suffix.c_str());
     }
-    bool focused = false;
-    const bool clicked = mame_row("##device", label, scale, value.c_str(), true, &focused);
-    const bool prev = focused && ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
-    const bool next = clicked || (focused && ImGui::IsKeyPressed(ImGuiKey_RightArrow));
-    if (!is_capturing() && (prev || next)) {
-        // Keyboard is always shareable. Keep a disconnected profile selected until explicitly
-        // changed, but skip it and the other player's device when cycling connected inputs.
-        std::vector<const input::DeviceInfo*> choices{nullptr};
-        int pos = key.empty() ? 0 : -1;
-        for (const auto& d : devices_) {
-            if (!system && d.key == arcade_map_.selected_device[1 - slot])
-                continue;
-            if (&d == active)
-                pos = static_cast<int>(choices.size());
-            choices.push_back(&d);
-        }
-        const int count = static_cast<int>(choices.size());
-        const auto* picked = choices[pos < 0 ? 0 : (pos + (prev ? -1 : 1) + count) % count];
-        if ((picked != active || pos < 0) &&
-            arcade_map_.select_device(slot, picked ? picked->key : "", picked ? picked->name : "",
+    // Do not retain pointers in the chooser. Resolve the selected entry against
+    // the current snapshots, and discard the list entirely after hot-plug.
+    std::vector<const input::DeviceInfo*> devices{nullptr};
+    std::vector<std::string> labels{dream::i18n::tr("ui.keyboard_name")};
+    int pos = key.empty() ? 0 : -1;
+    for (const auto& d : devices_) {
+        if (!system && d.key == arcade_map_.selected_device[1 - slot])
+            continue;
+        if (&d == active)
+            pos = static_cast<int>(devices.size());
+        devices.push_back(&d);
+        labels.push_back(d.name + (d.raw ? dream::i18n::tr("ui.raw") : ""));
+    }
+    if (const auto next = choice_row("##device", label, scale, labels, pos, true, value.c_str())) {
+        const auto* picked = devices[*next];
+        if (arcade_map_.select_device(slot, picked ? picked->key : "", picked ? picked->name : "",
                                       picked && picked->raw))
             actions.bindings_changed = true;
     }
@@ -263,17 +258,15 @@ void ImGuiOverlay::draw_binding_row(ArcadeAction act, int slot, Actions& actions
     }
     const char* label = arcade_action_label(act);
     value = fit_value(std::move(value), label, scale);
-    const bool enabled = (!pad || device) && (!is_capturing() || is_cap);
-    bool focused = false;
-    ImGui::BeginDisabled(!enabled);
     const std::string id = std::string("##") + arcade_action_key(act);
-    if (mame_row(id.c_str(), label, scale, value.c_str(), is_cap, &focused))
+    const auto row = nav().row(id.c_str(), label, scale, value.c_str(), is_cap, RowKind::Binding,
+                               !pad || device);
+    if (row.activate)
         begin_or_toggle_capture(tgt, actions);
-    if (enabled && focused && !is_capturing() && clear_pressed()) {
-        arcade_map_.clear_device_binding(act, pad);
+    if (row.clear) {
+        arcade_map_.toggle_default_binding(act, pad);
         actions.bindings_changed = true;
     }
-    ImGui::EndDisabled();
 }
 
 void ImGuiOverlay::draw_system_input_page(Actions& actions, float scale) {
@@ -293,28 +286,26 @@ void ImGuiOverlay::draw_system_input_page(Actions& actions, float scale) {
     if (!is_pad) {
         ImGui::Spacing();
         ImGui::Separator();
-        ImGui::BeginDisabled();
-        mame_row("##fullscreen", dream::i18n::tr("ui.fullscreen"), scale, "F11 / Alt + Enter");
-        mame_row("##capture", dream::i18n::tr("ui.frame_capture"), scale, "Ctrl + F11");
-        ImGui::EndDisabled();
+        nav().row("##fullscreen", dream::i18n::tr("ui.fullscreen"), scale, "F11 / Alt + Enter",
+                  false, RowKind::Disabled);
+        nav().row("##capture", dream::i18n::tr("ui.frame_capture"), scale, "Ctrl + F11", false,
+                  RowKind::Disabled);
     }
 
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
 
-    ImGui::BeginDisabled(is_capturing() || !device_available(kSystemSlot));
-    if (mame_row("##sys_reset", dream::i18n::tr("ui.reset_default"), scale)) {
+    if (nav().row("##sys_reset", dream::i18n::tr("ui.reset_default"), scale, nullptr, false,
+                  RowKind::Action, device_available(kSystemSlot))) {
         arcade_map_.reset_system_defaults(is_pad);
         actions.bindings_changed = true;
     }
-    ImGui::EndDisabled();
-    if (mame_row("##sys_back", dream::i18n::tr("ui.back"), scale)) {
+    if (nav().row("##sys_back", dream::i18n::tr("ui.back"), scale)) {
         if (is_capturing()) {
             capturing_ = {};
             actions.cancel_capture = true;
         }
-        selected_ = {};
         page_ = parent_page(page_);
     }
 
@@ -353,18 +344,16 @@ void ImGuiOverlay::draw_game_input_page(Actions& actions, float scale) {
     ImGui::Separator();
     ImGui::Spacing();
 
-    ImGui::BeginDisabled(is_capturing() || !device_available(player_tab_));
-    if (mame_row("##game_reset", dream::i18n::tr("ui.reset_default"), scale)) {
+    if (nav().row("##game_reset", dream::i18n::tr("ui.reset_default"), scale, nullptr, false,
+                  RowKind::Action, device_available(player_tab_))) {
         arcade_map_.reset_player_defaults(player_tab_, is_pad);
         actions.bindings_changed = true;
     }
-    ImGui::EndDisabled();
-    if (mame_row("##game_back", dream::i18n::tr("ui.back"), scale)) {
+    if (nav().row("##game_back", dream::i18n::tr("ui.back"), scale)) {
         if (is_capturing()) {
             capturing_ = {};
             actions.cancel_capture = true;
         }
-        selected_ = {};
         page_ = parent_page(page_);
     }
 
@@ -384,7 +373,6 @@ void ImGuiOverlay::draw_combo_list_page(Actions& actions, float scale) {
     const bool is_pad = !arcade_map_.selected_device[player_tab_].empty();
     const auto* device = active_device(player_tab_);
     const bool available = !is_pad || device;
-    ImGui::BeginDisabled(!available);
     for (unsigned c = 0; c < kComboSlotCount; ++c) {
         auto& slot = arcade_map_.combos[static_cast<std::size_t>(player_tab_)][c];
         const Binding& cur_b = is_pad ? slot.pad : slot.kbd;
@@ -404,14 +392,13 @@ void ImGuiOverlay::draw_combo_list_page(Actions& actions, float scale) {
         char id[24];
         std::snprintf(id, sizeof id, "##combo_slot_%u", c);
         const std::string label = dream::i18n::format("combo.slot", {std::to_string(c + 1)});
-        bool focused = false;
-        if (mame_row(id, label.c_str(), scale, summary.c_str(), cur_b.bound() && !mask_str.empty(),
-                     &focused)) {
+        const auto row = nav().row(id, label.c_str(), scale, summary.c_str(),
+                                   cur_b.bound() && !mask_str.empty(), RowKind::Action, available);
+        if (row.activate) {
             combo_edit_slot_ = static_cast<int>(c);
-            selected_ = {};
             page_ = Page::ComboDetail;
         }
-        if (available && focused && clear_pressed()) {
+        if (row.clear) {
             (is_pad ? slot.pad : slot.kbd) = {};
             slot.mask = 0;
             actions.bindings_changed = true;
@@ -422,12 +409,12 @@ void ImGuiOverlay::draw_combo_list_page(Actions& actions, float scale) {
     ImGui::Separator();
     ImGui::Spacing();
 
-    if (mame_row("##combo_reset", dream::i18n::tr("ui.reset_default"), scale)) {
+    if (nav().row("##combo_reset", dream::i18n::tr("ui.reset_default"), scale, nullptr, false,
+                  RowKind::Action, available)) {
         arcade_map_.reset_combo_defaults(player_tab_, is_pad);
         actions.bindings_changed = true;
     }
-    ImGui::EndDisabled();
-    if (mame_row("##combo_back", dream::i18n::tr("ui.back"), scale)) {
+    if (nav().row("##combo_back", dream::i18n::tr("ui.back"), scale)) {
         page_ = parent_page(page_);
     }
 
@@ -462,12 +449,11 @@ void ImGuiOverlay::draw_combo_detail_page(Actions& actions, float scale) {
 
     const std::string key_str =
         is_cap ? dream::i18n::tr("ui.press_key") : pretty_key_label(cur_b, device);
-    bool trig_foc = false;
-    if (mame_row("##combo_trig", dream::i18n::tr("combo.trigger_key"), scale, key_str.c_str(),
-                 is_cap || cur_b.bound(), &trig_foc)) {
+    const auto trigger = nav().row("##combo_trig", dream::i18n::tr("combo.trigger_key"), scale,
+                                   key_str.c_str(), is_cap || cur_b.bound(), RowKind::Binding);
+    if (trigger.activate)
         begin_or_toggle_capture(tgt, actions);
-    }
-    if (trig_foc && !is_capturing() && clear_pressed()) {
+    if (trigger.clear) {
         if (is_pad)
             slot.pad = Binding{};
         else
@@ -479,19 +465,15 @@ void ImGuiOverlay::draw_combo_detail_page(Actions& actions, float scale) {
     ImGui::Separator();
     ImGui::Spacing();
 
-    ImGui::BeginDisabled(is_capturing());
     for (unsigned b = 0; b < 6; ++b) {
         const bool on = (slot.mask & (1u << b)) != 0;
         char id[24];
         std::snprintf(id, sizeof id, "##combo_btn_%u", b);
         const std::string label = dream::i18n::format("combo.button", {std::to_string(b + 1)});
-        bool foc = false;
-        const bool clicked =
-            mame_row(id, label.c_str(), scale,
-                     on ? dream::i18n::tr("ui.on") : dream::i18n::tr("ui.off"), on, &foc);
-        if (clicked || (!is_capturing() && foc &&
-                        (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
-                         ImGui::IsKeyPressed(ImGuiKey_RightArrow)))) {
+        if (nav()
+                .row(id, label.c_str(), scale,
+                     on ? dream::i18n::tr("ui.on") : dream::i18n::tr("ui.off"), on, RowKind::Toggle)
+                .delta) {
             slot.mask ^= static_cast<std::uint8_t>(1u << b);
             actions.bindings_changed = true;
         }
@@ -501,7 +483,7 @@ void ImGuiOverlay::draw_combo_detail_page(Actions& actions, float scale) {
     ImGui::Separator();
     ImGui::Spacing();
 
-    if (mame_row("##combo_clear_this", dream::i18n::tr("combo.clear"), scale)) {
+    if (nav().row("##combo_clear_this", dream::i18n::tr("combo.clear"), scale)) {
         if (is_capturing()) {
             capturing_ = {};
             actions.cancel_capture = true;
@@ -513,13 +495,11 @@ void ImGuiOverlay::draw_combo_detail_page(Actions& actions, float scale) {
         slot.mask = 0;
         actions.bindings_changed = true;
     }
-    ImGui::EndDisabled();
-    if (mame_row("##combo_detail_back", dream::i18n::tr("ui.back"), scale)) {
+    if (nav().row("##combo_detail_back", dream::i18n::tr("ui.back"), scale)) {
         if (is_capturing()) {
             capturing_ = {};
             actions.cancel_capture = true;
         }
-        selected_ = {};
         page_ = Page::ComboList;
     }
 

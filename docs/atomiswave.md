@@ -64,6 +64,16 @@ image it can also read the adjacent legacy `save/` directory and persist later w
 
 ## Inputs
 
+Press **Tab** to hide or restore the menu at the same row and scroll position. **Esc** cancels
+an assignment or choice, goes back one level, or returns to the game from the main menu.
+Up and Down wrap around the list and skip unavailable rows. Home and End jump to either end,
+and Page Up and Page Down move by a screen. Left and Right adjust values. Hold them to repeat
+numeric adjustments, or press Enter to open a list of choices or toggle a switch.
+
+Press Enter on a binding to record input from the selected device. Delete or Backspace clears
+that binding. Press it again to restore the default, if there is one. Clearing the keyboard
+menu shortcut restores Tab immediately so the menu remains accessible.
+
 Cart titles read the controllers through Maple and the active-low coin switch through the board
 window at `0x600280`. The game's Test menu assigns actions to the numbered buttons.
 
