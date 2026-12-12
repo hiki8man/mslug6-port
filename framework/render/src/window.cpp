@@ -9,6 +9,7 @@
 #include <SDL3/SDL.h>
 
 #include "window_shortcuts.h"
+#include "input/controller_db.h"
 #ifdef DREAM_WITH_VULKAN
 #include "dream/render/vk/swapchain.h"
 #endif
@@ -75,6 +76,8 @@ bool Window::create(const char* title, int width, int height, bool want_validati
     gamepads_initialized_ = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
     if (!gamepads_initialized_)
         SDL_ClearError();
+    else
+        input::supplement_controller_mappings();
     video_initialized_ = SDL_InitSubSystem(SDL_INIT_VIDEO);
     if (!video_initialized_) {
         error_ = std::string("SDL_Init: ") + SDL_GetError();
