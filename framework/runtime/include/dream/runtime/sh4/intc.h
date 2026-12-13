@@ -39,6 +39,8 @@ struct Selected {
 
 class Intc final : public mem::MmioHandler {
 public:
+    void capture(Checkpoint& slot);
+
     static constexpr std::uint32_t kBase = 0xFFD00000u;
 
     void set_pending(Irq irq, bool pending) noexcept;

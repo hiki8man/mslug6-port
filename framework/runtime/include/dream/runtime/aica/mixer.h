@@ -14,6 +14,10 @@
 #include <cstdint>
 #include <functional>
 
+namespace dream {
+class Checkpoint;
+}
+
 namespace dream::aica {
 
 class Mixer {
@@ -23,6 +27,7 @@ public:
     Mixer(const Mixer&) = delete;
     Mixer& operator=(const Mixer&) = delete;
     void reset();
+    void capture(Checkpoint& slot);
 
     // A write landed in channel `channel`'s 0x80-byte slot at byte offset `reg` (size 1 or 2).
     void channel_reg_written(unsigned channel, unsigned reg, unsigned size);

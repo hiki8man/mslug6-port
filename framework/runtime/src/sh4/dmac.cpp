@@ -1,6 +1,13 @@
 #include "dream/runtime/sh4/dmac.h"
 
+#include "dream/runtime/checkpoint.h"
+
 namespace dream::sh4 {
+
+void Dmac::capture(Checkpoint& slot) {
+    slot.bytes(ch_, sizeof ch_);
+    slot.keep(dmaor_);
+}
 
 void Dmac::reset() noexcept {
     for (auto& c : ch_) c = {};

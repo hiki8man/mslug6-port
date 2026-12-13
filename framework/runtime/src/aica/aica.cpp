@@ -2,6 +2,8 @@
 // aica_if.cpp; GPL-2.0, ADR 1).
 #include "dream/runtime/aica/aica.h"
 
+#include "dream/runtime/checkpoint.h"
+
 namespace dream::aica {
 
 namespace {
@@ -32,6 +34,14 @@ void Aica::reset() {
     arm.reset();
     arm.set_enabled(false);
     mixer.reset();
+}
+
+void Aica::capture(Checkpoint& slot) {
+    // Wave RAM and the sample event belong to DcMemory and Scheduler respectively.
+    slot.bytes(regs_.data(), regs_.size());
+    slot.keep(timer_step_, timer_left_, last_left, last_right);
+    arm.capture(slot);
+    mixer.capture(slot);
 }
 
 void Aica::set16(std::uint32_t offset, std::uint32_t value) noexcept {

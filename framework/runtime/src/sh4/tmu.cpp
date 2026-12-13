@@ -2,7 +2,19 @@
 
 #include <algorithm>
 
+#include "dream/runtime/checkpoint.h"
+
 namespace dream::sh4 {
+
+void Tmu::capture(Checkpoint& slot) {
+    slot.bytes(tcor_, sizeof tcor_);
+    slot.bytes(tcr_mode_, sizeof tcr_mode_);
+    slot.bytes(tcr_, sizeof tcr_);
+    slot.keep(tstr_, tocr_);
+    slot.bytes(shift_, sizeof shift_);
+    slot.bytes(running_, sizeof running_);
+    slot.bytes(base_, sizeof base_);
+}
 
 Tmu::Tmu(sched::Scheduler& sched, Intc& intc) : sched_(sched), intc_(intc) {
     for (unsigned ch = 0; ch < 3; ++ch)

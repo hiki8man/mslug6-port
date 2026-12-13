@@ -9,6 +9,10 @@
 #include <string>
 #include <vector>
 
+namespace dream {
+class Checkpoint;
+}
+
 namespace dream::sched {
 
 constexpr std::uint64_t kSh4Clock = 200'000'000;
@@ -20,6 +24,7 @@ using Callback = std::function<void(std::uint64_t now, std::uint64_t late)>;
 
 class Scheduler {
 public:
+    void capture(Checkpoint& slot);
     int add(std::string name, Callback cb);
     // Arms the event `cycles` from now; 0 runs it on the next advance; kNever disarms.
     void request(int id, std::uint64_t cycles);

@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "dream/runtime/checkpoint.h"
+
 namespace dream::aica {
 
 namespace {
@@ -35,6 +37,13 @@ constexpr BitsSet kBitsSet{};
 }  // namespace
 
 Arm7::Arm7(ArmBus& bus) noexcept : bus_(bus) {}
+
+void Arm7::capture(Checkpoint& slot) {
+    slot.bytes(r_, sizeof(r_));
+    slot.keep(n_flag_, z_flag_, c_flag_, v_flag_, irq_enable_, fiq_enable_, enabled_, mode_,
+              ticks_);
+    slot.keep(aica_interr_, e68k_out_, aica_reg_l_, e68k_reg_l_, e68k_reg_m_);
+}
 
 template <typename T>
 T Arm7::read(std::uint32_t addr) {

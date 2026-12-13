@@ -41,6 +41,8 @@ public:
     void reset();
     // Installs this system as the ABI hook target (one system at a time).
     void install();
+    // Called on the emulation thread at a guest dispatch boundary outside exception delivery.
+    void capture(Checkpoint& slot);
 
     void on_poll(sh4::Ctx& c, ::dream::Memory& m) override;
     void on_trapa(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t imm) override;

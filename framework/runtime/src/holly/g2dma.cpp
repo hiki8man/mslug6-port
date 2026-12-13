@@ -1,7 +1,13 @@
 // G2 bus DMA; see g2dma.h.
 #include "dream/runtime/holly/g2dma.h"
 
+#include "dream/runtime/checkpoint.h"
+
 namespace dream::holly {
+
+void G2Dma::capture(Checkpoint& slot) {
+    slot.keep(regs_);
+}
 
 namespace {
 constexpr Irq kDoneIrq[G2Dma::kChannels] = {Irq::AicaDma, Irq::Ext1Dma, Irq::Ext2Dma, Irq::DevDma};

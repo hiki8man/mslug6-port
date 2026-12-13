@@ -14,6 +14,8 @@ namespace dream::sh4 {
 
 class Tmu final : public mem::MmioHandler {
 public:
+    void capture(Checkpoint& slot);
+
     static constexpr std::uint32_t kBase = 0xFFD80000u;
     static constexpr std::uint32_t kEnd = 0xFFD80030u;
 

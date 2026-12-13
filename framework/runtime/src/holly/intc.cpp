@@ -3,7 +3,14 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "dream/runtime/checkpoint.h"
+
 namespace dream::holly {
+
+void Intc::capture(Checkpoint& slot) {
+    slot.keep(istnrm, istext, isterr, iml2nrm, iml2ext, iml2err, iml4nrm, iml4ext, iml4err, iml6nrm,
+              iml6ext, iml6err);
+}
 
 namespace {
 // DREAM_IRQ_STATS=1: count raises per interrupt source and print them at exit. A title that stalls

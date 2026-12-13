@@ -1,6 +1,13 @@
 #include "dream/runtime/pvr/spg.h"
 
+#include "dream/runtime/checkpoint.h"
+
 namespace dream::pvr {
+
+void Spg::capture(Checkpoint& slot) {
+    slot.keep(spg_hblank_int, spg_vblank_int, spg_control, spg_hblank, spg_load, spg_vblank,
+              spg_width, vclk_full_, line_cycles_, scanline_, vsync_, fieldnum_, frames_);
+}
 
 Spg::Spg(sched::Scheduler& sched, holly::Intc& holly) : sched_(sched), holly_(holly) {
     event_ = sched_.add("spg-line", [this](std::uint64_t, std::uint64_t) { on_line(); });

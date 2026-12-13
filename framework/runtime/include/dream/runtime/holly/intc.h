@@ -56,6 +56,8 @@ enum class Irq : unsigned {
 
 class Intc final : public mem::MmioHandler {
 public:
+    void capture(Checkpoint& slot);
+
     static constexpr std::uint32_t kBase = 0x005F6900u;
     static constexpr std::uint32_t kEnd = 0x005F6940u;
 

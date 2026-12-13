@@ -26,6 +26,8 @@ enum GdcStatus : std::int32_t {
 
 class Bios {
 public:
+    void capture(Checkpoint& slot);
+
     static constexpr std::uint32_t kVecSystem = 0x8C0000B0, kVecFont = 0x8C0000B4,
                                    kVecFlash = 0x8C0000B8, kVecGd = 0x8C0000BC,
                                    kVecGd2 = 0x8C0000C0, kVecMisc = 0x8C0000E0;

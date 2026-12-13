@@ -18,6 +18,8 @@ namespace dream::holly {
 
 class G2Dma final : public mem::MmioHandler {
 public:
+    void capture(Checkpoint& slot);
+
     static constexpr std::uint32_t kBase = 0x005F7800u, kEnd = 0x005F7900u;
     static constexpr unsigned kChannels = 4;  // AICA, EXT1, EXT2, DEV
     // Per-channel register offsets

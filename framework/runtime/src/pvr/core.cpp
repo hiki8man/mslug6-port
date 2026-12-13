@@ -4,6 +4,8 @@
 #include <cstring>
 #include <unordered_map>
 
+#include "dream/runtime/checkpoint.h"
+
 namespace dream::pvr {
 
 // The TA stream is a running stream keyed by the guest's ISP parameter buffer base (TA_ISP_BASE /
@@ -67,6 +69,10 @@ bool Ta::vertex_is_64(std::uint32_t pcw) noexcept {
     if (!pcw_texture(pcw))
         return false;
     return pcw_col_type(pcw) == 1 || pcw_volume(pcw);  // vertex types 5, 6, 11..14
+}
+
+void Ta::capture(Checkpoint& slot) {
+    slot.keep(lists, current_list, stream, state_, pending_v64_);
 }
 
 void Ta::reset() noexcept {
@@ -186,6 +192,13 @@ Core::Core(sched::Scheduler& sched, holly::Intc& holly, Spg& spg, mem::DcMemory&
         holly_.raise(irqs[list]);
     };
     reset();
+}
+
+void Core::capture(Checkpoint& slot) {
+    // TA_LIST_INIT can have switched banks before STARTRENDER consumes the previous list.
+    ta.capture(slot);
+    slot.keep(isp_bank(this), regs_, yuv_mb_, yuv_fill_, yuv_index_, fifo_fill_, seen_ta_data_);
+    slot.bytes(fifo_buf_, sizeof fifo_buf_);
 }
 
 void Core::reset() {

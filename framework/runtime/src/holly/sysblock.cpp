@@ -1,6 +1,12 @@
 #include "dream/runtime/holly/sysblock.h"
 
+#include "dream/runtime/checkpoint.h"
+
 namespace dream::holly {
+
+void SysBlock::capture(Checkpoint& slot) {
+    slot.keep(regs_);
+}
 
 SysBlock::SysBlock(sh4::Dmac& dmac, Intc& holly, mem::DcMemory& memory, pvr::Core& pvr)
     : dmac_(dmac), holly_(holly), memory_(memory), pvr_(pvr) {

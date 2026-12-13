@@ -8,8 +8,10 @@
 #include <utility>
 #include <vector>
 
+#include "dream/runtime/checkpoint.h"
 #include "dream/runtime/sh4/abi.h"
 #include "dream/runtime/sh4/deferred_rte.h"
+#include "dream/runtime/sh4/dispatch.h"
 #ifdef DREAM_DEV_INTERPRETER
 #include "dream/runtime/devinterp/replay.h"
 #endif
@@ -280,6 +282,11 @@ void resume_at(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
 
 namespace {
 thread_local DeferredRte g_deferred_rte;
+struct IdleHistory {
+    std::uint32_t spc = 0, sp = 0;
+    unsigned repeat = 0;
+};
+thread_local IdleHistory g_idle;
 
 struct DeferredRteScope;
 thread_local DeferredRteScope* g_deferred_rte_scope = nullptr;
@@ -315,7 +322,7 @@ bool resume_with_rte_scope(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
 }
 
 template <typename Start>
-void run_guest_impl(Ctx& c, ::dream::Memory& m, Start start) {
+void run_guest_impl(Ctx& c, ::dream::Memory& m, Start start, const DispatchHook* hook = nullptr) {
     const std::uint32_t stop_pr = c.pr;
     std::uint32_t pc = 0;
     bool resumed = false;
@@ -327,6 +334,8 @@ void run_guest_impl(Ctx& c, ::dream::Memory& m, Start start) {
             }
             // After a non-local return the host stack no longer mirrors the guest's: every return
             // comes back here and continues at PR.
+            if (hook)
+                (*hook)(pc);
             if (resume_with_rte_scope(c, m, pc)) {
                 pc = c.pc;
                 if (pc == stop_pr)
@@ -366,6 +375,16 @@ void run_guest(Ctx& c, ::dream::Memory& m, std::uint32_t entry) {
 
 void run_guest(Ctx& c, ::dream::Memory& m, GuestFn entry) {
     run_guest_impl(c, m, [&] { entry(c, m); });
+}
+
+void run_with_dispatch(Ctx& c, Memory& memory, std::uint32_t entry, const DispatchHook& hook) {
+    run_guest_impl(c, memory, [&] { call_indirect(c, memory, entry); }, hook ? &hook : nullptr);
+}
+
+void capture_dispatch(Checkpoint& slot) {
+    // No DeferredRteScope is active here. The guard still belongs to this boot.
+    slot.keep(g_idle, g_deferred_rte);
+    slot.on_restore(flush_fn_cache);
 }
 
 void call_indirect_slow(Ctx& c, ::dream::Memory& m, std::uint32_t target) {
@@ -444,15 +463,11 @@ bool rte(Ctx& c, ::dream::Memory& m) {
         // spinning during NOW LOADING), advance cycles straight to
         // the next scheduled hardware event instead of burning millions of host cycles spinning.
         if (g_idle_skip && !unwind) {
-            static thread_local std::uint32_t last_spc = 0, last_sp = 0;
-            static thread_local unsigned repeat = 0;
-            if (c.spc == last_spc && c.r[15] == last_sp) {
-                if (++repeat >= 4 && c.cycles < c.next_event)
+            if (c.spc == g_idle.spc && c.r[15] == g_idle.sp) {
+                if (++g_idle.repeat >= 4 && c.cycles < c.next_event)
                     c.cycles = c.next_event;
             } else {
-                last_spc = c.spc;
-                last_sp = c.r[15];
-                repeat = 0;
+                g_idle = {c.spc, c.r[15], 0};
             }
         }
         auto* scope = g_deferred_rte_scope;

@@ -39,6 +39,7 @@ struct ListStats {
 // Parameter parser: 32-byte chunks in, list statistics and end-of-list events out.
 class Ta {
 public:
+    void capture(Checkpoint& slot);
     void reset() noexcept;
     void feed(const std::uint32_t words[8]);
     std::function<void(unsigned list)> on_list_end;
@@ -78,6 +79,7 @@ public:
                                    kTaNextOpbInit = 0x164;
 
     Core(sched::Scheduler& sched, holly::Intc& holly, Spg& spg, mem::DcMemory& memory);
+    void capture(Checkpoint& slot);
     void reset();
 
     std::uint32_t read(std::uint32_t addr, unsigned size) override;

@@ -5,9 +5,13 @@
 #include <cstring>
 #include <type_traits>
 
+#include "dream/runtime/checkpoint.h"
+
 namespace dream::mem {
 
 namespace {
+unsigned g_utlb_last_hit = 0;
+
 // 4 KB page dirty bitmap for the 8 MB VRAM (2048 pages = 32 x 64-bit words).
 // Updated on every CPU store, store-queue flush, and CH2 DMA write into VRAM so the
 // renderer's TextureCache can invalidate only the overwritten ranges.
@@ -34,6 +38,34 @@ void mark_vram_dirty_range(std::uint32_t begin, std::uint32_t end) noexcept {
     if (begin >= limit)
         return;
     for (auto at = begin & ~0xFFFu; at < limit; at += 4096u) mark_vram_dirty_page(at);
+}
+
+void RegisterFile::capture(Checkpoint& slot) {
+    slot.keep(regs_);
+}
+
+void Utlb::capture(Checkpoint& slot) {
+    slot.bytes(addr_, sizeof addr_);
+    slot.bytes(data1_, sizeof data1_);
+    slot.bytes(data2_, sizeof data2_);
+    slot.keep(g_utlb_last_hit);
+}
+
+void DcMemory::capture(Checkpoint& slot) {
+    // Restore in place. The SH-4 fast path, sound chips and BIOS hold addresses in these banks.
+    slot.bytes(ram_.get(), kRamSize);
+    slot.bytes(vram_.get(), kVramSize);
+    slot.bytes(aram_.get(), kAramSize);
+    slot.bytes(bios_.get(), kBiosSize);
+    slot.bytes(flash_.get(), kFlashSize);
+    slot.bytes(ocram_.get(), kOcramSize);
+    slot.bytes(sq_, sizeof sq_);
+    slot.bytes(qacr_, sizeof qacr_);
+    slot.bytes(ccn_, sizeof ccn_);
+    slot.keep(tra, expevt, intevt);
+    utlb_.capture(slot);
+    // Restoring bytes bypasses the normal store paths. No cached page from a later frame is valid.
+    slot.on_restore([] { mark_vram_dirty_range(0, kVramSize); });
 }
 
 // ---- FaultLog ----------------------------------------------------------------------------------
@@ -119,7 +151,7 @@ bool Utlb::translate(std::uint32_t va, std::uint32_t& pa) const noexcept {
     static constexpr std::uint32_t kPageMask[4] = {0xFFFFFC00u, 0xFFFFF000u, 0xFFFF0000u,
                                                    0xFFF00000u};  // 1 KB, 4 KB, 64 KB, 1 MB
     // Consecutive store-queue bursts almost always stay within the same 64 KB / 1 MB UTLB page.
-    static unsigned last_hit = 0;
+    auto& last_hit = g_utlb_last_hit;
     {
         const std::uint32_t d = data1_[last_hit];
         if (d & kValid) {

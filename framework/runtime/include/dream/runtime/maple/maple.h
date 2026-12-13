@@ -165,6 +165,8 @@ private:
 
 class Bus final : public mem::MmioHandler {
 public:
+    void capture(Checkpoint& slot);
+
     static constexpr std::uint32_t kBase = 0x005F6C00u, kEnd = 0x005F6D00u;
     static constexpr unsigned kPorts = 4;
 

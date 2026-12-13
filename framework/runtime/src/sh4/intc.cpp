@@ -1,6 +1,12 @@
 #include "dream/runtime/sh4/intc.h"
 
+#include "dream/runtime/checkpoint.h"
+
 namespace dream::sh4 {
+
+void Intc::capture(Checkpoint& slot) {
+    slot.keep(ipra, iprb, iprc, icr, pending_);
+}
 
 void Intc::set_pending(Irq irq, bool p) noexcept {
     const std::uint32_t bit = 1u << static_cast<unsigned>(irq);

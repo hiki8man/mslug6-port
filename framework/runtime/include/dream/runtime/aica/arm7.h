@@ -7,6 +7,10 @@
 
 #include <cstdint>
 
+namespace dream {
+class Checkpoint;
+}
+
 namespace dream::aica {
 
 // What the ARM7 sees: 2 MB of sound RAM mirrored through 0x007FFFFF and the AICA registers at
@@ -75,6 +79,7 @@ public:
     explicit Arm7(ArmBus& bus) noexcept;
 
     void reset();
+    void capture(Checkpoint& slot);
     // ARMRST: releasing the core from reset resets it first; holding it stops execution.
     void set_enabled(bool on);
     bool enabled() const noexcept { return enabled_; }

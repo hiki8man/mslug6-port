@@ -19,6 +19,8 @@ namespace dream::holly {
 
 class SysBlock final : public mem::MmioHandler {
 public:
+    void capture(Checkpoint& slot);
+
     static constexpr std::uint32_t kBase = 0x005F6800u, kEnd = 0x005F6900u;
     // Register offsets
     static constexpr std::uint32_t kC2dStat = 0x00, kC2dLen = 0x04, kC2dSt = 0x08, kSdStaw = 0x10,

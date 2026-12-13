@@ -1,5 +1,6 @@
 #include <vector>
 
+#include "dream/runtime/checkpoint.h"
 #include "dream/runtime/sh4/ops.h"
 #include "dream/runtime/system.h"
 
@@ -30,6 +31,59 @@ TEST_CASE("scheduler: events run in deadline order and may re-arm") {
     CHECK(!s.armed(a));
     s.cancel(b);
     CHECK(s.next_deadline() == sched::kNever);
+}
+
+TEST_CASE("checkpoint: repeated restores rewind memory, queued stores and live device deadlines") {
+    System sys;
+    auto& m = sys.memory;
+    m.write32(0xF6000000u, 0xE0100100u);
+    m.write32(0xF7000000u, 0x0C1001BEu);
+    m.write32(0xFF000010u, 1u);
+    m.sq_write32(0xE0100000u, 0xA531u);
+    m.write32(0x8C100000u, 0x1234u);
+    m.vram()[10] = 41;
+    m.aram()[12] = 42;
+    auto* ram = m.ram();
+    sys.ctx.r[1] = 37;
+    const auto timer = sh4::Tmu::kBase;
+    m.write32(timer + 0x0C, 99);
+    m.write16(timer + 0x10, 0x20);
+    m.write8(timer + 4, 1);
+    sys.sched.advance(16);
+    Checkpoint slot;
+    sys.capture(slot);
+
+    // Register after saving so restoring cannot use stale callback or event addresses.
+    int vblanks = 0;
+    sys.spg.on_vblank_out = [&] { ++vblanks; };
+    const auto late = sys.sched.add("late", [](auto, auto) {});
+    for (int pass = 1; pass <= 2; ++pass) {
+        m.utlb().invalidate();
+        m.sq_write32(0xE0100000u, 0);
+        m.vram()[10] = m.aram()[12] = 0;
+        sys.ctx.r[1] = 0;
+        sh4::write_fpscr(sys.ctx, 0);
+        sys.sched.request(late, 100);
+        slot.restore();
+        CHECK(sys.ctx.r[1] == 37u);
+        CHECK(fenv::current() == fenv::from_fpscr(fenv::kKatanaDefaultFpscr));
+        CHECK(m.ram() == ram);
+        CHECK(m.vram()[10] == 41);
+        CHECK(m.aram()[12] == 42);
+        CHECK(m.read32(0x8C100000u) == 0x1234u);
+        m.sq_flush(0xE0100000u);
+        CHECK(m.read32(0x8C100000u) == 0xA531u);
+        CHECK(sys.sched.now() == 16u);
+        CHECK_FALSE(sys.sched.armed(late));
+        CHECK_FALSE(sys.intc.pending(sh4::Irq::Tmu0));
+        sys.sched.advance_to(1600);
+        CHECK(sys.intc.pending(sh4::Irq::Tmu0));
+        CHECK_FALSE(sys.holly.raised(holly::Irq::VBlankOut));
+        sys.sched.advance_to(sys.spg.frame_cycles());
+        CHECK(sys.spg.frames() == 1u);
+        CHECK(sys.holly.raised(holly::Irq::VBlankOut));
+        CHECK(vblanks == pass);
+    }
 }
 
 TEST_CASE("intc: selection honours priorities, IMASK and BL") {

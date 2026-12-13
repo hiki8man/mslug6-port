@@ -14,6 +14,10 @@
 
 #include "dream/runtime/memory.h"
 
+namespace dream {
+class Checkpoint;
+}
+
 namespace dream::mem {
 
 // A device on the bus. Sizes are 1, 2 or 4; 64-bit accesses arrive as two 32-bit ones.
@@ -33,6 +37,7 @@ public:
 class RegisterFile final : public MmioHandler {
 public:
     RegisterFile(std::uint32_t base, std::uint32_t words) : base_(base), regs_(words, 0) {}
+    void capture(Checkpoint& slot);
     std::uint32_t read(std::uint32_t addr, unsigned size) override {
         const std::uint32_t i = (addr - base_) >> 2;
         if (i >= regs_.size())
@@ -86,6 +91,7 @@ public:
     // The physical address a valid entry maps va to, or false when none does.
     bool translate(std::uint32_t va, std::uint32_t& pa) const noexcept;
     void invalidate() noexcept;  // MMUCR.TI
+    void capture(Checkpoint& slot);
     // Address-array writes with the associative bit set, which compare instead of index. Not
     // modelled; counted so a title that relies on them shows up.
     std::uint64_t associative_writes = 0;
@@ -129,6 +135,7 @@ public:
     static constexpr std::uint32_t kOcramSize = 8u << 10;
 
     DcMemory();
+    void capture(Checkpoint& slot);
 
     std::uint8_t* ram() noexcept { return ram_.get(); }
     std::uint8_t* vram() noexcept { return vram_.get(); }

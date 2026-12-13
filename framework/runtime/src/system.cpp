@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "dream/runtime/checkpoint.h"
+#include "dream/runtime/fenv.h"
 #include "dream/runtime/hle/bios.h"
 #include "dream/runtime/sh4/ops.h"
 #ifdef DREAM_DEV_INTERPRETER
@@ -24,6 +26,18 @@ System::System() : tmu(sched, intc), holly(intc), spg(sched, holly) {
 System::~System() {
     if (sh4::hooks() == this)
         sh4::set_hooks(nullptr);
+}
+
+void System::capture(Checkpoint& slot) {
+    slot.keep(ctx);
+    memory.capture(slot);
+    sched.capture(slot);
+    intc.capture(slot);
+    tmu.capture(slot);
+    holly.capture(slot);
+    spg.capture(slot);
+    // The register banks are already in their captured order. Only reapply the host FP mode.
+    slot.on_restore([this] { fenv::apply(fenv::from_fpscr(ctx.fpscr)); });
 }
 
 void System::reset() {

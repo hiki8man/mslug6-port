@@ -15,6 +15,8 @@ namespace dream::pvr {
 
 class Spg final : public mem::MmioHandler {
 public:
+    void capture(Checkpoint& slot);
+
     static constexpr std::uint32_t kPvrBase = 0x005F8000u;
     static constexpr std::uint32_t kRegLo = kPvrBase + 0xC8, kRegHi = kPvrBase + 0xE4;
     static constexpr std::uint32_t kStatus = kPvrBase + 0x10C;

@@ -5,10 +5,16 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "dream/runtime/checkpoint.h"
 #include "dream/runtime/sh4/abi.h"
 #include "dream/runtime/sh4/ops.h"
 
 namespace dream::hle {
+
+void Bios::capture(Checkpoint& slot) {
+    // Flash storage belongs to DcMemory. Only the pending command is local to this device.
+    slot.keep(gd_);
+}
 
 // Guest time a syscall costs. The real BIOS entry runs a few hundred instructions before it
 // answers; games calibrate their polling loops against that (Crazy Taxi retries a GD-ROM status

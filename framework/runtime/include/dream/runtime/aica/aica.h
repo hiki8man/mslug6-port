@@ -37,6 +37,7 @@ public:
 
     Aica(sched::Scheduler& sched, holly::Intc& holly, mem::DcMemory& memory);
     void reset();
+    void capture(Checkpoint& slot);
 
     // SH-4 side (mem::MmioHandler)
     std::uint32_t read(std::uint32_t addr, unsigned size) override;

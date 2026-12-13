@@ -1,10 +1,12 @@
 // AICA sound generation (WP2.5 second half): a looping 16-bit PCM channel keyed on through the
 // registers produces output that follows the envelope, a noise channel produces output, the DSP
 // idles on an empty programme, and the mix is deterministic.
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 
 #include "dream/runtime/aica/aica.h"
+#include "dream/runtime/checkpoint.h"
 #include "dream/runtime/system.h"
 
 #include "doctest.h"
@@ -157,6 +159,39 @@ TEST_CASE("mixer: the CPUs and DSP share the DSP data registers") {
     r.w(0x3400, 1u << 9);  // read TEMP[1] after the DSP's ring counter advances
     r.aica.sample_tick();
     CHECK(read(0x4580) == 0);
+}
+
+TEST_CASE("aica: loading a checkpoint twice resumes the exact stream and timer phase") {
+    Rig r;
+    r.program_channel(0x1000, 64, /*noise=*/true);
+    r.w(0x1C, 0x5C07);  // enable pitch and amplitude modulation
+    r.w(A::kTimerA, 0x04E0);
+    r.w(0x43FC, 0x3678);  // high bits of DSP TEMP[127]
+    r.key_on();
+    for (int i = 0; i < 257; ++i) r.aica.sample_tick();
+    r.aica.arm.set_reg(8, 0x12345678u);
+    dream::Checkpoint slot;
+    r.aica.capture(slot);
+    const auto play = [&] {
+        std::array<std::int16_t, 527> samples{};
+        for (auto& sample : samples) {
+            r.aica.sample_tick();
+            sample = r.aica.last_left;
+        }
+        return samples;
+    };
+    const auto expected = play();
+    const auto timer = r.aica.reg16(A::kTimerA);
+    REQUIRE(expected != decltype(expected){});
+    for (int i = 0; i < 2; ++i) {
+        r.aica.reset();
+        r.aica.arm.set_reg(8, 0);
+        slot.restore();
+        CHECK(r.aica.arm.reg(8) == 0x12345678u);
+        CHECK(r.aica.read(A::kRegBase + 0x43FC, 2) == 0x3678u);
+        CHECK(play() == expected);
+        CHECK(r.aica.reg16(A::kTimerA) == timer);
+    }
 }
 
 TEST_CASE("mixer: identical inputs give identical output") {

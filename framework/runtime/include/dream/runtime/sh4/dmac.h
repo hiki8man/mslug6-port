@@ -14,6 +14,8 @@ namespace dream::sh4 {
 
 class Dmac final : public mem::MmioHandler {
 public:
+    void capture(Checkpoint& slot);
+
     static constexpr std::uint32_t kBase = 0xFFA00000u, kEnd = 0xFFA00044u;
     static constexpr std::uint32_t kSar = 0x00, kDar = 0x04, kTcr = 0x08, kChcr = 0x0C,
                                    kChannelStride = 0x10, kDmaor = 0x40;

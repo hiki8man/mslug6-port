@@ -1,5 +1,6 @@
 #include <vector>
 
+#include "dream/runtime/checkpoint.h"
 #include "dream/runtime/pvr/core.h"
 #include "dream/runtime/system.h"
 
@@ -117,6 +118,35 @@ TEST_CASE("pvr: 64-byte headers and vertices, sprites and modifier volumes are s
     r.list_init();
     CHECK(r.core.ta.stream.empty());
     CHECK(r.core.ta.lists[pvr::kOpaque].polygons == 0);
+}
+
+TEST_CASE("checkpoint: restore both TA banks and continue a half-submitted sprite") {
+    Rig r;
+    auto& m = r.sys.memory;
+    m.write32(0xA05F8128u, 0x100000u);
+    r.list_init();
+    r.chunk(Rig::pcw(pvr::kEndOfList, pvr::kOpaque));
+    m.write32(0xA05F8128u, 0x200000u);
+    r.list_init();
+    r.chunk(Rig::pcw(pvr::kSprite, pvr::kTranslucent));
+    r.chunk(Rig::pcw(pvr::kVertex, 0, 0, true));
+    Checkpoint slot;
+    r.core.capture(slot);
+    std::vector<std::size_t> draws;
+    r.core.on_render = [&](const auto& words) { draws.push_back(words.size()); };
+    for (int pass = 0; pass < 2; ++pass) {
+        r.core.reset();
+        slot.restore();
+        m.write32(0xA05F8020u, 0x100000u);
+        m.write32(0xA05F8014u, 1u);
+        r.chunk(0u);  // Second half of a 64-byte vertex, not the end of the list.
+        CHECK(r.core.ta.current_list == pvr::kTranslucent);
+        r.chunk(Rig::pcw(pvr::kEndOfList, pvr::kTranslucent));
+        m.write32(0xA05F8020u, 0x200000u);
+        m.write32(0xA05F8014u, 1u);
+    }
+    const std::vector<std::size_t> expected{8, 32, 8, 32};
+    CHECK(draws == expected);
 }
 
 TEST_CASE("pvr: STARTRENDER completes on the clock; texture and frame-buffer paths are tracked") {

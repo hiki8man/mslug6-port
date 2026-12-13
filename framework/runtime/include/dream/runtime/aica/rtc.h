@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <optional>
 
+#include "dream/runtime/checkpoint.h"
 #include "dream/runtime/mem/dc_memory.h"
 
 namespace dream::aica {
@@ -20,6 +21,7 @@ public:
 
     explicit Rtc(std::uint32_t seconds) noexcept : seconds_(seconds) {}
 
+    void capture(Checkpoint& slot) { slot.keep(seconds_, enable_, last_host_seconds_); }
     std::uint32_t seconds() const noexcept { return seconds_; }
     void tick() noexcept { ++seconds_; }
 

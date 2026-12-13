@@ -8,6 +8,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "dream/runtime/checkpoint.h"
+
 namespace dream::aica {
 
 namespace {
@@ -810,6 +812,27 @@ Mixer::Mixer(std::uint8_t* regs, std::uint8_t* aram) noexcept
     : regs_(regs), aram_(aram), chans_(nullptr) {
     chans_ = new Channel[64];
     reset();
+}
+
+void Mixer::capture(Checkpoint& slot) {
+    slot.keep(active_mask_, dsp_);
+    for (int i = 0; i < 64; ++i) {
+        auto& c = chans_[i];
+        slot.keep(c.SA, c.CA, c.step, c.update_rate, c.s0, c.s1, c.loop, c.adpcm, c.noise_state);
+        slot.keep(c.VolMix.DLAtt, c.VolMix.DRAtt, c.VolMix.DSPAtt, c.AEG, c.FEG, c.enabled);
+        auto& l = c.lfo;
+        slot.keep(l.counter, l.start_value, l.state, l.alfo, l.alfo_shft, l.plfo_step, l.alfoType,
+                  l.plfoType);
+    }
+    // Registers are already restored. Rebind derived pointers without a key-on or an LFO reset.
+    slot.on_restore([this] {
+        for (int i = 0; i < 64; ++i) {
+            auto& c = chans_[i];
+            c.update_stream_step();
+            c.update_dsp_mix();
+            c.lfo.plfo_scale = kPlfoScales[c.ccd->PLFOS];
+        }
+    });
 }
 
 void Mixer::channels_init() {

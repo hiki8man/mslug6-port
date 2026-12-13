@@ -2,7 +2,22 @@
 
 #include <utility>
 
+#include "dream/runtime/checkpoint.h"
+
 namespace dream::sched {
+
+void Scheduler::capture(Checkpoint& slot) {
+    // IDs are append-only. Preserve exact absolute deadlines and the installed callbacks, even
+    // when a later registration has moved the vector since capture.
+    std::vector<std::uint64_t> deadlines;
+    deadlines.reserve(events_.size());
+    for (const auto& event : events_) deadlines.push_back(event.deadline);
+    slot.keep(now_);
+    slot.on_restore([this, deadlines = std::move(deadlines)] {
+        for (std::size_t i = 0; i < events_.size(); ++i)
+            events_[i].deadline = i < deadlines.size() ? deadlines[i] : kNever;
+    });
+}
 
 int Scheduler::add(std::string name, Callback cb) {
     events_.push_back(Event{std::move(name), std::move(cb), kNever});

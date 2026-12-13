@@ -6,7 +6,15 @@
 #include <filesystem>
 #include <fstream>
 
+#include "dream/runtime/checkpoint.h"
+
 namespace dream::maple {
+
+void Bus::capture(Checkpoint& slot) {
+    // A transfer already submitted by the guest must complete with its original reply.
+    slot.keep(mdstar, mdtsel, mden, mdst, msys, mshtcl, mdapro, mmsel, out_,
+              trigger_pending_reset_);
+}
 namespace {
 inline std::uint32_t bswap32(std::uint32_t v) noexcept {
     return (v >> 24) | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | (v << 24);
