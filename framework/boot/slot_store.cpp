@@ -1,0 +1,320 @@
+#include "boot/slot_store.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <exception>
+#include <fstream>
+#include <string>
+#include <utility>
+
+#include <miniz.h>
+
+namespace dream::boot {
+namespace {
+namespace fs = std::filesystem;
+
+// AWSTATE\0, version, identity (u64), machine and video lengths (raw, packed),
+// CRC32 over all preceding header bytes and both zlib streams. All words LE.
+using Header = std::array<std::uint8_t, 40>;
+constexpr std::array<std::uint8_t, 8> kMagic{'A', 'W', 'S', 'T', 'A', 'T', 'E', 0};
+constexpr std::uint32_t kVersion = 1;
+constexpr std::uint32_t kMachineLimit = 64u << 20;
+constexpr std::uint32_t kVideoLimit = 128u << 20;
+
+void put(Header& header, unsigned offset, std::uint32_t value) {
+    for (unsigned i = 0; i < 4; ++i)
+        header[offset + i] = static_cast<std::uint8_t>(value >> (8 * i));
+}
+
+std::uint32_t get(const Header& header, unsigned offset) {
+    std::uint32_t value = 0;
+    for (unsigned i = 0; i < 4; ++i)
+        value |= static_cast<std::uint32_t>(header[offset + i]) << (8 * i);
+    return value;
+}
+
+std::uint32_t checksum(const Header& header, const SlotBytes& machine, const SlotBytes& video) {
+    auto crc = mz_crc32(MZ_CRC32_INIT, header.data(), 36);
+    crc = mz_crc32(crc, machine.data(), machine.size());
+    return static_cast<std::uint32_t>(mz_crc32(crc, video.data(), video.size()));
+}
+
+bool pack(const SlotBytes& bytes, SlotBytes& packed) {
+    const auto size = static_cast<mz_ulong>(bytes.size());
+    mz_ulong length = mz_compressBound(size);
+    packed.resize(length);
+    if (mz_compress2(packed.data(), &length, bytes.data(), size, 1) != MZ_OK)
+        return false;
+    packed.resize(length);
+    return true;
+}
+
+SlotData unpack(const SlotBytes& packed, std::uint32_t raw) {
+    auto bytes = std::make_shared<SlotBytes>(raw);
+    mz_ulong length = raw;
+    auto used = static_cast<mz_ulong>(packed.size());
+    if (mz_uncompress2(bytes->data(), &length, packed.data(), &used) != MZ_OK || length != raw ||
+        used != packed.size())
+        return {};
+    return bytes;
+}
+
+template <class Write>
+bool write_atomic(const fs::path& path, Write write) {
+    fs::create_directories(path.parent_path());
+    auto temporary = path;
+    temporary += ".";
+    temporary += std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    temporary += ".tmp";
+    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+    if (!out)
+        return false;
+    write(out);
+    out.close();
+    std::error_code ec;
+    if (out) {
+        fs::rename(temporary, path, ec);
+        if (!ec)
+            return true;
+    }
+    fs::remove(temporary, ec);
+    return false;
+}
+
+bool write_image(const fs::path& path, std::uint64_t identity, const SlotImage& image) {
+    SlotBytes machine, video;
+    if (!pack(*image.machine, machine) || !pack(*image.video, video))
+        return false;
+    Header header{};
+    std::copy(kMagic.begin(), kMagic.end(), header.begin());
+    put(header, 8, kVersion);
+    put(header, 12, static_cast<std::uint32_t>(identity));
+    put(header, 16, static_cast<std::uint32_t>(identity >> 32));
+    put(header, 20, static_cast<std::uint32_t>(image.machine->size()));
+    put(header, 24, static_cast<std::uint32_t>(machine.size()));
+    put(header, 28, static_cast<std::uint32_t>(image.video->size()));
+    put(header, 32, static_cast<std::uint32_t>(video.size()));
+    put(header, 36, checksum(header, machine, video));
+
+    return write_atomic(path, [&](std::ofstream& out) {
+        out.write(reinterpret_cast<const char*>(header.data()), header.size());
+        out.write(reinterpret_cast<const char*>(machine.data()),
+                  static_cast<std::streamsize>(machine.size()));
+        out.write(reinterpret_cast<const char*>(video.data()),
+                  static_cast<std::streamsize>(video.size()));
+    });
+}
+
+bool valid_sizes(std::uint32_t raw, std::uint32_t packed, std::uint32_t limit) {
+    return raw && raw <= limit && packed && packed <= mz_compressBound(raw);
+}
+
+SlotResult read_image(const fs::path& path, std::uint64_t identity, SlotImage& image) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in)
+        return !fs::exists(path) ? SlotResult::Empty : SlotResult::Failed;
+    const auto length = in.tellg();
+    in.seekg(0);
+    Header header{};
+    if (!in.read(reinterpret_cast<char*>(header.data()), header.size()) ||
+        !std::equal(kMagic.begin(), kMagic.end(), header.begin()))
+        return SlotResult::Failed;
+    const auto stored = get(header, 12) | (static_cast<std::uint64_t>(get(header, 16)) << 32);
+    if (get(header, 8) != kVersion || stored != identity)
+        return SlotResult::Incompatible;
+
+    const auto machine_size = get(header, 20), machine_packed = get(header, 24);
+    const auto video_size = get(header, 28), video_packed = get(header, 32);
+    if (!valid_sizes(machine_size, machine_packed, kMachineLimit) ||
+        !valid_sizes(video_size, video_packed, kVideoLimit) ||
+        length != static_cast<std::streamoff>(header.size() + machine_packed + video_packed))
+        return SlotResult::Failed;
+    SlotBytes machine(machine_packed), video(video_packed);
+    if (!in.read(reinterpret_cast<char*>(machine.data()), machine_packed) ||
+        !in.read(reinterpret_cast<char*>(video.data()), video_packed) ||
+        checksum(header, machine, video) != get(header, 36))
+        return SlotResult::Failed;
+    SlotImage next{unpack(machine, machine_size), unpack(video, video_size)};
+    if (!next.machine || !next.video)
+        return SlotResult::Failed;
+    image = std::move(next);
+    return SlotResult::Saved;
+}
+
+}  // namespace
+
+SlotStore::SlotStore(fs::path directory, std::uint64_t identity)
+    : directory_(std::move(directory)), identity_(identity) {
+    std::ifstream in(directory_ / "current", std::ios::binary);
+    char digit = 0;
+    if (in.get(digit) && digit >= '1' && digit <= '9' &&
+        in.peek() == std::ifstream::traits_type::eof())
+        current_ = static_cast<unsigned>(digit - '0');
+}
+
+SlotStore::~SlotStore() {
+    finish();
+}
+
+fs::path SlotStore::path(unsigned number) const {
+    return directory_ / ("slot" + std::to_string(number) + ".state");
+}
+
+bool SlotStore::start_writer() {
+    if (closing_ || directory_.empty())
+        return false;
+    if (!writer_.joinable()) {
+        try {
+            writer_ = std::thread(&SlotStore::run, this);
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool SlotStore::select(unsigned number) {
+    if (!valid_slot(number))
+        return false;
+    std::lock_guard lock(mutex_);
+    if (closing_)
+        return false;
+    if (current_ == number)
+        return true;
+    if (!start_writer())
+        return false;
+    current_ = number;
+    selection_pending_ = true;
+    selection_failed_ = false;
+    ready_.notify_one();
+    return true;
+}
+
+SlotInfo SlotStore::info(unsigned number) {
+    if (!valid_slot(number))
+        return {SlotInfo::Unavailable};
+    {
+        std::lock_guard lock(mutex_);
+        const auto& entry = slots_[number - 1];
+        if (entry.image.machine)
+            return {entry.failed ? SlotInfo::Memory : SlotInfo::Saving};
+    }
+    std::error_code ec;
+    const auto modified = fs::last_write_time(path(number), ec);
+    if (ec)
+        return {ec == std::errc::no_such_file_or_directory ? SlotInfo::Empty
+                                                           : SlotInfo::Unavailable};
+    return {SlotInfo::Disk, modified};
+}
+
+bool SlotStore::save(unsigned number, SlotImage image) {
+    if (!valid_slot(number) || !image.machine || !image.video || image.machine->empty() ||
+        image.video->empty() || image.machine->size() > kMachineLimit ||
+        image.video->size() > kVideoLimit)
+        return false;
+    std::lock_guard lock(mutex_);
+    if (!start_writer())
+        return false;
+    auto& entry = slots_[number - 1];
+    if (!entry.queued) {
+        queue_.push_back(number);
+        entry.queued = true;
+    }
+    entry.image = std::move(image);
+    entry.failed = false;
+    entry.result = SlotResult::None;
+    ready_.notify_one();
+    return true;
+}
+
+SlotCompletion SlotStore::poll() {
+    std::lock_guard lock(mutex_);
+    if (std::exchange(selection_failed_, false))
+        return {SlotResult::Failed, 0};
+    for (unsigned i = 0; i < slots_.size(); ++i) {
+        auto& result = slots_[i].result;
+        if (result != SlotResult::None)
+            return {std::exchange(result, SlotResult::None), i + 1};
+    }
+    return {};
+}
+
+void SlotStore::run() {
+    for (;;) {
+        SlotImage image;
+        unsigned number;
+        bool selecting;
+        {
+            std::unique_lock lock(mutex_);
+            ready_.wait(lock, [&] { return closing_ || selection_pending_ || !queue_.empty(); });
+            selecting = std::exchange(selection_pending_, false);
+            if (selecting) {
+                number = current_;
+            } else {
+                if (queue_.empty())
+                    return;
+                number = queue_.front();
+                queue_.pop_front();
+                auto& entry = slots_[number - 1];
+                entry.queued = false;
+                image = entry.image;
+            }
+        }
+        bool saved = false;
+        try {
+            if (selecting) {
+                saved = write_atomic(directory_ / "current", [number](std::ofstream& out) {
+                    out.put(static_cast<char>('0' + number));
+                });
+            } else {
+                saved = write_image(path(number), identity_, image);
+            }
+        } catch (const std::exception&) {
+            // Report errors through poll(). Keep the last good file intact.
+        }
+        std::lock_guard lock(mutex_);
+        if (selecting) {
+            selection_failed_ = !saved && !selection_pending_;
+        } else {
+            auto& entry = slots_[number - 1];
+            // A newer snapshot may have arrived while this one was being compressed.
+            if (!entry.queued) {
+                if (saved)
+                    entry.image = {};
+                entry.failed = !saved;
+                entry.result = saved ? SlotResult::Saved : SlotResult::Failed;
+            }
+        }
+    }
+}
+
+SlotResult SlotStore::load(unsigned number, SlotImage& image) {
+    if (!valid_slot(number))
+        return SlotResult::Failed;
+    {
+        std::lock_guard lock(mutex_);
+        const auto& pending = slots_[number - 1].image;
+        if (pending.machine) {
+            image = pending;
+            return SlotResult::Saved;
+        }
+    }
+    try {
+        return read_image(path(number), identity_, image);
+    } catch (const std::exception&) {
+        return SlotResult::Failed;
+    }
+}
+
+void SlotStore::finish() {
+    {
+        std::lock_guard lock(mutex_);
+        closing_ = true;
+    }
+    ready_.notify_one();
+    if (writer_.joinable())
+        writer_.join();
+}
+
+}  // namespace dream::boot

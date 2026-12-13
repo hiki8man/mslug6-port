@@ -9,6 +9,8 @@
 game/extracted/
 game/nvram/
 game/save/
+*.state
+*.state.*.tmp
 game/gen/
 game/bindings.txt
 game/suggested.toml

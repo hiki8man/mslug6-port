@@ -1,0 +1,194 @@
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+#include "boot/slot_store.h"
+#include "doctest.h"
+
+namespace {
+namespace fs = std::filesystem;
+using namespace dream::boot;
+constexpr std::uint64_t kIdentity = 0x123456789abcdef0ull;
+
+struct TestSlot {
+    fs::path dir = fs::temp_directory_path() /
+                   ("dream-slot-" +
+                    std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::path path = dir / "states" / "slot1.state";
+
+    TestSlot() { REQUIRE(fs::create_directory(dir)); }
+    ~TestSlot() {
+        std::error_code ec;
+        for (unsigned i = 1; i <= kSlotCount; ++i)
+            fs::remove(path.parent_path() / ("slot" + std::to_string(i) + ".state"), ec);
+        fs::remove(path.parent_path() / "current", ec);
+        fs::remove(path.parent_path(), ec);
+        fs::remove(dir, ec);
+    }
+};
+
+SlotImage make_image(std::uint8_t tag) {
+    auto machine = std::make_shared<SlotBytes>(512 * 1024, tag);
+    auto video = std::make_shared<SlotBytes>(2048, 0);
+    video->back() = tag;
+    return {machine, video};
+}
+
+TEST_CASE("state file: save, replace and reopen after the writer shuts down") {
+    TestSlot file;
+    SlotImage loaded;
+    const auto last = make_image(31);
+    {
+        SlotStore writer(file.path.parent_path(), kIdentity);
+        CHECK(writer.load(1, loaded) == SlotResult::Empty);
+        CHECK(writer.poll().result == SlotResult::None);
+        REQUIRE(writer.save(1, make_image(1)));
+        REQUIRE(writer.load(1, loaded) == SlotResult::Saved);
+        CHECK(loaded.machine->front() == 1);
+        for (std::uint8_t i = 2; i < 31; ++i) REQUIRE(writer.save(1, make_image(i)));
+        REQUIRE(writer.save(1, last));
+        writer.finish();
+        const auto done = writer.poll();
+        CHECK(done.result == SlotResult::Saved);
+        CHECK(done.number == 1);
+        CHECK(writer.poll().result == SlotResult::None);
+        CHECK(fs::file_size(file.path) < loaded.machine->size());
+    }
+    SlotStore reader(file.path.parent_path(), kIdentity);
+    REQUIRE(reader.load(1, loaded) == SlotResult::Saved);
+    CHECK(*loaded.machine == *last.machine);
+    CHECK(*loaded.video == *last.video);
+    CHECK_FALSE(reader.save(1, {last.machine, {}}));
+    reader.finish();
+    CHECK_FALSE(reader.save(1, last));
+    for (const auto& entry : fs::directory_iterator(file.path.parent_path()))
+        CHECK(entry.path() == file.path);
+}
+
+TEST_CASE("state slots: repeated saves coalesce per number and all nine survive restart") {
+    TestSlot file;
+    SlotImage loaded;
+    {
+        SlotStore store(file.path.parent_path(), kIdentity);
+        CHECK(store.current() == 1);
+        CHECK(store.info(9).kind == SlotInfo::Empty);
+        CHECK_FALSE(store.select(0));
+        CHECK_FALSE(store.select(10));
+        CHECK_FALSE(store.save(0, make_image(11)));
+        CHECK(store.load(10, loaded) == SlotResult::Failed);
+        for (unsigned round = 0; round < 3; ++round) {
+            for (unsigned n = 1; n <= kSlotCount; ++n) {
+                REQUIRE(store.select(n));
+                const auto tag = static_cast<std::uint8_t>(n + round * 10);
+                REQUIRE(store.save(n, make_image(tag)));
+                REQUIRE(store.select(adjacent_slot(n, true)));
+                REQUIRE(store.load(n, loaded) == SlotResult::Saved);
+                CHECK(loaded.machine->front() == tag);
+                CHECK(loaded.video->back() == tag);
+            }
+        }
+        REQUIRE(store.select(7));
+        store.finish();
+        for (unsigned n = 1; n <= kSlotCount; ++n) {
+            auto completed = store.poll();
+            CHECK(completed.number == n);
+            CHECK(completed.result == SlotResult::Saved);
+        }
+        CHECK(store.poll().result == SlotResult::None);
+    }
+    SlotStore reader(file.path.parent_path(), kIdentity);
+    REQUIRE(reader.current() == 7);
+    CHECK(adjacent_slot(1, false) == 9);
+    CHECK(adjacent_slot(9, true) == 1);
+    for (unsigned n = 1; n <= kSlotCount; ++n) {
+        CHECK(reader.info(n).kind == SlotInfo::Disk);
+        REQUIRE(reader.load(n, loaded) == SlotResult::Saved);
+        CHECK(loaded.machine->front() == n + 20);
+        CHECK(loaded.video->back() == n + 20);
+    }
+}
+
+TEST_CASE(
+    "state slots: selection alone creates no snapshot and invalid selection falls back to one") {
+    TestSlot file;
+    const auto dir = file.path.parent_path();
+    {
+        SlotStore store(dir, kIdentity);
+        REQUIRE(store.select(9));
+    }
+    CHECK_FALSE(fs::exists(file.path));
+    CHECK_FALSE(fs::exists(dir / "slot9.state"));
+    CHECK(SlotStore(dir, kIdentity).current() == 9);
+    for (const char* invalid : {"", "0", "10", "9x", "x"}) {
+        std::ofstream(dir / "current", std::ios::binary) << invalid;
+        CHECK(SlotStore(dir, kIdentity).current() == 1);
+    }
+}
+
+TEST_CASE("state file: wrong version, wrong game and invalid lengths never replace the output") {
+    TestSlot file;
+    SlotStore store(file.path.parent_path(), kIdentity);
+    REQUIRE(store.save(1, make_image(12)));
+    store.finish();
+    REQUIRE(store.poll().result == SlotResult::Saved);
+    const auto original = make_image(20);
+    SlotImage output = original;
+    SlotStore other(file.path.parent_path(), kIdentity ^ (1ull << 60));
+    CHECK(other.load(1, output) == SlotResult::Incompatible);
+    SlotBytes bytes(static_cast<std::size_t>(fs::file_size(file.path)));
+    REQUIRE(bytes.size() > 40);
+    {
+        std::ifstream in(file.path, std::ios::binary);
+        in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        REQUIRE(in.good());
+    }
+    auto check_bad = [&](SlotBytes broken, SlotResult expected) {
+        std::ofstream out(file.path, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(broken.data()),
+                  static_cast<std::streamsize>(broken.size()));
+        out.close();
+        REQUIRE(out.good());
+        CHECK(store.load(1, output) == expected);
+        CHECK(output.machine == original.machine);
+        CHECK(output.video == original.video);
+    };
+    auto bad = bytes;
+    bad[8] = 2;
+    check_bad(bad, SlotResult::Incompatible);
+    bad = bytes;
+    bad[23] = 0xff;  // oversized raw length
+    check_bad(bad, SlotResult::Failed);
+    bad = bytes;
+    bad[40] ^= 1;
+    check_bad(bad, SlotResult::Failed);
+    bad = bytes;
+    bad.back() ^= 1;
+    check_bad(bad, SlotResult::Failed);
+    bad = bytes;
+    bad.push_back(0);
+    check_bad(bad, SlotResult::Failed);
+    bad.resize(bytes.size() - 1);
+    check_bad(bad, SlotResult::Failed);
+    bad.resize(8);
+    check_bad(bad, SlotResult::Failed);
+}
+
+TEST_CASE(
+    "state file: failed replacement leaves the destination intact and removes the temp file") {
+    TestSlot file;
+    REQUIRE(fs::create_directories(file.path));
+    SlotStore writer(file.path.parent_path(), kIdentity);
+    REQUIRE(writer.save(1, make_image(2)));
+    writer.finish();
+    CHECK(writer.poll().result == SlotResult::Failed);
+    CHECK(writer.info(1).kind == SlotInfo::Memory);
+    SlotImage loaded;
+    REQUIRE(writer.load(1, loaded) == SlotResult::Saved);
+    CHECK(loaded.machine->front() == 2);
+    CHECK(writer.load(2, loaded) == SlotResult::Empty);
+    CHECK(fs::is_directory(file.path));
+    for (const auto& entry : fs::directory_iterator(file.path.parent_path()))
+        CHECK(entry.path() == file.path);
+}
+}  // namespace
