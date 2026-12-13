@@ -109,11 +109,11 @@ TEST_CASE_FIXTURE(Fixture, "short menu taps survive one poll without also reachi
     CHECK(menu_events == 0);
 
     auto map = ArcadeInputMap::defaults();
-    map.set_device_binding(ArcadeAction::SysMenu, false, {BindSource::Key, "F7"});
+    map.set_device_binding(ArcadeAction::SysMenu, false, {BindSource::Key, "F6"});
     window.set_arcade_input(map);
     tap(SDL_SCANCODE_TAB);
     CHECK_FALSE(window.arcade_pressed(ArcadeAction::SysMenu));
-    tap(SDL_SCANCODE_F7);
+    tap(SDL_SCANCODE_F6);
     CHECK(window.arcade_pressed(ArcadeAction::SysMenu));
 
     window.begin_capture();
@@ -123,6 +123,25 @@ TEST_CASE_FIXTURE(Fixture, "short menu taps survive one poll without also reachi
     REQUIRE(window.take_capture(binding, cancelled));
     CHECK(cancelled);
     CHECK_FALSE(window.pressed(Control::Back));
+}
+
+TEST_CASE_FIXTURE(Fixture, "memory slot keys are single taps outside menus and binding capture") {
+    tap(SDL_SCANCODE_F7);
+    CHECK(window.pressed(Control::QuickSave));
+    CHECK_FALSE(window.pressed(Control::QuickLoad));
+    key(SDL_SCANCODE_F7, SDL_KMOD_NONE, true, true);
+    CHECK_FALSE(window.pressed(Control::QuickSave));
+    tap(SDL_SCANCODE_F8);
+    CHECK(window.pressed(Control::QuickLoad));
+    key(SDL_SCANCODE_F8, SDL_KMOD_LALT);
+    CHECK_FALSE(window.pressed(Control::QuickLoad));
+    menu_open = true;
+    tap(SDL_SCANCODE_F7);
+    CHECK_FALSE(window.pressed(Control::QuickSave));
+    window.begin_capture();
+    tap(SDL_SCANCODE_F8);
+    CHECK(window.capturing());
+    CHECK_FALSE(window.pressed(Control::QuickLoad));
 }
 
 TEST_CASE_FIXTURE(Fixture, "menu directions share one hold across keyboard and gamepad") {

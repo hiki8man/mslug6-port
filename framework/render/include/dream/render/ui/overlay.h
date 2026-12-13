@@ -30,6 +30,7 @@ public:
         bool show_fps = false;
         double fps = 0.0;
         double speed = 0.0;
+        const char* notice_key = nullptr;
     };
 
     struct Actions {

@@ -1,3 +1,5 @@
+#include <chrono>
+#include <future>
 #include <utility>
 
 #include "boot/video/video_queue.h"
@@ -131,6 +133,72 @@ TEST_CASE("video: short input pulses survive one poll, independently for each pl
     queue.read_input(p2, coin1, coin2);
     CHECK(p2.buttons == ControllerState{}.buttons);
     CHECK_FALSE(coin2);
+}
+
+TEST_CASE("video: saving waits for earlier draws and a discarded barrier releases the producer") {
+    VideoQueue queue;
+    REQUIRE(queue.enqueue(draw(0, 10)));
+    auto saved = std::async(std::launch::async, [&] { return queue.save_frame(); });
+    VideoWork job;
+    const auto first = queue.take_or_timeout(job, 2000);
+    CHECK(first == Status::Work);
+    CHECK(std::holds_alternative<VideoRender>(job));
+    const auto next = queue.take_or_timeout(job, 2000);
+    if (next != Status::Work)
+        queue.close(true);
+    REQUIRE(next == Status::Work);
+    auto* barrier = std::get_if<VideoSlotJob>(&job);
+    if (!barrier)
+        queue.close(true);
+    REQUIRE(barrier);
+    CHECK(barrier->request == SlotRequest::Save);
+    CHECK(saved.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout);
+    SUBCASE("completed") {
+        barrier->done.set_value(true);
+        CHECK(saved.get());
+    }
+    SUBCASE("abandoned by the consumer") {
+        job = VideoState{};
+        CHECK_FALSE(saved.get());
+    }
+    queue.close(true);
+    CHECK_FALSE(queue.save_frame());
+    CHECK_FALSE(queue.reset_for_load());
+}
+
+TEST_CASE("video: restoring drops old controller and coin pulses only after acknowledgement") {
+    using namespace dream::maple;
+    VideoQueue queue;
+    ControllerState input;
+    input.buttons ^= kA;
+    queue.publish_input(input, input, true, true);
+    queue.publish_input({}, {}, false, false);
+    queue.requests = VideoQueue::Screenshot | VideoQueue::Capture | VideoQueue::ToggleFps;
+    auto restored = std::async(std::launch::async, [&] { return queue.reset_for_load(); });
+    VideoWork job;
+    const auto status = queue.take_or_timeout(job, 2000);
+    if (status != Status::Work)
+        queue.close(true);
+    REQUIRE(status == Status::Work);
+    auto& barrier = std::get<VideoSlotJob>(job);
+    CHECK(barrier.request == SlotRequest::Load);
+    bool success = false;
+    SUBCASE("restore succeeds") {
+        success = true;
+    }
+    SUBCASE("restore fails") {
+        success = false;
+    }
+    barrier.done.set_value(success);
+    CHECK(restored.get() == success);
+    ControllerState p2;
+    bool coin1 = false, coin2 = false;
+    const auto p1 = queue.read_input(p2, coin1, coin2);
+    CHECK(p1.buttons == (success ? ControllerState{}.buttons : input.buttons));
+    CHECK(p2.buttons == p1.buttons);
+    CHECK(coin1 == !success);
+    CHECK(coin2 == !success);
+    CHECK((queue.requests.load() == VideoQueue::ToggleFps) == success);
 }
 
 TEST_CASE("video: VRAM snapshots share clean pages and preserve previous frame contents") {

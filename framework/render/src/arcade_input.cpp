@@ -545,7 +545,7 @@ ArcadeInputMap ArcadeInputMap::from_text(std::string_view text) {
             return false;
         std::string code = binding.code;
         for (auto& ch : code) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        return code == "escape" || code == "esc" || code == "f11";
+        return code == "escape" || code == "esc" || code == "f11" || code == "f7" || code == "f8";
     });
     if (!out.get_device_binding(ArcadeAction::SysMenu, false).bound())
         menu.push_back(key("Tab"));

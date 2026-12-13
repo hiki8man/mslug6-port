@@ -76,10 +76,73 @@ void WindowRun::render_stream(const std::vector<std::uint32_t>& stream) {
         patches.on_display_render(machine.sys.spg.frames());
 }
 
+// The VBlank event is disarmed while its callback runs. Wait until the host
+// stack has unwound and the guest dispatcher owns the continuation, including
+// when saving or loading from pause. Only the guest thread touches the slot.
+void WindowRun::service_slot(std::uint32_t& next_pc) {
+    const auto start = HostClock::now();
+    bool restored = false;
+#ifdef DREAM_WITH_AUDIO
+    machine.sink.set_paused(true);
+#endif
+    for (;;) {
+        if (window_state.close_requested.load())
+            throw StopRun{"the window was closed"};
+        const auto request = video.slot_request.exchange(SlotRequest::None);
+        if (request == SlotRequest::Save) {
+            bool saved = false;
+            try {
+                if (session.atomiswave) {
+                    auto candidate = std::make_unique<MemorySlot>(machine, *session.atomiswave,
+                                                                  patches, game, next_pc);
+                    if (video.save_frame()) {
+                        slot = std::move(candidate);
+                        saved = true;
+                    }
+                }
+            } catch (const std::bad_alloc&) {
+                // The previous checkpoint and its frame remain usable.
+            }
+            video.slot_notice(saved ? SlotNotice::Saved : SlotNotice::Failed);
+        } else if (request == SlotRequest::Load) {
+            if (!slot) {
+                video.slot_notice(SlotNotice::Empty);
+            } else if (!video.reset_for_load()) {
+                video.slot_notice(SlotNotice::Failed);
+            } else {
+#ifdef DREAM_WITH_AUDIO
+                machine.sink.discard();
+#endif
+                slot->restore(next_pc);
+                snapshots = {};
+                video.guest_cycles.store(machine.sys.ctx.cycles);
+                restored = true;
+                video.slot_notice(SlotNotice::Loaded);
+            }
+        }
+        if (!window_state.paused.load())
+            break;
+        render::sleep_precise_ns(2'000'000);
+    }
+#ifdef DREAM_WITH_AUDIO
+    machine.sink.set_paused(false);
+#endif
+    if (restored) {
+        const auto elapsed =
+            std::chrono::duration<double>(static_cast<double>(machine.sys.ctx.cycles) / 200e6);
+        window_state.pacing_start =
+            HostClock::now() - std::chrono::duration_cast<HostClock::duration>(elapsed);
+        paused_for = {};
+    } else {
+        paused_for += HostClock::now() - start;
+    }
+}
+
 void WindowRun::vblank() {
     if (window_state.close_requested.load())
         throw StopRun{"the window was closed"};
-    if (window_state.paused.load()) {
+    // Interpreter-only debug runs have no translated dispatcher.
+    if (machine.sys.interpret_all && window_state.paused.load()) {
         const auto p0 = std::chrono::steady_clock::now();
 #ifdef DREAM_WITH_AUDIO
         machine.sink.set_paused(true);

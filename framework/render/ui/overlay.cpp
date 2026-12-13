@@ -159,6 +159,18 @@ void ImGuiOverlay::draw_contents(const OverlayState& state, Actions& actions) {
     if (state.show_fps)
         draw_fps_corner(scale, state.fps, state.speed);
 
+    if (state.notice_key && !state.show_menu) {
+        const auto* message = dream::i18n::tr(state.notice_key);
+        const auto size = ImGui::CalcTextSize(message);
+        const float x = (io.DisplaySize.x - size.x) * 0.5f;
+        const float y = io.DisplaySize.y * 0.87f - size.y * 0.5f;
+        auto* draw = ImGui::GetForegroundDrawList();
+        draw->AddRectFilled(ImVec2(x - 10 * scale, y - 5 * scale),
+                            ImVec2(x + size.x + 10 * scale, y + size.y + 5 * scale),
+                            IM_COL32(13, 21, 38, 230), 3 * scale);
+        draw->AddText(ImVec2(x, y), IM_COL32_WHITE, message);
+    }
+
     if (state.show_menu) {
         std::lock_guard lock(mutex_);
         const float panel_w = std::min(400.0f * scale, io.DisplaySize.x * 0.94f);

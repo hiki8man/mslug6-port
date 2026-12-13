@@ -115,8 +115,20 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
         const auto status = video.take_or_timeout(work, timeout_ms);
         if (status == Status::Closed)
             return status;
+        live.show_slot_notice(video.take_slot_notice());
         if (status == Status::Work) {
-            if (auto* draw = std::get_if<VideoRender>(&work)) {
+            if (auto* job = std::get_if<VideoSlotJob>(&work)) {
+                // Handle the barrier even while paused. A rejected readback must
+                // leave the last successfully saved slot intact.
+                bool ok = false;
+                try {
+                    ok = job->request == SlotRequest::Save ? live.save_frame()
+                                                           : live.reset_for_load();
+                } catch (const std::bad_alloc&) {
+                    ok = false;
+                }
+                job->done.set_value(ok);
+            } else if (auto* draw = std::get_if<VideoRender>(&work)) {
                 const bool sample = measure(draw->state.frame);
                 const auto start = sample ? Clock::now() : Clock::time_point{};
                 const bool result = live.render(*draw);
@@ -212,6 +224,15 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
             if (!capturing && live.window.arcade_pressed(ArcadeAction::SysPause)) {
                 state.paused.store(!state.paused.load());
                 video.notify();
+            }
+            if (!capturing && !menu_open.load()) {
+                const bool save = live.window.pressed(Control::QuickSave);
+                const bool load = live.window.pressed(Control::QuickLoad);
+                if (save != load) {
+                    auto idle = SlotRequest::None;
+                    video.slot_request.compare_exchange_strong(
+                        idle, save ? SlotRequest::Save : SlotRequest::Load);
+                }
             }
             if (!capturing && (live.window.arcade_pressed(ArcadeAction::SysMenu) ||
                                live.window.pad_menu_pressed())) {

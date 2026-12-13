@@ -43,12 +43,13 @@ name = "Gamepad"
 
 TEST_CASE("the menu keeps a keyboard shortcut even after clearing or loading reserved keys") {
     constexpr auto action = ArcadeAction::SysMenu;
-    for (const auto& value : {"", "button:guide", "key:F11", "key:escape", "invalid"}) {
+    for (const auto& value :
+         {"", "button:guide", "key:F11", "key:F7", "key:F8", "key:escape", "invalid"}) {
         auto map = ArcadeInputMap::from_text(std::string("[input]\nsys_menu = \"") + value + "\"");
         CHECK(map.get_device_binding(action, false).code == "Tab");
     }
-    auto map = ArcadeInputMap::from_text("[input]\nsys_menu = \"key:F11, key:F7, button:guide\"");
-    CHECK(map.get_device_binding(action, false).code == "F7");
+    auto map = ArcadeInputMap::from_text("[input]\nsys_menu = \"key:F11, key:F6, button:guide\"");
+    CHECK(map.get_device_binding(action, false).code == "F6");
     map.clear_device_binding(action, false);
     CHECK(map.get_device_binding(action, false).code == "Tab");
     CHECK(map.get_device_binding(action, true).code == "guide");

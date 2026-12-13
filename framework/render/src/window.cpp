@@ -271,6 +271,7 @@ bool Window::poll(bool menu_open) {
     const bool capture_poll = capturing();
     bool refresh = false;
     bool capture_frame = false;
+    WindowShortcut slot_key = WindowShortcut::None;
     bool menu_press = false, back_press = false;
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
@@ -278,6 +279,7 @@ bool Window::poll(bool menu_open) {
             shortcut_enter_.fill(false);
             menu_keys_.fill(false);
             menu_press = back_press = false;
+            slot_key = WindowShortcut::None;
         }
         if (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) {
             const SDL_Scancode sc = ev.key.scancode;
@@ -298,6 +300,9 @@ bool Window::poll(bool menu_open) {
                         toggle_fullscreen();
                     if (cmd == WindowShortcut::Capture)
                         capture_frame = true;
+                    if (!menu_open && focused_ && slot_key == WindowShortcut::None &&
+                        (cmd == WindowShortcut::QuickSave || cmd == WindowShortcut::QuickLoad))
+                        slot_key = cmd;
                     continue;
                 }
             }
@@ -403,6 +408,7 @@ bool Window::poll(bool menu_open) {
     if (const bool* state = SDL_GetKeyboardState(&count); state && focused_)
         std::copy_n(state, std::min(count, static_cast<int>(keyboard.size())), keyboard.begin());
     keyboard[SDL_SCANCODE_F11] = false;
+    keyboard[SDL_SCANCODE_F7] = keyboard[SDL_SCANCODE_F8] = false;
     if (shortcut_enter_[0])
         keyboard[SDL_SCANCODE_RETURN] = false;
     if (shortcut_enter_[1])
@@ -411,6 +417,8 @@ bool Window::poll(bool menu_open) {
     update_navigation(keyboard.data(), blocked, menu_open);
     pressed_[static_cast<unsigned>(Control::Back)] |= back_press && !blocked;
     pressed_[static_cast<unsigned>(Control::Capture)] = capture_frame;
+    pressed_[static_cast<unsigned>(Control::QuickSave)] = slot_key == WindowShortcut::QuickSave;
+    pressed_[static_cast<unsigned>(Control::QuickLoad)] = slot_key == WindowShortcut::QuickLoad;
     mapper_.update(controllers_, keyboard.data(), blocked, menu_open, menu_press);
 
     // Seconds since the last poll, for the trigger ramp. Measured rather than assumed, so the ramp

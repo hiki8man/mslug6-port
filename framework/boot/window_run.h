@@ -9,6 +9,7 @@
 #include "boot/arcade_settings.h"
 #include "boot/boot_video.h"
 #include "boot/boot_window.h"
+#include "boot/memory_slot.h"
 
 namespace dream::boot {
 struct BootMachine;
@@ -37,6 +38,7 @@ private:
     VideoState snapshot();
     void render_stream(const std::vector<std::uint32_t>& stream);
     void vblank();
+    void service_slot(std::uint32_t& next_pc);
     void sample_input();
     void pace();
     void measure_vblank(std::uint64_t frame);
@@ -51,6 +53,7 @@ private:
     std::unique_ptr<Live> live;
     VideoQueue video;
     VideoSnapshots snapshots;
+    std::unique_ptr<MemorySlot> slot;
     WindowRunState window_state;
     bool restart_renderer = false;
     bool attached = false;

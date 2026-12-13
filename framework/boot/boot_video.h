@@ -65,6 +65,9 @@ struct Live {
     void set_video_filter(dream::render::VideoFilter filter);
     void select_vram(const std::shared_ptr<const VideoPages>& pages);
     bool render(VideoRender& job);
+    bool save_frame();
+    bool reset_for_load();
+    void show_slot_notice(SlotNotice notice);
     dream::render::ui::ImGuiOverlay::Actions present(const VideoState& display,
                                                      std::uint64_t guest_cycles, unsigned requests,
                                                      bool show_menu = false);
@@ -127,6 +130,18 @@ private:
     bool force_full_height_ = false;
     std::array<RenderedTarget, kRenderTargetCount> targets_;
     RenderedTarget* shown_target_ = nullptr;
+    // Normal play renders directly to GPU targets, without updating the CPU
+    // framebuffer. One independent image keeps a paused restore visible.
+    struct SavedFrame {
+        render::FramebufferInfo shown;
+        std::vector<std::uint32_t> pixels;
+        std::uint64_t frame = 0;
+        bool valid = false;
+        bool offscreen = false;
+    } saved_;
+    bool showing_saved_ = false;
+    const char* notice_key_ = nullptr;
+    std::chrono::steady_clock::time_point notice_until_{};
     std::unique_ptr<render::frontend::Device> device_;
     bool report_render_error();
     render::VideoFilter video_filter_ = render::VideoFilter::Original;

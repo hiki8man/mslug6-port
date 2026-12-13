@@ -52,7 +52,7 @@ void InputMapper::configure(const render::ArcadeInputMap& map) {
                 return;
             const auto scan = SDL_GetScancodeFromName(b.code.c_str());
             if (scan == SDL_SCANCODE_UNKNOWN || scan == SDL_SCANCODE_F11 ||
-                scan == SDL_SCANCODE_ESCAPE)
+                scan == SDL_SCANCODE_F7 || scan == SDL_SCANCODE_F8 || scan == SDL_SCANCODE_ESCAPE)
                 return;
             keyboard_menu |= action == index(ArcadeAction::SysMenu);
             rules_.push_back({static_cast<int>(scan), {}, slot, action, mask});

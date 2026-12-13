@@ -197,9 +197,67 @@ Live::RenderedTarget& Live::target_for_write(std::uint32_t address, std::uint32_
 }
 
 const std::uint32_t* Live::frame_pixels() {
+    if (showing_saved_)
+        return saved_.pixels.data();
     if (!shown_target_)
         return pixels.data();
     return device_->readback(static_cast<std::size_t>(shown_target_ - targets_.data()));
+}
+
+bool Live::save_frame() {
+    SavedFrame next;
+    next.shown = shown;
+    next.frame = guest_frame;
+    next.valid = have_frame;
+    next.offscreen = shown_target_ || (showing_saved_ && saved_.offscreen);
+    if (have_frame && !shown.blanked) {
+        // Copy before replacing the previous slot, including on a second save
+        // while paused. Readback is only requested at the checkpoint.
+        const auto* src = frame_pixels();
+        if (!src)
+            return false;
+        next.pixels.assign(src, src + static_cast<std::size_t>(shown.width) * shown.height);
+    }
+    saved_ = std::move(next);
+    return true;
+}
+
+bool Live::reset_for_load() {
+    if (!device_->wait_pending())
+        return false;
+    device_->wait_idle();
+    shown_target_ = nullptr;
+    targets_ = {};
+    // The next select_vram refreshes every page and invalidates the entire
+    // texture range, even if no guest writes have occurred since the restore.
+    vram_pages_.reset();
+    pending_requests_ = 0;
+    fps_mark = {};
+    shown = saved_.shown;
+    guest_frame = saved_.frame;
+    have_frame = saved_.valid;
+    showing_saved_ = have_frame && !shown.blanked;
+    return true;
+}
+
+void Live::show_slot_notice(SlotNotice notice) {
+    switch (notice) {
+        case SlotNotice::Saved:
+            notice_key_ = "state.saved";
+            break;
+        case SlotNotice::Loaded:
+            notice_key_ = "state.loaded";
+            break;
+        case SlotNotice::Empty:
+            notice_key_ = "state.empty";
+            break;
+        case SlotNotice::Failed:
+            notice_key_ = "state.failed";
+            break;
+        default:
+            return;
+    }
+    notice_until_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
 }
 
 void Live::invalidate_textures(std::uint32_t begin, std::uint32_t end) {
@@ -246,6 +304,10 @@ dream::render::ui::ImGuiOverlay::Actions Live::present(const VideoState& display
 
     have_frame = false;
     shown_target_ = described && fb.enabled && !fb.blanked ? rendered_target(fb.address) : nullptr;
+    // A guest can scan out the same offscreen buffer for several VBlanks
+    // before it draws again. Its VRAM copy is absent without writeback.
+    showing_saved_ = showing_saved_ && saved_.offscreen && !shown_target_ && described &&
+                     fb.enabled && !fb.blanked;
     if (fb.blanked) {
         shown = fb;
         if (!described) {
@@ -257,6 +319,8 @@ dream::render::ui::ImGuiOverlay::Actions Live::present(const VideoState& display
         shown = fb;
         shown.width = shown_target_->width;
         shown.height = shown_target_->height;
+        have_frame = true;
+    } else if (showing_saved_) {
         have_frame = true;
     } else if (described && fb.enabled) {
         select_vram(display.pages);
@@ -309,10 +373,12 @@ dream::render::ui::ImGuiOverlay::Actions Live::present_paused(bool show_menu, un
 
 std::optional<render::ui::ImGuiOverlay::Actions> Live::draw_window(bool show_menu, bool paused,
                                                                    bool capture_presented) {
+    if (notice_key_ && std::chrono::steady_clock::now() >= notice_until_)
+        notice_key_ = nullptr;
     const render::frontend::Scanout frame{
         window,
-        {show_menu, paused, show_fps, fps_shown, speed_shown},
-        have_frame && !shown.blanked && !pixels.empty() ? pixels.data() : nullptr,
+        {show_menu, paused, show_fps, fps_shown, speed_shown, notice_key_},
+        have_frame && !shown.blanked && !shown_target_ ? frame_pixels() : nullptr,
         shown.width,
         shown.height,
         crop_448p,

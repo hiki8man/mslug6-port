@@ -226,7 +226,7 @@ OverlayDevice::Actions OverlayDevice::draw_overlay(const OverlayState& state, Vk
     Actions actions{};
     if (!initialized_)
         return actions;
-    if (!state.show_menu && !state.dim_background && !state.show_fps)
+    if (!state.show_menu && !state.dim_background && !state.show_fps && !state.notice_key)
         return actions;
 
     menu_.process_events(state.show_menu);

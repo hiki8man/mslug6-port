@@ -51,7 +51,16 @@ struct VideoRender {
     std::vector<std::uint32_t> sprite_groups;
 };
 
-using VideoWork = std::variant<VideoRender, VideoState>;
+enum class SlotRequest { None, Save, Load };
+enum class SlotNotice { None, Saved, Loaded, Empty, Failed };
+
+// The renderer owns the displayed pixels. Serialize checkpoint work with its other
+// jobs so neither a pending draw nor an old scan-out can leak across a restore.
+struct VideoSlotJob {
+    SlotRequest request;
+    std::promise<bool> done;
+};
+using VideoWork = std::variant<VideoRender, VideoState, VideoSlotJob>;
 
 // The guest submits draws and scan-outs. The consumer can drop stale work, but
 // synchronous draws are barriers because the guest waits for their writeback.
@@ -67,6 +76,13 @@ public:
     bool take(VideoWork& work);
     void close(bool discard = false);
 
+    // Called by the emulation thread at a resumable guest boundary.
+    bool save_frame() { return slot_barrier(SlotRequest::Save); }
+    bool reset_for_load();
+    void slot_notice(SlotNotice notice) { notice_.store(notice); }
+    SlotNotice take_slot_notice() { return notice_.exchange(SlotNotice::None); }
+    std::atomic<SlotRequest> slot_request{SlotRequest::None};
+
     void publish_input(const dream::maple::ControllerState& pad1,
                        const dream::maple::ControllerState& pad2, bool coin1, bool coin2);
     dream::maple::ControllerState read_input(dream::maple::ControllerState& pad2, bool& coin1,
@@ -78,6 +94,8 @@ public:
     std::atomic<unsigned> requests{0};
 
 private:
+    bool slot_barrier(SlotRequest request);
+    std::atomic<SlotNotice> notice_{SlotNotice::None};
     std::mutex mutex_;
     std::mutex input_mutex_;
     std::condition_variable ready_;

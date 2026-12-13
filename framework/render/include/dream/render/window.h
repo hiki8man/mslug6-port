@@ -46,6 +46,8 @@ enum class Control : unsigned {
     Menu,
     Back,
     Coin,
+    QuickSave,
+    QuickLoad,
     Count
 };
 

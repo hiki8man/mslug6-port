@@ -107,10 +107,16 @@ bool WindowRun::open(const BootProfile& profile) {
 }
 
 void WindowRun::run(GuestRun& guest, std::uint32_t entry) {
+    guest.on_dispatch = [this](std::uint32_t& next_pc) {
+        if (window_state.paused.load(std::memory_order_relaxed) ||
+            video.slot_request.load(std::memory_order_relaxed) != SlotRequest::None)
+            service_slot(next_pc);
+    };
     const auto result = run_window(*live, video, patches, arcade.get(), window_state, [&] {
         guest.execute(machine, opt, entry);
         return guest.soft_reset;
     });
+    guest.on_dispatch = {};
     if (result == WindowExit::Restart || result == WindowExit::RestartRenderer) {
         guest.soft_reset = true;
         restart_renderer = result == WindowExit::RestartRenderer;

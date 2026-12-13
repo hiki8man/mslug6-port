@@ -130,6 +130,43 @@ void VideoQueue::close(bool discard) {
     ready_.notify_one();
 }
 
+bool VideoQueue::slot_barrier(SlotRequest request) {
+    VideoSlotJob job{request, {}};
+    auto result = job.done.get_future();
+    {
+        std::lock_guard lock(mutex_);
+        if (closed_)
+            return false;
+        if (request == SlotRequest::Load) {
+            // Keep synchronous writes ordered. The single producer waits for each
+            // writeback, so normally only droppable presents and draws remain.
+            std::erase_if(jobs_, [](const VideoWork& work) {
+                const auto* draw = std::get_if<VideoRender>(&work);
+                return std::holds_alternative<VideoState>(work) || (draw && !draw->done);
+            });
+        }
+        jobs_.emplace_back(std::move(job));
+    }
+    ready_.notify_one();
+    try {
+        return result.get();
+    } catch (const std::future_error&) {
+        // Closing the window can discard an unconsumed job, breaking its promise.
+        return false;
+    }
+}
+
+bool VideoQueue::reset_for_load() {
+    if (!slot_barrier(SlotRequest::Load))
+        return false;
+    std::lock_guard lock(input_mutex_);
+    input_ = input_p2_ = {};
+    pressed_ = pressed_p2_ = 0;
+    coin_ = coin_pressed_ = coin_p2_ = coin_p2_pressed_ = false;
+    requests.fetch_and(ToggleFps);
+    return true;
+}
+
 void VideoQueue::publish_input(const dream::maple::ControllerState& pad1,
                                const dream::maple::ControllerState& pad2, bool coin1, bool coin2) {
     std::lock_guard lock(input_mutex_);

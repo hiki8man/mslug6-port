@@ -106,6 +106,12 @@ void Sink::flush() {
     block_.clear();
 }
 
+void Sink::discard() {
+    block_.clear();
+    if (stream_)
+        SDL_ClearAudioStream(stream_);
+}
+
 void Sink::set_paused(bool paused) {
     if (!stream_)
         return;
