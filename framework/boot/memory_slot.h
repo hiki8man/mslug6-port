@@ -14,12 +14,14 @@ struct BootMachine;
 struct GameProfile;
 class Patches;
 
-// Valid only for the originating boot and dispatch loop. The emulated program
-// counter alone is insufficient after a task switch or a return through PR.
+// Re-bind restore actions on each boot. Only image() may leave the guest thread.
+// A continuation after a task switch can differ from the emulated PC.
 class MemorySlot {
 public:
     MemorySlot(BootMachine& machine, aw::Machine& board, Patches& patches, const GameProfile& game,
-               std::uint32_t next_pc);
+               std::uint32_t next_pc, Checkpoint::Image source = {});
+    Checkpoint::Image image() const { return state_.image(); }
+    static std::uint64_t identity(const GameProfile& game);
     void restore(std::uint32_t& next_pc) const;
 
 private:

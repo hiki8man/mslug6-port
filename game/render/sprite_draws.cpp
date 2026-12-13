@@ -115,7 +115,19 @@ void enable_sprite_tags(bool value) noexcept {
 
 void capture_sprite_state(Checkpoint& slot) {
     // Unsubmitted quads still in guest RAM must retain their sprite filter tags.
-    slot.keep(group, pass, next_group, slots, ordinal, recent, submissions);
+    slot.keep(group, pass, next_group, slots, ordinal, recent);
+    const auto count = slot.count(submissions.size(), kRecentQuads);
+    decltype(submissions) saved;
+    auto it = submissions.cbegin();
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const auto key = slot.value(slot.reading() ? std::uint64_t{} : it->first);
+        const auto src = slot.reading() ? Submission{} : it->second;
+        const Submission value{slot.value(src.group), slot.value(src.ordinal)};
+        slot.require(saved.emplace(key, value).second);
+        if (!slot.reading())
+            ++it;
+    }
+    slot.remember(submissions, std::move(saved));
 }
 
 std::vector<std::uint32_t> capture_sprite_tags(std::span<const std::uint32_t> stream) {

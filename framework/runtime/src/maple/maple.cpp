@@ -12,8 +12,16 @@ namespace dream::maple {
 
 void Bus::capture(Checkpoint& slot) {
     // A transfer already submitted by the guest must complete with its original reply.
-    slot.keep(mdstar, mdtsel, mden, mdst, msys, mshtcl, mdapro, mmsel, out_,
-              trigger_pending_reset_);
+    slot.keep(mdstar, mdtsel, mden, mdst, msys, mshtcl, mdapro, mmsel, trigger_pending_reset_);
+    const auto n = slot.count(out_.size(), 65536);
+    std::vector<Pending> pending;
+    pending.reserve(n);
+    const Pending empty{};
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto& item = slot.reading() ? empty : out_[i];
+        pending.push_back({slot.value(item.addr), slot.sequence(item.words)});
+    }
+    slot.remember(out_, std::move(pending));
 }
 namespace {
 inline std::uint32_t bswap32(std::uint32_t v) noexcept {

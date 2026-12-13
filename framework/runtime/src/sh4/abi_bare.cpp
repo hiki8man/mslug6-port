@@ -382,8 +382,9 @@ void run_with_dispatch(Ctx& c, Memory& memory, std::uint32_t entry, const Dispat
 }
 
 void capture_dispatch(Checkpoint& slot) {
-    // No DeferredRteScope is active here. The guard still belongs to this boot.
-    slot.keep(g_idle, g_deferred_rte);
+    // The owner of the guard rebinds it to this boot's patch object.
+    slot.keep(g_idle);
+    slot.on_restore([] { set_deferred_rte({}); });
     slot.on_restore(flush_fn_cache);
 }
 

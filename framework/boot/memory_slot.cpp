@@ -4,12 +4,44 @@
 
 #include "boot/boot.h"
 #include "boot/boot_machine.h"
+#include "rom/rom_setup.h"
 
 namespace dream::boot {
 
+std::uint64_t MemorySlot::identity(const GameProfile& game) {
+    // Bump the machine schema on any change to field layout or device semantics.
+    // Bare register structs are only compatible within the same ABI.
+    std::uint64_t hash = 14695981039346656037ull;
+    const auto mix = [&](std::uint64_t value) { hash = (hash ^ value) * 1099511628211ull; };
+    mix(1);
+    mix(sizeof(std::size_t));
+#ifdef _MSC_VER
+    mix(_MSC_VER);
+#elif defined(__clang__)
+    mix(0x10000u + __clang_major__);
+#else
+    mix(0x20000u + __GNUC__);
+#endif
+    for (const char c : game.id) mix(static_cast<unsigned char>(c));
+    if (game.embedded_config)
+        for (const char c : std::string_view(game.embedded_config))
+            mix(static_cast<unsigned char>(c));
+    if (game.cartridge) {
+        mix(game.cartridge->key);
+        for (const auto& chip : game.cartridge->chips) {
+            mix(chip.offset);
+            mix(chip.size);
+            mix(chip.expected_crc);
+        }
+    }
+    mix(game.capture_state != nullptr);
+    return hash;
+}
+
 MemorySlot::MemorySlot(BootMachine& m, aw::Machine& board, Patches& patches,
-                       const GameProfile& game, std::uint32_t next_pc)
-    : next_pc_(next_pc) {
+                       const GameProfile& game, std::uint32_t next_pc, Checkpoint::Image source)
+    : state_(std::move(source), 36u << 20), next_pc_(state_.value(next_pc)) {
+    state_.require((next_pc_ & 1u) == 0 && Memory::is_fast_ram(next_pc_));
     m.sys.capture(state_);
     sh4::capture_dispatch(state_);
     m.bios.capture(state_);
@@ -27,6 +59,7 @@ MemorySlot::MemorySlot(BootMachine& m, aw::Machine& board, Patches& patches,
     patches.capture(state_);
     if (game.capture_state)
         game.capture_state(state_);
+    state_.finish();
     // Keep guest-visible latched inputs but don't replay host key transitions.
     state_.on_restore([&m] {
         m.socd_p1.reset();

@@ -21,7 +21,13 @@ public:
 
     explicit Rtc(std::uint32_t seconds) noexcept : seconds_(seconds) {}
 
-    void capture(Checkpoint& slot) { slot.keep(seconds_, enable_, last_host_seconds_); }
+    void capture(Checkpoint& slot) {
+        slot.keep(seconds_, enable_);
+        const auto valid = slot.value(static_cast<std::uint8_t>(last_host_seconds_.has_value()));
+        slot.require(valid <= 1);
+        const auto seconds = slot.value(last_host_seconds_.value_or(0));
+        slot.remember(last_host_seconds_, valid ? std::optional{seconds} : std::nullopt);
+    }
     std::uint32_t seconds() const noexcept { return seconds_; }
     void tick() noexcept { ++seconds_; }
 

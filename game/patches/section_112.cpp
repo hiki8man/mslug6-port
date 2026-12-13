@@ -109,6 +109,8 @@ public:
     void on_guest_vblank(System& sys) override { frame_ = sys.spg.frames(); }
 
     void capture(Checkpoint& slot) override {
+        slot.require(slot.value(static_cast<std::uint8_t>(enabled_)) ==
+                     static_cast<std::uint8_t>(enabled_));
         slot.keep(contents_, file_, frame_, attempted_, ready_);
     }
 

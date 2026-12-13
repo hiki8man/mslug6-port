@@ -11,8 +11,12 @@ void Tmu::capture(Checkpoint& slot) {
     slot.bytes(tcr_mode_, sizeof tcr_mode_);
     slot.bytes(tcr_, sizeof tcr_);
     slot.keep(tstr_, tocr_);
-    slot.bytes(shift_, sizeof shift_);
-    slot.bytes(running_, sizeof running_);
+    for (unsigned ch = 0; ch < 3; ++ch) {
+        const auto shift = slot.value(shift_[ch]);
+        slot.require(shift >= 4 && shift <= 12 && shift % 2 == 0);
+        slot.remember(shift_[ch], shift);
+        slot.keep(running_[ch]);
+    }
     slot.bytes(base_, sizeof base_);
 }
 

@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "dream/runtime/checkpoint.h"
 #include "dream/runtime/sh4/deferred_rte.h"
 #include "dream/runtime/system.h"
 
@@ -63,11 +64,20 @@ public:
         }
     }
 
+    void capture(Checkpoint& slot) override {
+        const auto mode =
+            static_cast<std::uint8_t>((fast_load_ ? 1 : 0) | (warning_return_ ? 2 : 0));
+        slot.require(slot.value(mode) == mode);
+        slot.keep(countdown_);
+        slot.on_restore([this] { set_countdown(countdown_); });
+    }
+
     void set_countdown(bool active) {
+        countdown_ = active;
         sh4::set_deferred_rte(active && warning_return_
                                   ? sh4::DeferredRte{kIdleLoopResume, guard, this}
                                   : sh4::DeferredRte{});
-        if (trace_)
+        if (trace_ && sys_)
             std::fprintf(stderr, "mslug6 warning: %s at VBlank %llu\n",
                          active ? "countdown start" : "countdown end",
                          static_cast<unsigned long long>(sys_->spg.frames()));
@@ -98,6 +108,7 @@ private:
     System* sys_ = nullptr;
     bool fast_load_ = false;
     bool warning_return_ = false;
+    bool countdown_ = false;
     bool trace_ = false;
     std::uint64_t deferred_ = 0;
 };

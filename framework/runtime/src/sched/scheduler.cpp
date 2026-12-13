@@ -9,9 +9,15 @@ namespace dream::sched {
 void Scheduler::capture(Checkpoint& slot) {
     // IDs are append-only. Preserve exact absolute deadlines and the installed callbacks, even
     // when a later registration has moved the vector since capture.
+    // Registration order distinguishes devices with the same name (e.g. G2 channels).
+    slot.require(slot.count(events_.size(), 4096) == events_.size());
     std::vector<std::uint64_t> deadlines;
     deadlines.reserve(events_.size());
-    for (const auto& event : events_) deadlines.push_back(event.deadline);
+    for (const auto& event : events_) {
+        slot.require(slot.count(event.name.size(), 4096) == event.name.size());
+        for (char c : event.name) slot.require(slot.value(c) == c);
+        deadlines.push_back(slot.value(event.deadline));
+    }
     slot.keep(now_);
     slot.on_restore([this, deadlines = std::move(deadlines)] {
         for (std::size_t i = 0; i < events_.size(); ++i)

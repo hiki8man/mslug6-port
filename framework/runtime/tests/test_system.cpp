@@ -86,6 +86,53 @@ TEST_CASE("checkpoint: repeated restores rewind memory, queued stores and live d
     }
 }
 
+TEST_CASE("checkpoint: rebind a byte image to another machine before applying it") {
+    Checkpoint::Image image;
+    {
+        System first;
+        first.ctx.r[5] = 0x1234;
+        first.memory.ram()[123] = 7;
+        first.memory.aram()[124] = 8;
+        first.memory.vram()[125] = 9;
+        first.sched.advance(333);
+        Checkpoint snapshot;
+        first.capture(snapshot);
+        image = snapshot.image();
+    }
+    System second;
+    second.ctx.r[5] = 42;
+    second.memory.ram()[123] = 17;
+    auto truncated = std::make_shared<Checkpoint::Buffer>(*image);
+    truncated->pop_back();
+    Checkpoint bad(truncated);
+    CHECK_THROWS(second.capture(bad));
+    Checkpoint rebound(image);
+    second.capture(rebound);
+    rebound.finish();
+    CHECK(second.ctx.r[5] == 42);
+    CHECK(second.memory.ram()[123] == 17);
+    for (int pass = 0; pass < 2; ++pass) {
+        rebound.restore();
+        CHECK(second.ctx.r[5] == 0x1234);
+        CHECK(second.memory.ram()[123] == 7);
+        CHECK(second.memory.aram()[124] == 8);
+        CHECK(second.memory.vram()[125] == 9);
+        CHECK(second.sched.now() == 333);
+        second.memory.aram()[124] = 11;
+        second.sched.advance(10);
+    }
+}
+
+TEST_CASE("checkpoint: reject a different scheduler registration before applying deadlines") {
+    sched::Scheduler original, destination;
+    original.add("first", [](auto, auto) {});
+    destination.add("other", [](auto, auto) {});
+    Checkpoint source;
+    original.capture(source);
+    Checkpoint input(source.image());
+    CHECK_THROWS(destination.capture(input));
+}
+
 TEST_CASE("intc: selection honours priorities, IMASK and BL") {
     sh4::Intc intc;
     CHECK(!intc.select(0x700000F0u));

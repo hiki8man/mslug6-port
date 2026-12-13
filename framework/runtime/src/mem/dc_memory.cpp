@@ -41,14 +41,16 @@ void mark_vram_dirty_range(std::uint32_t begin, std::uint32_t end) noexcept {
 }
 
 void RegisterFile::capture(Checkpoint& slot) {
-    slot.keep(regs_);
+    slot.bytes(regs_.data(), regs_.size() * sizeof(regs_[0]));
 }
 
 void Utlb::capture(Checkpoint& slot) {
     slot.bytes(addr_, sizeof addr_);
     slot.bytes(data1_, sizeof data1_);
     slot.bytes(data2_, sizeof data2_);
-    slot.keep(g_utlb_last_hit);
+    const auto hit = slot.value(g_utlb_last_hit);
+    slot.require(hit < 64);
+    slot.remember(g_utlb_last_hit, hit);
 }
 
 void DcMemory::capture(Checkpoint& slot) {
