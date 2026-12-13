@@ -102,8 +102,8 @@ TEST_CASE("checkpoint: rebind a byte image to another machine before applying it
     System second;
     second.ctx.r[5] = 42;
     second.memory.ram()[123] = 17;
-    auto truncated = std::make_shared<Checkpoint::Buffer>(*image);
-    truncated->pop_back();
+    REQUIRE_FALSE(image->empty());
+    auto truncated = std::make_shared<Checkpoint::Buffer>(image->begin(), image->end() - 1);
     Checkpoint bad(truncated);
     CHECK_THROWS(second.capture(bad));
     Checkpoint rebound(image);

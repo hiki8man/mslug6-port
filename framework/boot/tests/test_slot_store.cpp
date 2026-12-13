@@ -1,6 +1,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <span>
 #include <string>
 
 #include "boot/slot_store.h"
@@ -143,7 +144,7 @@ TEST_CASE("state file: wrong version, wrong game and invalid lengths never repla
         in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
         REQUIRE(in.good());
     }
-    auto check_bad = [&](SlotBytes broken, SlotResult expected) {
+    auto check_bad = [&](std::span<const std::uint8_t> broken, SlotResult expected) {
         std::ofstream out(file.path, std::ios::binary | std::ios::trunc);
         out.write(reinterpret_cast<const char*>(broken.data()),
                   static_cast<std::streamsize>(broken.size()));
@@ -168,10 +169,9 @@ TEST_CASE("state file: wrong version, wrong game and invalid lengths never repla
     bad = bytes;
     bad.push_back(0);
     check_bad(bad, SlotResult::Failed);
-    bad.resize(bytes.size() - 1);
-    check_bad(bad, SlotResult::Failed);
-    bad.resize(8);
-    check_bad(bad, SlotResult::Failed);
+    const std::span original_bytes{bytes};
+    check_bad(original_bytes.first(bytes.size() - 1), SlotResult::Failed);
+    check_bad(original_bytes.first(8), SlotResult::Failed);
 }
 
 TEST_CASE(
