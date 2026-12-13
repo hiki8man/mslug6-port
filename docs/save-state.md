@@ -1,0 +1,154 @@
+# Quick save and load
+
+Open **Tab → Save States** to manage nine slots. Use Left and Right on
+**Current slot** to cycle between 1 and 9, or select a numbered row with Enter.
+Changing the selection leaves the game and all snapshots untouched. The list
+shows the current slot, local modification times and empty or pending slots.
+
+Choose **Save state** or **Load state** in the menu. During play or pause,
+**F7** overwrites the current slot without confirmation and **F8** loads it.
+The shortcuts are disabled while the menu or a binding prompt is open.
+Holding a key does not repeat the operation. Loading an empty slot displays
+a message and leaves the game running in its previous state.
+**Previous Save Slot** and **Next Save Slot** are unbound by default. Bind
+them to a keyboard or gamepad under **Input Settings → System Input**.
+
+| Launch mode | File |
+| --- | --- |
+| Portable package | `data/states/slotN.state` |
+| Source build with `--config game/game.toml` | `local/states/slotN.state` |
+
+The game creates the folder on the first successful write. A custom profile uses
+the directory containing its settings file as the parent of `states/`.
+`N` is a digit from 1 through 9. The file `states/current` remembers the digit
+between runs. A missing or invalid selection defaults to 1. Existing
+`slot1.state` files remain in place and use the same format.
+
+## What happens when saving
+
+F7 takes a full snapshot at a resumable SH-4 dispatch boundary. The render thread
+finishes earlier work and captures the last displayed game image at its internal
+resolution. The copy and GPU readback can briefly pause play. Once the snapshot
+is available in memory, F8 can use it immediately.
+
+A single background worker compresses the machine and video buffers separately
+with the bundled miniz library at level 1. It writes a temporary file beside the
+slot, closes it, then replaces the destination. Each request carries the selected
+number. Rapid saves to the same slot can replace a waiting job. Saves to other
+slots stay queued. Normal exit, restart and renderer changes drain the queue.
+Wait for **Slot N saved to disk** before copying the file or terminating the process.
+
+The guest and renderer cache one matching machine and frame pair. Loading a
+different slot checks for a newer queued or in-flight snapshot before reading
+its disk file. Disk loads decompress synchronously. Opening the menu only needs
+file metadata. If writing fails, that slot's new snapshot stays in memory for
+this boot. An older successfully written file can still be loaded after restart.
+
+A save contains game data and is private to the player. Keep it out of Git and
+release packages. Use local files you trust. CRC32 detects accidental corruption
+and does not authenticate a file.
+
+## Restoring a full snapshot
+
+- Save the continuation PC separately from the CPU registers. Capture the 16 MiB
+  main RAM, 8 MiB VRAM, 8 MiB audio RAM, other mapped memory, device state, timers,
+  cartridge position, patches and pending graphics work. The installed game
+  and cartridge remain necessary to continue playing.
+- Recreate the restore operations against the new machine. The temporary pointers,
+  callbacks, renderer handles and C++ containers belong to the current process.
+  Validate the event count and ordered names, and bind pending event deadlines
+  by registration index so that identically named DMA channels remain distinct.
+- Preserve the displayed RGBA frame separately. GPU-rendered frames can remain on
+  screen across several VBlanks without ever being copied back to guest VRAM.
+  This also preserves the paused image until the next draw.
+- Check the machine stream and video layout before switching the live state.
+  Drop queued presentations and stale audio, refresh the VRAM views, clear input
+  edges and restart pacing at the restored clock. Host settings stay local.
+- Restore the guest-visible SRAM and flash. The battery image used by the normal
+  NVRAM save path retains newer settings across a load. Subsequent board writes
+  continue to update the persistent copy.
+
+### File format and compatibility
+
+The 40-byte little-endian header starts with `AWSTATE\0`, a 32-bit format version
+and a 64-bit compatibility identifier. Four 32-bit lengths describe the machine
+and video streams, each with its original and compressed length. The final
+32-bit field is the CRC32 of the preceding 36 bytes and both compressed streams.
+Two zlib streams follow in that order. The video stream begins with a 40-byte
+`VID1` header followed by the displayed pixels when present.
+
+Use the same game, executable architecture and loading patch settings. Keep
+separate copies for x86 and x64. The identity includes the machine schema,
+compiler family/version, pointer width, linked game profile, cartridge manifest
+and presence of sprite state. Native register layouts make this a build-dependent
+format. Bump the machine schema when their layout, serialized order or meaning
+changes. File compatibility across releases is not guaranteed.
+
+## Validation of the full snapshot
+
+A standalone test linked against the headless, x64 window and x86 window builds
+used separate writer and reader processes. Each build saved nine checkpoints
+from boot through the first mission. For each checkpoint, the test replayed the
+next 120 VBlanks and compared the SH-4 state and continuation PC, all three
+memory banks, submitted TA commands and generated stereo samples against an
+uninterrupted run. All 27 comparisons matched.
+
+For the nine-slot menu, the x64 and x86 console probes each wrote nine different
+checkpoints to slots 1 through 9 in one session. A fresh process started with
+slot 9 selected and loaded all nine files. All 18 continuations matched over
+120 VBlanks. Automated menu tests exercise wrapping, direct selection, held keys
+and returning to the same page. Storage tests cover rapid overwrites across
+slots, invalid selections, failed writes, empty slots and damaged files.
+
+The test supplied a fixed 640×480 RGBA image from an earlier capture and checked
+the decoded pixels. It did not measure live GPU readback, presentation or the
+host audio device. These local first-mission figures include that image.
+
+| Build | File size | Median capture and enqueue | Median first load |
+| --- | ---: | ---: | ---: |
+| x64 | 8.24–8.33 MiB | 7.3 ms | 111.9 ms |
+| x86 | 8.24–8.33 MiB | 9.5 ms | 132.5 ms |
+
+Capture timing excludes background compression and writing. Bigger internal
+resolutions and different filters can add to both file size and capture time.
+
+## Future discussion – referencing immutable resources
+
+The current file stores the complete snapshot. A separate experiment explored
+replacing reproducible pages with references to reduce disk usage. These numbers
+describe the experiment and use Zstd level 1 for comparison. The game ships with
+a Zstd decoder through libchdr. The experiment used an external encoder. The
+current save writer uses miniz and has no external compression dependency.
+
+| Median machine payload | Full | With references | Full + Zstd | References + Zstd |
+| --- | ---: | ---: | ---: | ---: |
+| Attract demo | 34.44 MiB | 8.96 MiB | 7.63 MiB | 1.89 MiB |
+| First mission | 34.44 MiB | 9.24 MiB | 7.74 MiB | 2.08 MiB |
+
+The comparison sampled two headless runs with ten checkpoints each, including
+startup. The table uses the seven later checkpoints per run. It excludes the
+display image and file header. Each reference result includes the 32 KiB page
+table. The first mission's uncompressed 9.24 MiB includes 2.816 MiB of main
+RAM, 3.480 MiB of VRAM, 0.508 MiB of audio RAM and 2.438 MiB of other state.
+
+### How the experiment worked
+
+1. Split the three main memory banks into 8,192 pages of 4 KiB each. Keep a
+   32-bit entry per page indicating zero fill, a boot-image offset, a cartridge
+   offset, or inline bytes.
+2. Index the initial memory image and decrypted cartridge ranges actually seen
+   during transfers. Use a fingerprint to find candidates, then compare the
+   full page byte for byte before emitting a reference. Keep any unmatched page.
+3. Reconstruct referenced pages from the initial image or the cartridge at the
+   recorded offset. Check all 32 MiB against the original. All 20 samples matched.
+   Rebuilding the three banks alone took about 40 ms in the later samples.
+4. Retain mutable audio buffers, DSP history, envelope and decoder state. A track
+   ID and playback position alone cannot recover guest-written audio RAM.
+   Textures can also change after upload. Replaying the displayed frame requires
+   the original draw-time VRAM, registers, palette, sprite tags and patch state.
+
+Before adopting references, measure index cost, peak memory and time to first
+frame after a cold load. Validate later missions, branching routes, bosses, both
+players and mid-transfer saves. Require matching source content and reject
+missing dependencies before applying state. Keep an independent full-snapshot
+reader for existing files if a future format introduces references.

@@ -15,6 +15,7 @@ The port supports a full playthrough and remains under active development. This 
 - **Video settings** include optional 448p overscan cropping and two modes on every renderer, Original and Linear Softening. Vulkan and Direct3D 11 also support ScaleNxPlus and xBrz. ScaleNxPlus scales sprites on the GPU at 2× for 1× internal rendering and at 4× for higher integer internal resolutions. The finished frame is scaled linearly to the window. xBrz automatically selects a GPU sprite scaling factor from 2× to 6× based on the viewport and internal resolution. [Sprite filter details](docs/runtime-render.md#metal-slug-6-sprite-filters)
 - **[Input Settings](docs/atomiswave.md#inputs)** supports a shared keyboard and separate controllers. You can reconnect a controller during play without losing its bindings.
 - **Window shortcuts** include fullscreen (`F11` or `Alt+Enter`), pause (`~`), the frame-rate and speed counter (`F10`), screenshots (`F12`) and diagnostic frame captures (`Ctrl+F11`).
+- **[Save states](docs/save-state.md)** provide nine slots. Select one under `Tab → Save States`. Press `F7` to overwrite the current slot or `F8` to load it. The selection survives a restart. Keep x86 and x64 saves separate.
 - **`config.toml`** stores interface language, video settings, input bindings, and patch preferences. The menu can import legacy `patches.toml` and `bindings.txt` from the same directory when `config.toml` is missing.
 - **Runtime patches**
   - **Force Maximum Brightness** (`maximum_brightness`) applies the game's maximum-brightness setting, including startup logos, the opening animation, and the Rush gauge.
@@ -138,6 +139,8 @@ to run the game. The two launch modes use separate data directories.
 | --- | --- | --- | --- |
 | Source build with `--config game/game.toml` | `local/rom/` | `local/config.toml` | `local/nvram/` |
 | Portable launch without `--config` | `data/cart/` after setup | `data/config.toml` | `data/nvram/` |
+
+Quick saves use `states/slot1.state` through `states/slot9.state` beside the `nvram/` directory in each launch mode. Wait for the disk confirmation before copying a file.
 
 ## License & Third-Party Notices
 
