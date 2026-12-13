@@ -14,6 +14,7 @@
 #include "dream/runtime/patch_menu.h"
 
 namespace dream {
+class Checkpoint;
 class System;
 namespace aica {
 class Aica;
@@ -59,6 +60,7 @@ public:
     void request_live_change(std::string_view key, bool enabled);
     void sync_live_values(System& sys, const std::function<void(std::string_view, bool)>& changed);
     void on_machine_ready(System& sys, aw::Machine* atomiswave);
+    void capture(Checkpoint& slot);
     void on_guest_vblank(System& sys);
     void on_window_vblank(System& sys, const aica::Aica* aica);
     void on_display_render(std::uint64_t frame);

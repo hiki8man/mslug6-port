@@ -28,6 +28,7 @@ struct GameProfile {
     ArcadeSettingsFactory arcade_settings = nullptr;
     void (*enable_sprite_tags)(bool) = nullptr;
     std::vector<std::uint32_t> (*capture_sprite_tags)(std::span<const std::uint32_t>) = nullptr;
+    void (*capture_state)(Checkpoint&) = nullptr;
 };
 
 int run_game(int argc, char** argv, const GameProfile& game);

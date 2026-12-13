@@ -1,6 +1,7 @@
 add_library(dream_boot STATIC
   boot_main.cpp
   guest_run.cpp
+  memory_slot.cpp
   boot_cli.cpp
   boot_debug.cpp
   boot_diagnostics.cpp

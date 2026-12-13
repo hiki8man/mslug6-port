@@ -3,6 +3,8 @@
 #include <chrono>
 #include <cstdint>
 
+#include "dream/runtime/sh4/dispatch.h"
+
 namespace dream::boot {
 struct BootMachine;
 struct BootOptions;
@@ -10,6 +12,7 @@ struct GameProfile;
 
 // The guest thread writes the result. The caller reads it after that thread joins.
 struct GuestRun {
+    sh4::DispatchHook on_dispatch;
     const char* stop = "returned from the entry function";
     bool soft_reset = false;
     int rc = 0;

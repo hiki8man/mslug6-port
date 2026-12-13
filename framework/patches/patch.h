@@ -17,6 +17,7 @@ public:
     virtual void request_live_change(bool) {}
     virtual std::optional<bool> live_value(System&) const { return std::nullopt; }
     virtual void on_machine_ready(System&, aw::Machine*) {}
+    virtual void capture(Checkpoint&) {}
     virtual void on_guest_vblank(System&) {}
     virtual void on_window_vblank(System&, const aica::Aica*) {}
     virtual void on_display_render(std::uint64_t) {}

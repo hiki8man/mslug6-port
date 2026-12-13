@@ -4,6 +4,7 @@
 #include <atomic>
 #include <unordered_map>
 
+#include "dream/runtime/checkpoint.h"
 #include "dream/runtime/memory.h"
 
 namespace dream::mslug6 {
@@ -110,6 +111,11 @@ void submit_sprite(Memory& memory, std::uint32_t record) noexcept {
 
 void enable_sprite_tags(bool value) noexcept {
     enabled.store(value, std::memory_order_relaxed);
+}
+
+void capture_sprite_state(Checkpoint& slot) {
+    // Unsubmitted quads still in guest RAM must retain their sprite filter tags.
+    slot.keep(group, pass, next_group, slots, ordinal, recent, submissions);
 }
 
 std::vector<std::uint32_t> capture_sprite_tags(std::span<const std::uint32_t> stream) {

@@ -5,8 +5,9 @@
 #include <vector>
 
 namespace dream {
+class Checkpoint;
 class Memory;
-}
+}  // namespace dream
 
 namespace dream::mslug6 {
 
@@ -33,6 +34,7 @@ private:
 void mark_sprite(std::uint32_t record) noexcept;
 void submit_sprite(Memory& memory, std::uint32_t record) noexcept;
 void enable_sprite_tags(bool enabled) noexcept;
+void capture_sprite_state(Checkpoint& slot);
 std::vector<std::uint32_t> capture_sprite_tags(std::span<const std::uint32_t> stream);
 
 #else

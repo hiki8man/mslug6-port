@@ -65,7 +65,7 @@ void GuestRun::execute(BootMachine& machine, [[maybe_unused]] const BootOptions&
         } else
 #endif
         {
-            dream::sh4::run_guest(machine.sys.ctx, machine.sys.memory, entry);
+            dream::sh4::run_with_dispatch(machine.sys.ctx, machine.sys.memory, entry, on_dispatch);
         }
     } catch (const SoftReset&) {
         soft_reset = true;

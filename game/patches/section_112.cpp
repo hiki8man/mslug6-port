@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <optional>
 
+#include "dream/runtime/checkpoint.h"
 #include "dream/runtime/sh4/abi.h"
 #include "dream/runtime/sh4/ops.h"
 #include "dream/runtime/system.h"
@@ -106,6 +107,10 @@ public:
     }
 
     void on_guest_vblank(System& sys) override { frame_ = sys.spg.frames(); }
+
+    void capture(Checkpoint& slot) override {
+        slot.keep(contents_, file_, frame_, attempted_, ready_);
+    }
 
     void tick(sh4::Ctx& c, Memory& m) {
         if (c.gbr != kMainThread)

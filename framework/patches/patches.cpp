@@ -133,6 +133,10 @@ void Patches::on_machine_ready(System& sys, aw::Machine* atomiswave) {
     for (auto& patch : patches_) patch->on_machine_ready(sys, atomiswave);
 }
 
+void Patches::capture(Checkpoint& slot) {
+    for (auto& patch : patches_) patch->capture(slot);
+}
+
 void Patches::on_guest_vblank(System& sys) {
     for (auto& patch : patches_) patch->on_guest_vblank(sys);
 }

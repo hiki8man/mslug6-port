@@ -16,6 +16,7 @@ dream::boot::GameProfile game::profile() {
 #ifdef DREAM_WITH_RENDERER
     result.enable_sprite_tags = dream::mslug6::enable_sprite_tags;
     result.capture_sprite_tags = dream::mslug6::capture_sprite_tags;
+    result.capture_state = dream::mslug6::capture_sprite_state;
 #endif
     return result;
 }
