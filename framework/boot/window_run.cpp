@@ -23,6 +23,8 @@ WindowRun::~WindowRun() {
 
 bool WindowRun::open(const BootProfile& profile) {
     const auto& [cfg, profile_dir, settings_path] = profile;
+    store = std::make_unique<SlotStore>(settings_path.parent_path() / "states",
+                                        MemorySlot::identity(game));
     if (session.atomiswave && game.arcade_settings) {
         arcade = game.arcade_settings();
         arcade->on_machine_ready(*session.atomiswave);
@@ -108,15 +110,23 @@ bool WindowRun::open(const BootProfile& profile) {
 
 void WindowRun::run(GuestRun& guest, std::uint32_t entry) {
     guest.on_dispatch = [this](std::uint32_t& next_pc) {
-        if (window_state.paused.load(std::memory_order_relaxed) ||
-            video.slot_request.load(std::memory_order_relaxed) != SlotRequest::None)
+        if (window_state.paused.load(std::memory_order_relaxed) || video.slot_requested())
             service_slot(next_pc);
     };
-    const auto result = run_window(*live, video, patches, arcade.get(), window_state, [&] {
+    const auto result = run_window(*live, video, *store, patches, arcade.get(), window_state, [&] {
         guest.execute(machine, opt, entry);
         return guest.soft_reset;
     });
     guest.on_dispatch = {};
+    store->finish();
+    for (;;) {
+        const auto completed = store->poll();
+        if (completed.result == SlotResult::None)
+            break;
+        if (completed.result == SlotResult::Failed)
+            std::fprintf(stderr, "state: write failed for %s %u\n",
+                         completed.number ? "slot" : "selection", completed.number);
+    }
     if (result == WindowExit::Restart || result == WindowExit::RestartRenderer) {
         guest.soft_reset = true;
         restart_renderer = result == WindowExit::RestartRenderer;

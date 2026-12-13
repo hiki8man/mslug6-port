@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <future>
 #include <utility>
@@ -8,6 +9,29 @@
 namespace {
 using namespace dream::boot;
 using Status = VideoQueue::TakeStatus;
+
+TEST_CASE("video: each save, load and notice keeps the slot selected when posted") {
+    VideoQueue queue;
+    CHECK_FALSE(queue.slot_requested());
+    CHECK_FALSE(queue.request_slot(SlotRequest::Save, 0));
+    CHECK_FALSE(queue.request_slot(SlotRequest::Load, 10));
+    CHECK(queue.request_slot(SlotRequest::Save, 9));
+    CHECK_FALSE(queue.request_slot(SlotRequest::Load, 1));
+    CHECK(queue.slot_requested());
+    auto save = queue.take_slot_request();
+    CHECK(save.kind == SlotRequest::Save);
+    CHECK(save.number == 9);
+    CHECK(queue.request_slot(SlotRequest::Load, 1));
+    queue.slot_notice(SlotNotice::Saving, save.number);
+    const auto load = queue.take_slot_request();
+    CHECK(load.kind == SlotRequest::Load);
+    CHECK(load.number == 1);
+    CHECK_FALSE(queue.slot_requested());
+    const auto notice = queue.take_slot_notice();
+    CHECK(notice.kind == SlotNotice::Saving);
+    CHECK(notice.number == 9);
+    CHECK(queue.take_slot_notice().kind == SlotNotice::None);
+}
 
 VideoRender draw(std::uint32_t address, std::uint64_t frame) {
     VideoRender job;
@@ -138,7 +162,9 @@ TEST_CASE("video: short input pulses survive one poll, independently for each pl
 TEST_CASE("video: saving waits for earlier draws and a discarded barrier releases the producer") {
     VideoQueue queue;
     REQUIRE(queue.enqueue(draw(0, 10)));
-    auto saved = std::async(std::launch::async, [&] { return queue.save_frame(); });
+    const auto previous = SlotFrame{}.encode({});
+    SlotData output = previous;
+    auto saved = std::async(std::launch::async, [&] { return queue.save_frame(output); });
     VideoWork job;
     const auto first = queue.take_or_timeout(job, 2000);
     CHECK(first == Status::Work);
@@ -154,16 +180,106 @@ TEST_CASE("video: saving waits for earlier draws and a discarded barrier release
     CHECK(barrier->request == SlotRequest::Save);
     CHECK(saved.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout);
     SUBCASE("completed") {
-        barrier->done.set_value(true);
+        const auto replacement = SlotFrame{}.encode({});
+        barrier->done.set_value(replacement);
         CHECK(saved.get());
+        CHECK(output == replacement);
+        CHECK(output != previous);
     }
     SUBCASE("abandoned by the consumer") {
         job = VideoState{};
         CHECK_FALSE(saved.get());
+        CHECK(output == previous);
     }
     queue.close(true);
     CHECK_FALSE(queue.save_frame());
     CHECK_FALSE(queue.reset_for_load());
+}
+
+TEST_CASE("video: a disk frame retains all RGBA pixels and scanout metadata") {
+    SlotFrame source;
+    source.frame = (std::uint64_t{1} << 39) + 123;
+    source.valid = true;
+    source.offscreen = true;
+    source.shown.enabled = true;
+    source.shown.width = 2;
+    source.shown.height = 2;
+    source.shown.address = 0x1234;
+    source.shown.modulus = 24;
+    source.shown.format = dream::render::FramebufferFormat::Argb8888;
+    source.shown.concat = 5;
+    const std::vector<std::uint32_t> original{0xabcdef01, 0xff345678, 0x00000000, 0xffffffaa};
+    const auto image = source.encode(original);
+    REQUIRE(image);
+    SlotFrame restored;
+    std::vector<std::uint32_t> pixels;
+    REQUIRE(restored.decode(*image, &pixels));
+    CHECK(pixels == original);
+    CHECK(restored.valid);
+    CHECK(restored.offscreen);
+    CHECK(restored.frame == source.frame);
+    CHECK(restored.shown.enabled);
+    CHECK_FALSE(restored.shown.blanked);
+    CHECK(restored.shown.width == 2);
+    CHECK(restored.shown.height == 2);
+    CHECK(restored.shown.address == source.shown.address);
+    CHECK(restored.shown.modulus == source.shown.modulus);
+    CHECK(restored.shown.format == source.shown.format);
+    CHECK(restored.shown.concat == source.shown.concat);
+
+    SlotBytes broken = *image;
+    SUBCASE("short header") {
+        broken.resize(1);
+    }
+    SUBCASE("short payload") {
+        broken.pop_back();
+    }
+    SUBCASE("unexpected trailing data") {
+        broken.push_back(1);
+    }
+    SUBCASE("invalid dimensions") {
+        std::fill_n(broken.begin() + 16, 8, 0xff);
+    }
+    SUBCASE("invalid flags") {
+        broken[4] = 0xff;
+    }
+    restored.frame = 99;
+    CHECK_FALSE(restored.decode(broken, &pixels));
+    CHECK(restored.frame == 99);
+    CHECK(pixels == original);
+}
+
+TEST_CASE("video: disabled and blanked scanouts carry no stale pixels") {
+    SlotFrame source;
+    SUBCASE("no scanout yet") {}
+    SUBCASE("blanked") {
+        source.valid = true;
+        source.shown.blanked = true;
+    }
+    const auto image = source.encode({});
+    REQUIRE(image);
+    SlotFrame restored;
+    std::vector<std::uint32_t> pixels{1, 2, 3};
+    REQUIRE(restored.decode(*image, &pixels));
+    CHECK(restored.valid == source.valid);
+    CHECK(restored.shown.blanked == source.shown.blanked);
+    CHECK(pixels.empty());
+}
+
+TEST_CASE("video: a malformed disk image cannot discard pending scanout") {
+    VideoQueue queue;
+    queue.scan_out(display(33));
+    auto restored = std::async(std::launch::async, [&] {
+        return queue.reset_for_load(std::make_shared<SlotBytes>(1, 0));
+    });
+    const auto status = restored.wait_for(std::chrono::seconds(2));
+    if (status != std::future_status::ready)
+        queue.close(true);
+    REQUIRE(status == std::future_status::ready);
+    CHECK_FALSE(restored.get());
+    VideoWork work;
+    REQUIRE(queue.take_or_timeout(work, 0) == Status::Work);
+    CHECK(std::get<VideoState>(work).frame == 33);
 }
 
 TEST_CASE("video: restoring drops old controller and coin pulses only after acknowledgement") {
@@ -174,7 +290,16 @@ TEST_CASE("video: restoring drops old controller and coin pulses only after ackn
     queue.publish_input(input, input, true, true);
     queue.publish_input({}, {}, false, false);
     queue.requests = VideoQueue::Screenshot | VideoQueue::Capture | VideoQueue::ToggleFps;
-    auto restored = std::async(std::launch::async, [&] { return queue.reset_for_load(); });
+    SlotData from_disk;
+    bool success = true;
+    SUBCASE("memory restore succeeds") {}
+    SUBCASE("disk restore succeeds") {
+        from_disk = SlotFrame{}.encode({});
+    }
+    SUBCASE("restore fails") {
+        success = false;
+    }
+    auto restored = std::async(std::launch::async, [&] { return queue.reset_for_load(from_disk); });
     VideoWork job;
     const auto status = queue.take_or_timeout(job, 2000);
     if (status != Status::Work)
@@ -182,14 +307,8 @@ TEST_CASE("video: restoring drops old controller and coin pulses only after ackn
     REQUIRE(status == Status::Work);
     auto& barrier = std::get<VideoSlotJob>(job);
     CHECK(barrier.request == SlotRequest::Load);
-    bool success = false;
-    SUBCASE("restore succeeds") {
-        success = true;
-    }
-    SUBCASE("restore fails") {
-        success = false;
-    }
-    barrier.done.set_value(success);
+    CHECK(barrier.from_disk == from_disk);
+    barrier.done.set_value(success ? SlotFrame{}.encode({}) : SlotData{});
     CHECK(restored.get() == success);
     ControllerState p2;
     bool coin1 = false, coin2 = false;

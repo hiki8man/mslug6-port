@@ -133,6 +133,8 @@ void ImGuiOverlay::draw_main_page(Actions& actions, float scale) {
     ImGui::Separator();
     ImGui::Spacing();
 
+    if (nav().row("##states", dream::i18n::tr("menu.states"), scale, ">"))
+        page_ = Page::States;
     if (nav().row("##resume", dream::i18n::tr("menu.resume"), scale))
         actions.resume = true;
     if (nav().row("##restart", dream::i18n::tr("menu.restart"), scale))
@@ -143,6 +145,51 @@ void ImGuiOverlay::draw_main_page(Actions& actions, float scale) {
     ImGui::Spacing();
     ImGui::Separator();
     draw_centered_text(dream::i18n::tr("menu.main_hint"), kHintCol);
+}
+
+void ImGuiOverlay::sync_slots(unsigned current, const std::array<std::string, 9>& labels) {
+    std::lock_guard lock(mutex_);
+    current_slot_ = current >= 1 && current <= labels.size() ? current : 1;
+    slot_labels_ = labels;
+}
+
+void ImGuiOverlay::draw_states_page(Actions& actions, float scale) {
+    draw_centered_text(dream::i18n::tr("menu.states"), kTitleCol);
+    ImGui::Separator();
+
+    const auto value = "< " + std::to_string(current_slot_) + " >";
+    const auto row = nav().row("##current", dream::i18n::tr("state.current_slot"), scale,
+                               value.c_str(), true, RowKind::Toggle);
+    if (row.delta) {
+        const int count = static_cast<int>(slot_labels_.size());
+        actions.select_slot = (static_cast<int>(current_slot_) - 1 + row.delta + count) % count + 1;
+    }
+    if (nav().row("##save", dream::i18n::tr("state.save"), scale, "F7"))
+        actions.save_slot = true;
+    if (nav().row("##load", dream::i18n::tr("state.load"), scale, "F8"))
+        actions.load_slot = true;
+    if (actions.save_slot || actions.load_slot)
+        actions.select_slot = current_slot_;
+
+    ImGui::Separator();
+    for (unsigned i = 0; i < slot_labels_.size(); ++i) {
+        ImGui::PushID(static_cast<int>(i));
+        const bool current = current_slot_ == i + 1;
+        auto label = dream::i18n::format("state.slot_name", {std::to_string(i + 1)});
+        if (current)
+            label += std::string("  (") + dream::i18n::tr("ui.current") + ")";
+        if (nav().row("##slot", label.c_str(), scale, slot_labels_[i].c_str(), current) && !current)
+            actions.select_slot = i + 1;
+        ImGui::PopID();
+    }
+    if (actions.select_slot)
+        current_slot_ = actions.select_slot;
+
+    ImGui::Separator();
+    if (nav().row("##back", dream::i18n::tr("ui.back"), scale))
+        page_ = Page::Main;
+    ImGui::Separator();
+    draw_centered_text(dream::i18n::tr("state.hint"), kHintCol);
 }
 
 void ImGuiOverlay::draw_contents(const OverlayState& state, Actions& actions) {
@@ -160,7 +207,11 @@ void ImGuiOverlay::draw_contents(const OverlayState& state, Actions& actions) {
         draw_fps_corner(scale, state.fps, state.speed);
 
     if (state.notice_key && !state.show_menu) {
-        const auto* message = dream::i18n::tr(state.notice_key);
+        const auto text =
+            state.notice_slot
+                ? dream::i18n::format(state.notice_key, {std::to_string(state.notice_slot)})
+                : dream::i18n::tr(state.notice_key);
+        const auto* message = text.c_str();
         const auto size = ImGui::CalcTextSize(message);
         const float x = (io.DisplaySize.x - size.x) * 0.5f;
         const float y = io.DisplaySize.y * 0.87f - size.y * 0.5f;
@@ -222,6 +273,9 @@ void ImGuiOverlay::draw_contents(const OverlayState& state, Actions& actions) {
                     break;
                 case Page::Patches:
                     draw_patches_page(actions, scale);
+                    break;
+                case Page::States:
+                    draw_states_page(actions, scale);
                     break;
             }
             nav().end();

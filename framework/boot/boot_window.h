@@ -11,6 +11,7 @@ namespace dream::boot {
 
 struct Live;
 class VideoQueue;
+class SlotStore;
 class Patches;
 class ArcadeSettings;
 
@@ -23,8 +24,9 @@ struct WindowRunState {
 enum class WindowExit { GuestStopped, Closed, Restart, RestartRenderer, Failed };
 
 // Runs on the SDL event thread. The guest callback returns whether reset discards queued video.
-WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSettings* arcade,
-                      WindowRunState& state, const std::function<bool()>& run_guest);
+WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& patches,
+                      ArcadeSettings* arcade, WindowRunState& state,
+                      const std::function<bool()>& run_guest);
 
 }  // namespace dream::boot
 

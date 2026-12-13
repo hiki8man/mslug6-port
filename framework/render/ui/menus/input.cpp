@@ -277,8 +277,9 @@ void ImGuiOverlay::draw_system_input_page(Actions& actions, float scale) {
     draw_device_selector(actions, scale, true);
 
     const ArcadeAction sys_actions[] = {
-        ArcadeAction::SysMenu,    ArcadeAction::SysPause,     ArcadeAction::SysTest,
-        ArcadeAction::SysService, ArcadeAction::SysToggleFps, ArcadeAction::SysScreenshot,
+        ArcadeAction::SysMenu,         ArcadeAction::SysPause,     ArcadeAction::SysTest,
+        ArcadeAction::SysService,      ArcadeAction::SysToggleFps, ArcadeAction::SysScreenshot,
+        ArcadeAction::SysSlotPrevious, ArcadeAction::SysSlotNext,
     };
     for (ArcadeAction act : sys_actions) draw_binding_row(act, kSystemSlot, actions, scale);
 

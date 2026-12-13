@@ -45,6 +45,8 @@ enum class ArcadeAction : unsigned {
     SysService,
     SysToggleFps,
     SysScreenshot,
+    SysSlotPrevious,
+    SysSlotNext,
     Count
 };
 

@@ -49,6 +49,8 @@ constexpr ActionMeta kMeta[] = {
     {ArcadeAction::SysService, "sys_service", "action.sys_service"},
     {ArcadeAction::SysToggleFps, "sys_fps", "action.sys_fps"},
     {ArcadeAction::SysScreenshot, "sys_screenshot", "action.sys_screenshot"},
+    {ArcadeAction::SysSlotPrevious, "sys_slot_previous", "action.sys_slot_previous"},
+    {ArcadeAction::SysSlotNext, "sys_slot_next", "action.sys_slot_next"},
 };
 static_assert(sizeof(kMeta) / sizeof(kMeta[0]) == kArcadeActionCount);
 
@@ -343,6 +345,8 @@ void ArcadeInputMap::reset_system_defaults() {
     (*this)[ArcadeAction::SysService] = {key("F2")};
     (*this)[ArcadeAction::SysToggleFps] = {key("F10")};
     (*this)[ArcadeAction::SysScreenshot] = {key("F12")};
+    (*this)[ArcadeAction::SysSlotPrevious].clear();
+    (*this)[ArcadeAction::SysSlotNext].clear();
 }
 
 void ArcadeInputMap::reset_system_defaults(bool is_gamepad) {

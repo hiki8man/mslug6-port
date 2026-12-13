@@ -31,6 +31,7 @@ public:
         double fps = 0.0;
         double speed = 0.0;
         const char* notice_key = nullptr;
+        unsigned notice_slot = 0;
     };
 
     struct Actions {
@@ -43,6 +44,10 @@ public:
         bool bindings_changed = false;
         bool crop_448p_changed = false;
         bool crop_448p_value = false;
+        // A save or load always carries its target. A number alone just selects it.
+        unsigned select_slot = 0;
+        bool save_slot = false;
+        bool load_slot = false;
         std::optional<VideoFilter> video_filter;
         std::optional<std::pair<std::string_view, bool>> live_patch;
         std::optional<ArcadeSettingChange> arcade_setting;
@@ -55,6 +60,7 @@ public:
     void enqueue_sdl_event(const void* sdl_event);
 
     void sync_arcade_input(const ArcadeInputMap& map);
+    void sync_slots(unsigned current, const std::array<std::string, 9>& labels);
     void sync_devices(const std::vector<input::DeviceInfo>& devices);
     std::string capture_device() const;
     void set_game_menu(std::string title, const std::vector<PatchMenuEntry>& entries);
@@ -91,6 +97,7 @@ private:
         Video,
         Arcade,
         Patches,
+        States,
         Choices
     };
     static Page parent_page(Page page);
@@ -112,6 +119,7 @@ private:
     void create_ui_context();
     void draw_contents(const OverlayState& state, Actions& actions);
     void draw_main_page(Actions& actions, float scale);
+    void draw_states_page(Actions& actions, float scale);
     void draw_input_page(float scale);
     void draw_video_page(Actions& actions, float scale);
     void draw_patches_page(Actions& actions, float scale);
@@ -164,6 +172,8 @@ private:
     std::string title_;
     std::string config_path_;
     std::vector<PatchItem> patches_;
+    unsigned current_slot_ = 1;
+    std::array<std::string, 9> slot_labels_;
     std::vector<ArcadeItem> arcade_settings_;
     std::size_t arcade_selection_ = 0;
     std::uint64_t arcade_revision_ = 0;

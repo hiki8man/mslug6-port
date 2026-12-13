@@ -9,12 +9,15 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <variant>
 #include <vector>
 
+#include "dream/render/framebuffer.h"
 #include "dream/runtime/maple/maple.h"
 #include "dream/runtime/mem/dc_memory.h"
 
+#include "boot/slot_store.h"
 #include "patches/patches.h"
 
 namespace dream::boot {
@@ -51,14 +54,46 @@ struct VideoRender {
     std::vector<std::uint32_t> sprite_groups;
 };
 
-enum class SlotRequest { None, Save, Load };
-enum class SlotNotice { None, Saved, Loaded, Empty, Failed };
+enum class SlotRequest : std::uint8_t { None, Save, Load };
+enum class SlotNotice : std::uint8_t {
+    None,
+    Selected,
+    SelectionFailed,
+    Saving,
+    Saved,
+    Loaded,
+    Empty,
+    Failed,
+    DiskFailed,
+    Incompatible
+};
+
+// Publish the operation and its slot as one unit across the event, guest and render threads.
+template <class Kind>
+struct SlotMessage {
+    Kind kind{};
+    std::uint8_t number = 0;
+};
+
+// The CPU-visible scanout can lag behind the most recent GPU draw. Keep its
+// actual dimensions and pixels so that restoring while paused is lossless.
+struct SlotFrame {
+    render::FramebufferInfo shown;
+    std::uint64_t frame = 0;
+    bool valid = false;
+    bool offscreen = false;
+
+    SlotData encode(std::span<const std::uint32_t> pixels) const;
+    // Omit pixels to validate a disk image before touching the live queue.
+    bool decode(const SlotBytes& data, std::vector<std::uint32_t>* pixels = nullptr);
+};
 
 // The renderer owns the displayed pixels. Serialize checkpoint work with its other
 // jobs so neither a pending draw nor an old scan-out can leak across a restore.
 struct VideoSlotJob {
     SlotRequest request;
-    std::promise<bool> done;
+    SlotData from_disk;
+    std::promise<SlotData> done;  // Null on failure, otherwise the active immutable image.
 };
 using VideoWork = std::variant<VideoRender, VideoState, VideoSlotJob>;
 
@@ -77,11 +112,23 @@ public:
     void close(bool discard = false);
 
     // Called by the emulation thread at a resumable guest boundary.
-    bool save_frame() { return slot_barrier(SlotRequest::Save); }
-    bool reset_for_load();
-    void slot_notice(SlotNotice notice) { notice_.store(notice); }
-    SlotNotice take_slot_notice() { return notice_.exchange(SlotNotice::None); }
-    std::atomic<SlotRequest> slot_request{SlotRequest::None};
+    bool save_frame(SlotData& out);
+    bool save_frame() { return slot_barrier(SlotRequest::Save, {}) != nullptr; }
+    bool reset_for_load(SlotData from_disk = {});
+    bool request_slot(SlotRequest kind, unsigned number) {
+        SlotMessage<SlotRequest> idle{};
+        return valid_slot(number) && kind != SlotRequest::None &&
+               slot_request_.compare_exchange_strong(idle,
+                                                     {kind, static_cast<std::uint8_t>(number)});
+    }
+    bool slot_requested() const {
+        return slot_request_.load(std::memory_order_relaxed).kind != SlotRequest::None;
+    }
+    SlotMessage<SlotRequest> take_slot_request() { return slot_request_.exchange({}); }
+    void slot_notice(SlotNotice kind, unsigned number) {
+        notice_.store({kind, static_cast<std::uint8_t>(number)});
+    }
+    SlotMessage<SlotNotice> take_slot_notice() { return notice_.exchange({}); }
 
     void publish_input(const dream::maple::ControllerState& pad1,
                        const dream::maple::ControllerState& pad2, bool coin1, bool coin2);
@@ -94,8 +141,9 @@ public:
     std::atomic<unsigned> requests{0};
 
 private:
-    bool slot_barrier(SlotRequest request);
-    std::atomic<SlotNotice> notice_{SlotNotice::None};
+    SlotData slot_barrier(SlotRequest request, SlotData from_disk);
+    std::atomic<SlotMessage<SlotRequest>> slot_request_{};
+    std::atomic<SlotMessage<SlotNotice>> notice_{};
     std::mutex mutex_;
     std::mutex input_mutex_;
     std::condition_variable ready_;

@@ -55,6 +55,27 @@ TEST_CASE("the menu keeps a keyboard shortcut even after clearing or loading res
     CHECK(map.get_device_binding(action, true).code == "guide");
 }
 
+TEST_CASE("save slot shortcuts are optional and persist per input device") {
+    constexpr auto previous = ArcadeAction::SysSlotPrevious;
+    constexpr auto next = ArcadeAction::SysSlotNext;
+    auto map = ArcadeInputMap::from_text("[input]\nsys_pause = \"key:F6\"");
+    CHECK(map[previous].empty());
+    CHECK(map[next].empty());
+    REQUIRE(map.select_device(2, "pad", "Controller", false));
+    map.set_device_binding(previous, false, {BindSource::Key, "F4"});
+    map.set_device_binding(next, true, {BindSource::Button, "x"});
+    for (const auto& text : {map.to_text(), map.to_toml_input_section()}) {
+        auto copy = ArcadeInputMap::from_text(text);
+        CHECK(copy.get_device_binding(ArcadeAction::SysPause, false).code == "F6");
+        CHECK(copy.get_device_binding(previous, false).code == "F4");
+        copy.reset_system_defaults(false);
+        CHECK(copy[previous].empty());
+        CHECK(copy.get_device_binding(next, true).code == "x");
+        copy.reset_system_defaults(true);
+        CHECK(copy[next].empty());
+    }
+}
+
 TEST_CASE("arcade device selection reserves pads per player but shares the keyboard") {
     auto map = ArcadeInputMap::defaults();
     CHECK(map.selected_device[0].empty());

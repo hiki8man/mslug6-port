@@ -2,8 +2,13 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <ctime>
 #include <exception>
+#include <string>
 #include <thread>
+#include <utility>
+
+#include "dream/runtime/i18n.h"
 
 #include "boot/arcade_settings.h"
 #include "boot/boot_video.h"
@@ -13,6 +18,35 @@ namespace dream::boot {
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+std::string slot_label(const SlotInfo& info) {
+    switch (info.kind) {
+        case SlotInfo::Empty:
+            return i18n::tr("state.blank");
+        case SlotInfo::Saving:
+            return i18n::tr("state.writing");
+        case SlotInfo::Memory:
+            return i18n::tr("state.memory");
+        case SlotInfo::Unavailable:
+            return i18n::tr("state.unavailable");
+        case SlotInfo::Disk:
+            break;
+    }
+    using namespace std::chrono;
+    const auto modified = system_clock::now() +
+                          duration_cast<system_clock::duration>(info.modified - file_clock::now());
+    const auto time = system_clock::to_time_t(modified);
+    std::tm local{};
+#ifdef _WIN32
+    if (localtime_s(&local, &time) != 0)
+#else
+    if (!localtime_r(&time, &local))
+#endif
+        return i18n::tr("state.unavailable");
+    char text[24]{};
+    std::strftime(text, sizeof(text), "%m-%d  %H:%M", &local);
+    return text;
+}
 
 void report_times(const char* label, std::vector<double>& samples) {
     if (samples.empty())
@@ -25,8 +59,9 @@ void report_times(const char* label, std::vector<double>& samples) {
 
 }  // namespace
 
-WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSettings* arcade,
-                      WindowRunState& state, const std::function<bool()>& run_guest) {
+WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& patches,
+                      ArcadeSettings* arcade, WindowRunState& state,
+                      const std::function<bool()>& run_guest) {
     using render::ArcadeAction;
     using render::Control;
     enum Action : unsigned {
@@ -42,6 +77,7 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
     std::atomic<bool> guest_done{false};
     std::atomic<bool> video_failed{false};
     std::atomic<bool> menu_open{false};
+    std::atomic<bool> refresh_slots{true};
     bool rearm_escape = false;
     bool restart = false;
     bool restart_renderer = false;
@@ -77,12 +113,24 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
         if (arcade && act.arcade_setting)
             arcade->request(*act.arcade_setting);
         unsigned pending = 0;
+        if (act.select_slot) {
+            if (!slots.select(act.select_slot)) {
+                video.slot_notice(SlotNotice::SelectionFailed, 0);
+            } else if (act.save_slot != act.load_slot) {
+                if (video.request_slot(act.save_slot ? SlotRequest::Save : SlotRequest::Load,
+                                       act.select_slot))
+                    pending |= Resume;
+            }
+            refresh_slots = true;
+        }
         if (act.request_capture)
             pending |= Capture;
         if (act.cancel_capture)
             pending |= CancelCapture;
-        if (act.bindings_changed)
+        if (act.bindings_changed) {
             pending |= Bindings;
+            refresh_slots = true;  // The interface language may have changed.
+        }
         if (act.resume)
             pending |= Resume;
         if (act.restart)
@@ -96,6 +144,8 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
     };
 
     const auto set_menu_open = [&](bool open) {
+        if (open)
+            refresh_slots = true;
         menu_open.store(open);
         live.window.set_escape_quits(false);
         rearm_escape = !open;
@@ -115,19 +165,36 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
         const auto status = video.take_or_timeout(work, timeout_ms);
         if (status == Status::Closed)
             return status;
-        live.show_slot_notice(video.take_slot_notice());
+        const auto notice = video.take_slot_notice();
+        if (notice.kind != SlotNotice::None) {
+            live.show_slot_notice(notice.kind, notice.number);
+            refresh_slots = true;
+        } else if (const auto completed = slots.poll(); completed.result != SlotResult::None) {
+            const auto kind = completed.result == SlotResult::Saved ? SlotNotice::Saved
+                              : completed.number                    ? SlotNotice::DiskFailed
+                                                                    : SlotNotice::SelectionFailed;
+            live.show_slot_notice(kind, completed.number);
+            refresh_slots = true;
+        }
+        // Only touch file metadata on menu entry or when a slot changes.
+        if (menu_open.load() && refresh_slots.exchange(false)) {
+            std::array<std::string, kSlotCount> labels;
+            for (unsigned i = 0; i < labels.size(); ++i) labels[i] = slot_label(slots.info(i + 1));
+            live.imgui.sync_slots(slots.current(), labels);
+        }
         if (status == Status::Work) {
             if (auto* job = std::get_if<VideoSlotJob>(&work)) {
                 // Handle the barrier even while paused. A rejected readback must
                 // leave the last successfully saved slot intact.
-                bool ok = false;
+                SlotData frame;
                 try {
-                    ok = job->request == SlotRequest::Save ? live.save_frame()
-                                                           : live.reset_for_load();
+                    frame = job->request == SlotRequest::Save
+                                ? live.save_frame()
+                                : live.reset_for_load(std::move(job->from_disk));
                 } catch (const std::bad_alloc&) {
-                    ok = false;
+                    // Leave the previous slot intact and report failure.
                 }
-                job->done.set_value(ok);
+                job->done.set_value(std::move(frame));
             } else if (auto* draw = std::get_if<VideoRender>(&work)) {
                 const bool sample = measure(draw->state.frame);
                 const auto start = sample ? Clock::now() : Clock::time_point{};
@@ -226,13 +293,20 @@ WindowExit run_window(Live& live, VideoQueue& video, Patches& patches, ArcadeSet
                 video.notify();
             }
             if (!capturing && !menu_open.load()) {
+                const bool previous = live.window.arcade_pressed(ArcadeAction::SysSlotPrevious);
+                const bool next = live.window.arcade_pressed(ArcadeAction::SysSlotNext);
+                if (previous != next) {
+                    const auto number = adjacent_slot(slots.current(), next);
+                    if (slots.select(number))
+                        video.slot_notice(SlotNotice::Selected, number);
+                    else
+                        video.slot_notice(SlotNotice::SelectionFailed, 0);
+                }
                 const bool save = live.window.pressed(Control::QuickSave);
                 const bool load = live.window.pressed(Control::QuickLoad);
-                if (save != load) {
-                    auto idle = SlotRequest::None;
-                    video.slot_request.compare_exchange_strong(
-                        idle, save ? SlotRequest::Save : SlotRequest::Load);
-                }
+                if (save != load)
+                    video.request_slot(save ? SlotRequest::Save : SlotRequest::Load,
+                                       slots.current());
             }
             if (!capturing && (live.window.arcade_pressed(ArcadeAction::SysMenu) ||
                                live.window.pad_menu_pressed())) {

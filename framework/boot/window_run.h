@@ -10,6 +10,7 @@
 #include "boot/boot_video.h"
 #include "boot/boot_window.h"
 #include "boot/memory_slot.h"
+#include "boot/slot_store.h"
 
 namespace dream::boot {
 struct BootMachine;
@@ -39,6 +40,8 @@ private:
     void render_stream(const std::vector<std::uint32_t>& stream);
     void vblank();
     void service_slot(std::uint32_t& next_pc);
+    SlotNotice save_slot(unsigned number, std::uint32_t next_pc);
+    SlotNotice load_slot(unsigned number, std::uint32_t& next_pc);
     void sample_input();
     void pace();
     void measure_vblank(std::uint64_t frame);
@@ -54,6 +57,8 @@ private:
     VideoQueue video;
     VideoSnapshots snapshots;
     std::unique_ptr<MemorySlot> slot;
+    unsigned cached_slot = 0;
+    std::unique_ptr<SlotStore> store;
     WindowRunState window_state;
     bool restart_renderer = false;
     bool attached = false;

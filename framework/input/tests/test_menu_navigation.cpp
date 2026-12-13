@@ -10,6 +10,7 @@ struct MenuTest {
     using Page = ImGuiOverlay::Page;
     ImGuiOverlay ui;
     ImGuiOverlay::Actions result;
+    unsigned slot_actions = 0;
 
     MenuTest() {
         ImGui::CreateContext();
@@ -30,13 +31,16 @@ struct MenuTest {
             ui.process_events(true);
             ImGuiOverlay::Actions act;
             ui.draw_contents({true}, act);
+            if (act.select_slot)
+                ++slot_actions;
             if (act.quit || act.resume || act.arcade_setting || act.bindings_changed ||
-                act.video_filter)
+                act.video_filter || act.select_slot)
                 result = act;
         }
     }
     void key(ImGuiKey code, int hold = 1) {
         result = {};
+        slot_actions = 0;
         ImGui::GetIO().AddKeyEvent(code, true);
         frames(hold);
         ImGui::GetIO().AddKeyEvent(code, false);
@@ -75,6 +79,48 @@ TEST_CASE_FIXTURE(MenuTest, "menu wraps, jumps and restores the parent selection
     key(ImGuiKey_Home);
     key(ImGuiKey_Enter);
     CHECK(page() == Page::Input);
+}
+
+TEST_CASE_FIXTURE(MenuTest, "save-state selection wraps without loading or repeating") {
+    ui.sync_slots(1, {});
+    key(ImGuiKey_End);
+    for (int i = 0; i < 3; ++i) key(ImGuiKey_UpArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::States);
+    key(ImGuiKey_LeftArrow, 60);
+    CHECK(slot_actions == 1);
+    CHECK(result.select_slot == 9);
+    CHECK_FALSE(result.save_slot);
+    CHECK_FALSE(result.load_slot);
+    key(ImGuiKey_RightArrow);
+    CHECK(result.select_slot == 1);
+
+    key(ImGuiKey_End);
+    key(ImGuiKey_UpArrow);
+    key(ImGuiKey_Enter);
+    CHECK(result.select_slot == 9);
+    CHECK_FALSE(result.save_slot);
+    CHECK_FALSE(result.load_slot);
+    key(ImGuiKey_Home);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter, 60);
+    CHECK(slot_actions == 1);
+    CHECK(result.select_slot == 9);
+    CHECK(result.save_slot);
+    CHECK_FALSE(result.load_slot);
+
+    ui.sync_slots(4, {});
+    reopen();
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter, 60);
+    CHECK(slot_actions == 1);
+    CHECK(result.select_slot == 4);
+    CHECK_FALSE(result.save_slot);
+    CHECK(result.load_slot);
+    back();
+    CHECK(page() == Page::Main);
+    key(ImGuiKey_Enter);
+    CHECK(page() == Page::States);
 }
 
 TEST_CASE_FIXTURE(MenuTest, "Tab retains the filter row and discrete options do not repeat") {

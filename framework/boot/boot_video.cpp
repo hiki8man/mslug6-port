@@ -197,35 +197,37 @@ Live::RenderedTarget& Live::target_for_write(std::uint32_t address, std::uint32_
 }
 
 const std::uint32_t* Live::frame_pixels() {
-    if (showing_saved_)
-        return saved_.pixels.data();
     if (!shown_target_)
         return pixels.data();
     return device_->readback(static_cast<std::size_t>(shown_target_ - targets_.data()));
 }
 
-bool Live::save_frame() {
-    SavedFrame next;
-    next.shown = shown;
-    next.frame = guest_frame;
-    next.valid = have_frame;
-    next.offscreen = shown_target_ || (showing_saved_ && saved_.offscreen);
+SlotData Live::save_frame() {
+    SlotFrame frame{shown, guest_frame, have_frame, shown_target_ || showing_saved_};
+    std::span<const std::uint32_t> source;
     if (have_frame && !shown.blanked) {
-        // Copy before replacing the previous slot, including on a second save
-        // while paused. Readback is only requested at the checkpoint.
         const auto* src = frame_pixels();
         if (!src)
-            return false;
-        next.pixels.assign(src, src + static_cast<std::size_t>(shown.width) * shown.height);
+            return {};
+        source = {src, static_cast<std::size_t>(shown.width) * shown.height};
     }
-    saved_ = std::move(next);
-    return true;
+    // The in-memory slot and the writer share this immutable image. Keep the
+    // previous save usable if readback, validation or allocation fails.
+    auto next = frame.encode(source);
+    if (next)
+        saved_ = next;
+    return next;
 }
 
-bool Live::reset_for_load() {
-    if (!device_->wait_pending())
-        return false;
+SlotData Live::reset_for_load(SlotData from_disk) {
+    const auto& image = from_disk ? from_disk : saved_;
+    SlotFrame frame;
+    std::vector<std::uint32_t> restored;
+    if (!image || !frame.decode(*image, &restored) || !device_->wait_pending())
+        return {};
     device_->wait_idle();
+    saved_ = image;
+    pixels = std::move(restored);
     shown_target_ = nullptr;
     targets_ = {};
     // The next select_vram refreshes every page and invalidates the entire
@@ -233,17 +235,32 @@ bool Live::reset_for_load() {
     vram_pages_.reset();
     pending_requests_ = 0;
     fps_mark = {};
-    shown = saved_.shown;
-    guest_frame = saved_.frame;
-    have_frame = saved_.valid;
-    showing_saved_ = have_frame && !shown.blanked;
-    return true;
+    shown = frame.shown;
+    guest_frame = frame.frame;
+    have_frame = frame.valid;
+    showing_saved_ = frame.offscreen;
+    return saved_;
 }
 
-void Live::show_slot_notice(SlotNotice notice) {
+void Live::show_slot_notice(SlotNotice notice, unsigned number) {
     switch (notice) {
+        case SlotNotice::Selected:
+            notice_key_ = "state.slot_name";
+            break;
+        case SlotNotice::SelectionFailed:
+            notice_key_ = "state.selection_failed";
+            break;
+        case SlotNotice::Saving:
+            notice_key_ = "state.saving";
+            break;
         case SlotNotice::Saved:
             notice_key_ = "state.saved";
+            break;
+        case SlotNotice::DiskFailed:
+            notice_key_ = "state.disk_failed";
+            break;
+        case SlotNotice::Incompatible:
+            notice_key_ = "state.incompatible";
             break;
         case SlotNotice::Loaded:
             notice_key_ = "state.loaded";
@@ -257,6 +274,7 @@ void Live::show_slot_notice(SlotNotice notice) {
         default:
             return;
     }
+    notice_slot_ = number;
     notice_until_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
 }
 
@@ -306,8 +324,7 @@ dream::render::ui::ImGuiOverlay::Actions Live::present(const VideoState& display
     shown_target_ = described && fb.enabled && !fb.blanked ? rendered_target(fb.address) : nullptr;
     // A guest can scan out the same offscreen buffer for several VBlanks
     // before it draws again. Its VRAM copy is absent without writeback.
-    showing_saved_ = showing_saved_ && saved_.offscreen && !shown_target_ && described &&
-                     fb.enabled && !fb.blanked;
+    showing_saved_ = showing_saved_ && !shown_target_ && described && fb.enabled && !fb.blanked;
     if (fb.blanked) {
         shown = fb;
         if (!described) {
@@ -377,7 +394,7 @@ std::optional<render::ui::ImGuiOverlay::Actions> Live::draw_window(bool show_men
         notice_key_ = nullptr;
     const render::frontend::Scanout frame{
         window,
-        {show_menu, paused, show_fps, fps_shown, speed_shown, notice_key_},
+        {show_menu, paused, show_fps, fps_shown, speed_shown, notice_key_, notice_slot_},
         have_frame && !shown.blanked && !shown_target_ ? frame_pixels() : nullptr,
         shown.width,
         shown.height,

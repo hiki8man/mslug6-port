@@ -76,6 +76,53 @@ void WindowRun::render_stream(const std::vector<std::uint32_t>& stream) {
         patches.on_display_render(machine.sys.spg.frames());
 }
 
+SlotNotice WindowRun::save_slot(unsigned number, std::uint32_t next_pc) {
+    if (!session.atomiswave)
+        return SlotNotice::Failed;
+    auto candidate =
+        std::make_unique<MemorySlot>(machine, *session.atomiswave, patches, game, next_pc);
+    SlotData frame;
+    if (!video.save_frame(frame))
+        return SlotNotice::Failed;
+    slot = std::move(candidate);
+    cached_slot = number;
+    // The worker never touches the emulated machine, render targets or restore actions.
+    return store->save(number, {slot->image(), std::move(frame)}) ? SlotNotice::Saving
+                                                                  : SlotNotice::DiskFailed;
+}
+
+SlotNotice WindowRun::load_slot(unsigned number, std::uint32_t& next_pc) {
+    if (!session.atomiswave)
+        return SlotNotice::Failed;
+    std::unique_ptr<MemorySlot> candidate;
+    SlotImage image;
+    // Only reuse the guest restore actions and renderer's cached frame as a pair.
+    if (!slot || cached_slot != number) {
+        const auto result = store->load(number, image);
+        if (result == SlotResult::Empty)
+            return SlotNotice::Empty;
+        if (result == SlotResult::Incompatible)
+            return SlotNotice::Incompatible;
+        if (result != SlotResult::Saved)
+            return SlotNotice::Failed;
+        candidate = std::make_unique<MemorySlot>(machine, *session.atomiswave, patches, game,
+                                                 next_pc, std::move(image.machine));
+    }
+    // No live state is replaced until both the machine and frame have been checked.
+    if (!video.reset_for_load(std::move(image.video)))
+        return SlotNotice::Failed;
+    if (candidate)
+        slot = std::move(candidate);
+    cached_slot = number;
+#ifdef DREAM_WITH_AUDIO
+    machine.sink.discard();
+#endif
+    slot->restore(next_pc);
+    snapshots = {};
+    video.guest_cycles.store(machine.sys.ctx.cycles);
+    return SlotNotice::Loaded;
+}
+
 // The VBlank event is disarmed while its callback runs. Wait until the host
 // stack has unwound and the guest dispatcher owns the continuation, including
 // when saving or loading from pause. Only the guest thread touches the slot.
@@ -88,36 +135,16 @@ void WindowRun::service_slot(std::uint32_t& next_pc) {
     for (;;) {
         if (window_state.close_requested.load())
             throw StopRun{"the window was closed"};
-        const auto request = video.slot_request.exchange(SlotRequest::None);
-        if (request == SlotRequest::Save) {
-            bool saved = false;
+        const auto [request, number] = video.take_slot_request();
+        if (request != SlotRequest::None) {
             try {
-                if (session.atomiswave) {
-                    auto candidate = std::make_unique<MemorySlot>(machine, *session.atomiswave,
-                                                                  patches, game, next_pc);
-                    if (video.save_frame()) {
-                        slot = std::move(candidate);
-                        saved = true;
-                    }
-                }
-            } catch (const std::bad_alloc&) {
-                // The previous checkpoint and its frame remain usable.
-            }
-            video.slot_notice(saved ? SlotNotice::Saved : SlotNotice::Failed);
-        } else if (request == SlotRequest::Load) {
-            if (!slot) {
-                video.slot_notice(SlotNotice::Empty);
-            } else if (!video.reset_for_load()) {
-                video.slot_notice(SlotNotice::Failed);
-            } else {
-#ifdef DREAM_WITH_AUDIO
-                machine.sink.discard();
-#endif
-                slot->restore(next_pc);
-                snapshots = {};
-                video.guest_cycles.store(machine.sys.ctx.cycles);
-                restored = true;
-                video.slot_notice(SlotNotice::Loaded);
+                const auto notice = request == SlotRequest::Save ? save_slot(number, next_pc)
+                                                                 : load_slot(number, next_pc);
+                restored |= notice == SlotNotice::Loaded;
+                video.slot_notice(notice, number);
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "state: %s\n", e.what());
+                video.slot_notice(SlotNotice::Failed, number);
             }
         }
         if (!window_state.paused.load())

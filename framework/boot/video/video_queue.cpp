@@ -11,6 +11,81 @@ bool consume_vram_dirty_pages(std::uint64_t out[32]) noexcept;
 
 namespace dream::boot {
 
+namespace {
+// Fixed-width fields only. In particular, do not serialize the host's bool or
+// enum layout, nor the write-only framebuffer fields.
+struct FrameHeader {
+    std::uint32_t tag, flags, frame_lo, frame_hi;
+    std::uint32_t width, height, address, modulus, format, concat;
+};
+static_assert(sizeof(FrameHeader) == 40);
+constexpr std::uint32_t kFrameTag = 0x31444956;  // VID1
+constexpr std::uint32_t kValid = 1, kOffscreen = 2, kEnabled = 4, kBlanked = 8;
+
+bool valid_frame(const FrameHeader& h, std::size_t pixel_bytes) {
+    // The PVR decodes up to 1024x1024. Offscreen targets can be as
+    // large as 4x the native 640x480. Bound both axes before multiplying.
+    if (h.tag != kFrameTag || (h.flags & ~(kValid | kOffscreen | kEnabled | kBlanked)) ||
+        !h.width || !h.height || h.width > 2560 || h.height > 1920 || h.address > 0xffffff ||
+        h.modulus > 2044 || h.format > 3 || h.concat > 7)
+        return false;
+    const bool visible = (h.flags & kValid) && !(h.flags & kBlanked);
+    if (!visible)
+        return !(h.flags & kOffscreen) && !pixel_bytes;
+    return (h.flags & kEnabled) && pixel_bytes == h.width * h.height * sizeof(std::uint32_t);
+}
+}  // namespace
+
+SlotData SlotFrame::encode(std::span<const std::uint32_t> pixels) const {
+    const auto flags = (valid ? kValid : 0u) | (offscreen ? kOffscreen : 0u) |
+                       (shown.enabled ? kEnabled : 0u) | (shown.blanked ? kBlanked : 0u);
+    const FrameHeader header{kFrameTag,
+                             flags,
+                             static_cast<std::uint32_t>(frame),
+                             static_cast<std::uint32_t>(frame >> 32),
+                             shown.width,
+                             shown.height,
+                             shown.address,
+                             shown.modulus,
+                             static_cast<std::uint32_t>(shown.format),
+                             shown.concat};
+    if (!valid_frame(header, pixels.size_bytes()))
+        return {};
+    auto data = std::make_shared<SlotBytes>(sizeof header + pixels.size_bytes());
+    std::memcpy(data->data(), &header, sizeof header);
+    if (!pixels.empty())
+        std::memcpy(data->data() + sizeof header, pixels.data(), pixels.size_bytes());
+    return data;
+}
+
+bool SlotFrame::decode(const SlotBytes& data, std::vector<std::uint32_t>* pixels) {
+    FrameHeader header;
+    if (data.size() < sizeof header)
+        return false;
+    std::memcpy(&header, data.data(), sizeof header);
+    const auto bytes = data.size() - sizeof header;
+    if (!valid_frame(header, bytes))
+        return false;
+    if (pixels) {
+        pixels->resize(bytes / sizeof(std::uint32_t));
+        if (bytes)
+            std::memcpy(pixels->data(), data.data() + sizeof header, bytes);
+    }
+    frame = (std::uint64_t{header.frame_hi} << 32) | header.frame_lo;
+    valid = (header.flags & kValid) != 0;
+    offscreen = (header.flags & kOffscreen) != 0;
+    shown = {};
+    shown.width = header.width;
+    shown.height = header.height;
+    shown.address = header.address;
+    shown.modulus = header.modulus;
+    shown.format = static_cast<render::FramebufferFormat>(header.format);
+    shown.concat = header.concat;
+    shown.enabled = (header.flags & kEnabled) != 0;
+    shown.blanked = (header.flags & kBlanked) != 0;
+    return true;
+}
+
 std::shared_ptr<const VideoPages> VideoSnapshots::capture(dream::mem::DcMemory& memory) {
     std::uint64_t dirty[32];
     if (!dream::mem::consume_vram_dirty_pages(dirty) && pages_)
@@ -130,13 +205,13 @@ void VideoQueue::close(bool discard) {
     ready_.notify_one();
 }
 
-bool VideoQueue::slot_barrier(SlotRequest request) {
-    VideoSlotJob job{request, {}};
+SlotData VideoQueue::slot_barrier(SlotRequest request, SlotData from_disk) {
+    VideoSlotJob job{request, std::move(from_disk), {}};
     auto result = job.done.get_future();
     {
         std::lock_guard lock(mutex_);
         if (closed_)
-            return false;
+            return {};
         if (request == SlotRequest::Load) {
             // Keep synchronous writes ordered. The single producer waits for each
             // writeback, so normally only droppable presents and draws remain.
@@ -152,12 +227,22 @@ bool VideoQueue::slot_barrier(SlotRequest request) {
         return result.get();
     } catch (const std::future_error&) {
         // Closing the window can discard an unconsumed job, breaking its promise.
-        return false;
+        return {};
     }
 }
 
-bool VideoQueue::reset_for_load() {
-    if (!slot_barrier(SlotRequest::Load))
+bool VideoQueue::save_frame(SlotData& out) {
+    auto frame = slot_barrier(SlotRequest::Save, {});
+    if (!frame)
+        return false;
+    out = std::move(frame);
+    return true;
+}
+
+bool VideoQueue::reset_for_load(SlotData from_disk) {
+    if (from_disk && !SlotFrame{}.decode(*from_disk))
+        return false;
+    if (!slot_barrier(SlotRequest::Load, std::move(from_disk)))
         return false;
     std::lock_guard lock(input_mutex_);
     input_ = input_p2_ = {};
