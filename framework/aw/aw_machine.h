@@ -30,6 +30,7 @@ public:
                                            std::string& error);
     // Rebuild devices tied to the old system bus. The cartridge and battery-backed data stay live.
     void attach(System& sys);
+    void capture(Checkpoint& slot);
     ~Machine();
 
     Machine(const Machine&) = delete;

@@ -34,6 +34,11 @@ public:
     void set_fast_load(bool enabled) noexcept { fast_load_ = enabled; }
     bool fast_load() const noexcept { return fast_load_; }
 
+    void capture(Checkpoint& slot) {
+        slot.keep(gdstar_, gdlen_, gddir_, gden_, gdst_, gdstard_, transfer_address_,
+                  transfer_left_, fast_load_);
+    }
+
     std::uint32_t read(std::uint32_t addr, unsigned size) override;
     void write(std::uint32_t addr, std::uint32_t value, unsigned size) override;
 

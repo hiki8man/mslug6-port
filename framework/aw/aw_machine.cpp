@@ -45,7 +45,7 @@ bool Sram::load(const std::filesystem::path& path, std::string& error) {
         return false;
     }
     file.seekg(0);
-    if (!file.read(reinterpret_cast<char*>(bytes_.data()), kSize)) {
+    if (!file.read(reinterpret_cast<char*>(bytes_.boot_image().data()), kSize)) {
         error = "SRAM: could not read " + path_for_log(path);
         return false;
     }
@@ -64,7 +64,7 @@ bool Sram::save(const std::filesystem::path& path) const {
                  std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) +
                  ".tmp";
     std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-    file.write(reinterpret_cast<const char*>(bytes_.data()), kSize);
+    file.write(reinterpret_cast<const char*>(bytes_.persistent().data()), kSize);
     file.close();
     if (file) {
         std::filesystem::rename(temporary, path, ec);
@@ -107,7 +107,8 @@ void Machine::attach(System& sys) {
     g1_ = std::make_unique<G1Dma>(sys.sched, sys.holly, sys.memory, *rom_);
     board_ = std::make_unique<Board>();
     g2ext_ = std::make_unique<mem::NullRegion>();
-    flash_->reset_interface();
+    flash_->begin_boot();
+    sram_->begin_boot();
 
     // 0x00000000..0x0001FFFF is the BIOS flash (the BIOS ROM window); the uncached mirror at
     // 0xA0000000 resolves to the same physical range, so mapping the physical window covers both.
@@ -120,6 +121,14 @@ void Machine::attach(System& sys) {
     // keep task contexts and their file-system cache here; the runtime's default map would answer it
     // from the console-flash mirror instead.
     sys.memory.map_mmio(Sram::kBase, Sram::kBase + Sram::kSize, sram_.get());
+}
+
+void Machine::capture(Checkpoint& slot) {
+    rom_->capture(slot);
+    g1_->capture(slot);
+    board_->capture(slot);
+    flash_->capture(slot);
+    sram_->capture(slot);
 }
 
 bool Machine::save_sram() const {

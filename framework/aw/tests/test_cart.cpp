@@ -4,7 +4,10 @@
 #include <fstream>
 #include <string>
 
+#include "aw/aw_flash.h"
 #include "aw/aw_rom_board.h"
+#include "aw/aw_sram.h"
+#include "dream/runtime/checkpoint.h"
 #include "doctest.h"
 
 namespace {
@@ -22,6 +25,37 @@ struct CartFiles {
         std::filesystem::remove(dir, error);
     }
 };
+
+TEST_CASE("a checkpoint rewinds guest SRAM and flash but preserves newer battery writes") {
+    dream::aw::Sram sram;
+    dream::aw::Flash flash;
+    constexpr auto base = dream::aw::Sram::kBase;
+    const auto program = [&] {
+        flash.write(0x555, 0xAA, 1);
+        flash.write(0x2AA, 0x55, 1);
+        flash.write(0x555, 0xA0, 1);
+    };
+    sram.write(base, 0x1234, 2);
+    program();  // capture between the program command and the data byte
+    dream::Checkpoint slot;
+    sram.capture(slot);
+    flash.capture(slot);
+    flash.write(0x10000, 0x89, 1);
+    sram.write(base, 0x5678, 2);
+    for (int i = 0; i < 2; ++i) {
+        slot.restore();
+        CHECK(sram.read(base, 4) == 0x1234);
+        CHECK(flash.read(0x10000, 2) == 0xFFFF);
+        flash.write(0x10001, 0x37, 1);
+        CHECK(flash.read(0x10001, 1) == 0x37);
+        sram.write(base + 2, 0xABCD, 2);
+    }
+    slot.restore();
+    sram.begin_boot();
+    flash.begin_boot();
+    CHECK(sram.read(base, 4) == 0xABCD5678u);
+    CHECK(flash.read(0x10000, 2) == 0x3789);
+}
 
 TEST_CASE("cart ROM offsets and holes come from the game layout") {
     CartFiles files;

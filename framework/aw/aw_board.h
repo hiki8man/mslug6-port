@@ -5,6 +5,7 @@
 
 #include <cstdint>
 
+#include "dream/runtime/checkpoint.h"
 #include "dream/runtime/mem/dc_memory.h"
 
 namespace dream::aw {
@@ -20,6 +21,13 @@ public:
     // rising edge into a fixed MAME-style PORT_IMPULSE(3) active-low pulse so holding the key
     // (or running unthrottled) never trips Atomiswave sx_Credit's 30-frame COIN ERROR check.
     void set_coin(std::uint32_t player, bool pressed);
+
+    void capture(Checkpoint& slot) {
+        slot.keep(ctrl_type_, counters_, ex_pout_);
+        slot.bytes(coin_, sizeof(coin_));
+        slot.bytes(coin_prev_, sizeof(coin_prev_));
+        slot.bytes(coin_pulse_, sizeof(coin_pulse_));
+    }
 
 private:
     static constexpr unsigned kCoinImpulseFrames = 3;

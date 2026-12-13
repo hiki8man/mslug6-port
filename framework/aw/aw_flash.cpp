@@ -4,6 +4,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <vector>
 
 namespace dream::aw {
 
@@ -17,7 +18,7 @@ void Flash::reset_interface() noexcept {
 bool Flash::load(const std::filesystem::path& path, std::string& error) {
     std::ifstream f(path, std::ios::binary);
     if (!f) {
-        data_.assign(kSize, 0xFF);  // an unprogrammed chip: the board writes its defaults
+        data_.boot_image().assign(kSize, 0xFF);  // erased chip
         return true;
     }
     std::vector<std::uint8_t> raw{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
@@ -26,7 +27,7 @@ bool Flash::load(const std::filesystem::path& path, std::string& error) {
                 " bytes, expected " + std::to_string(kSize);
         return false;
     }
-    data_ = std::move(raw);
+    data_.boot_image() = std::move(raw);
     return true;
 }
 
@@ -36,8 +37,7 @@ bool Flash::save(const std::filesystem::path& path) const {
     std::ofstream f(path, std::ios::binary | std::ios::trunc);
     if (!f)
         return false;
-    f.write(reinterpret_cast<const char*>(data_.data()),
-            static_cast<std::streamsize>(data_.size()));
+    f.write(reinterpret_cast<const char*>(data_.persistent().data()), kSize);
     return static_cast<bool>(f);
 }
 
@@ -155,7 +155,7 @@ void Flash::program_byte(std::uint32_t addr, std::uint8_t value) {
             std::fprintf(stderr, "flash program %05x = %02x\n", addr & (kSize - 1), value);
         }
     }
-    data_[addr & (kSize - 1)] &= value;
+    data_.program(addr & (kSize - 1), value);
     ++stats_.programs;
 }
 
@@ -179,14 +179,13 @@ void Flash::erase_sector(std::uint32_t addr) {
         if (std::getenv("DREAM_AW_FLASH_DEBUG"))
             std::fprintf(stderr, "flash erase sector cmd=%05x -> %05x..%05x\n", off, s.start,
                          s.start + s.len - 1);
-        std::fill(data_.begin() + s.start, data_.begin() + s.start + s.len,
-                  static_cast<std::uint8_t>(0xFF));
+        data_.erase(s.start, s.len);
         return;
     }
 }
 
 void Flash::erase_chip() {
-    std::fill(data_.begin(), data_.end(), static_cast<std::uint8_t>(0xFF));
+    data_.erase(0, kSize);
 }
 
 }  // namespace dream::aw

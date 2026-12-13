@@ -8,8 +8,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
-#include <vector>
 
+#include "aw/nvram_image.h"
 #include "dream/runtime/mem/dc_memory.h"
 
 namespace dream::aw {
@@ -20,6 +20,15 @@ public:
     static constexpr std::uint8_t kMaker = 0x04, kDevice = 0xB0;  // what the cartridge BIOS expects to find
 
     Flash();
+
+    void capture(Checkpoint& slot) {
+        data_.capture(slot);
+        slot.keep(state_, autoselect_);
+    }
+    void begin_boot() {
+        data_.begin_boot();
+        reset_interface();
+    }
 
     // An image of exactly kSize bytes, or nothing (an erased chip) when the file is absent.
     bool load(const std::filesystem::path& path, std::string& error);
@@ -66,7 +75,7 @@ private:
         return off == 0x2AAu || off == 0x555u || off == 0x2AAAu || off == 0x5555u;
     }
 
-    std::vector<std::uint8_t> data_;
+    NvramImage data_;
     State state_ = State::kArray;
     bool autoselect_ = false;
     Stats stats_;

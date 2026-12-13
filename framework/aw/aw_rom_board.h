@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "dream/runtime/checkpoint.h"
 #include "dream/runtime/mem/dc_memory.h"
 
 namespace dream::aw {
@@ -69,6 +70,12 @@ public:
 
     std::uint32_t mpr_offset() const noexcept { return mpr_offset_; }
     bool cart_checksum_ok() const noexcept { return checksum_ok_; }
+
+    void capture(Checkpoint& slot) {
+        // The cart is immutable. block() regenerates its 32-byte output from the cursor.
+        slot.keep(epr_offset_, mpr_record_index_, mpr_first_file_index_, mpr_file_offset_,
+                  mpr_bank_, dma_offset_, dma_limit_);
+    }
 
     // Byte offsets inside the 0x5F7000 window as the SH-4 sees them. MAME puts the board registers
     // on a 64-bit bus with umask64(0x0000ffff0000ffff), so each 16-bit register of the board's own

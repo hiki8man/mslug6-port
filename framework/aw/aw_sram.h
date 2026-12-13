@@ -6,8 +6,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
-#include <vector>
 
+#include "aw/nvram_image.h"
 #include "dream/runtime/mem/dc_memory.h"
 
 namespace dream::aw {
@@ -18,6 +18,8 @@ public:
 
     Sram() : bytes_(kSize, 0) {}
 
+    void capture(Checkpoint& slot) { bytes_.capture(slot); }
+    void begin_boot() { bytes_.begin_boot(); }
     bool load(const std::filesystem::path& path, std::string& error);
     bool save(const std::filesystem::path& path) const;
 
@@ -36,7 +38,7 @@ public:
         note(addr, value, size, true);
         const std::uint32_t off = (addr - kBase) & (kSize - 1);
         for (unsigned i = 0; i < size && off + i < kSize; ++i)
-            bytes_[off + i] = static_cast<std::uint8_t>((value >> (8 * i)) & 0xFFu);
+            bytes_.store(off + i, static_cast<std::uint8_t>((value >> (8 * i)) & 0xFFu));
     }
 
     // Seeds the array from the console flash image so the first boot sees the same bytes the
@@ -44,7 +46,7 @@ public:
     // whatever the BIOS left there, which for the cart BIOS is its settings area.
     void seed(const std::uint8_t* src, std::uint32_t bytes) noexcept {
         for (std::uint32_t i = 0; i < bytes && i < kSize; ++i)
-            bytes_[i] = src[i];
+            bytes_.store(i, src[i]);
     }
 
     struct Access {
@@ -70,7 +72,7 @@ private:
         ring_next_ = (ring_next_ + 1) % kRing;
     }
 
-    std::vector<std::uint8_t> bytes_;
+    NvramImage bytes_;
     Access ring_[kRing]{};
     unsigned ring_next_ = 0;
     std::uint64_t reads_ = 0, writes_ = 0;
