@@ -1,8 +1,8 @@
 # Metal Slug 6 PC Port (Atomiswave Static Recompilation)
 
-A PC static recompilation port of **Metal Slug 6** (Atomiswave `ax3001`), built on **dream-recomp**, a Sega Dreamcast static recompilation framework. The port adds Atomiswave cartridge support and a choice of Direct3D, Vulkan and OpenGL renderers. It uses SDL3 for audio and input and Dear ImGui for a MAME-style menu.
+This PC port of **Metal Slug 6** (Atomiswave `ax3001`) is based on **[dream-recomp](https://github.com/phobos665/dream-recomp)**.
 
-The port supports a full playthrough and remains under active development. This checkout builds one game. For the framework layout and how to start a different port, see [One game per checkout](docs/single-game.md).
+You can play the game from start to finish. The port remains under active development.
 
 > **AI-Assisted Development Notice:** This project was developed with extensive use of AI.
 >
@@ -72,15 +72,27 @@ local/               Your dump, generated payload and settings (ignored by Git)
 
 Use CMake 3.24 or newer, Python 3.11 or newer and a C++20 toolchain. Windowed builds need
 SDL3. Builds that include Vulkan also need Vulkan development files and `glslc`.
-Run the commands from the repository root. Use a fresh build directory after moving from
-the old `src/` layout. See [Migrating local files](docs/single-game.md#migrating-local-files)
-to keep your existing settings.
+Run the commands from the repository root.
+
+<details>
+<summary>Upgrading from the old <code>src/</code> layout</summary>
+
+Close the game and back up your files. For the same cartridge revision, copy the following files.
+
+| Old location | New location |
+| --- | --- |
+| `src/game/cart/` | `local/rom/` |
+| `src/game/config.toml` | `local/config.toml` |
+| `src/game/nvram/` or `src/game/save/` | `local/nvram/` |
+
+Keep any newer files at the destination. Run the preparation steps below again and use a fresh build directory.
+
+</details>
 
 ### Prepare the ROM data
 
-Metal Slug 6 already has a [game profile](game/game.toml) and a
-[cartridge manifest](game/cartridge.toml). Place the loose chips or one ZIP of your own
-lawful cartridge dump in `local/rom/`. Keep the original chip filenames inside the ZIP.
+Place your own lawful cartridge dump in `local/rom/` as individual chip files or a single ZIP archive.
+Keep the original chip filenames inside the ZIP.
 
 ```sh
 python -m pip install numpy
@@ -91,8 +103,6 @@ You can also pass `--roms` with a directory or ZIP path. The tool checks the chi
 boot header, keeps your input files, and writes the program to
 `local/extracted/mslug6_payload.bin`. Run it **before configuring CMake**. If you configured
 without a payload, run the configure command again to add the `mslug6_boot` target.
-Without a dump you can still build the framework and the handwritten game adapter.
-For a framework-only checkout, configure with `-DAW_BUILD_GAME=OFF`.
 
 ### Linux
 
