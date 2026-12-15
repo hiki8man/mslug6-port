@@ -16,8 +16,11 @@ def apply(source):
     record = "    // 0x8c0d1422: mov #102,r0\n"
     source = replace(source, record,
                      "    ::dream::mslug6::mark_sprite(c.r[1]);\n" + record, 2)
-    submit = "        c.pc = 0x8c0d1a20u; fn_8c012508(c, m);\n"
+    # Reload the record from the guest stack at the common return point. A guest
+    # interrupt inside the store-queue writer can unwind the host call and resume
+    # directly at 0x8c0d1a24, bypassing any hook attached after fn_8c012508.
+    submit = ("    // 0x8c0d1a24: mov.l @(4,r15),r2\n"
+              "    c.r[2] = m.read32(c.r[15] + 4u);\n")
     source = replace(source, submit,
-                     "        const auto sprite_record = c.r[4] - 8u;\n" + submit +
-                     "        ::dream::mslug6::submit_sprite(m, sprite_record);\n", 2)
+                     submit + "    ::dream::mslug6::submit_sprite(m, c.r[2]);\n", 2)
     return source
