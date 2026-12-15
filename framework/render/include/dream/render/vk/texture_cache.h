@@ -79,7 +79,6 @@ public:
     std::span<const std::uint8_t> sprite_vram() const noexcept { return {vram_, vram_size_}; }
     std::span<const std::uint32_t, 1024> sprite_palette() const noexcept { return palette_; }
     bool prepare_sprite_filter(SpriteFilter filter, unsigned scale);
-    SpriteFilter sprite_filter() const noexcept { return sprite_filter_; }
     // xBRZ stores premultiplied RGBA for sampling. The integer filters store straight RGBA.
     bool scaled_sprites_are_premultiplied() const noexcept {
         return sprite_filter_ == SpriteFilter::Xbrz;

@@ -22,13 +22,12 @@ private:
     std::uint32_t previous_;
 };
 
-class SpritePass {
+class UnfilteredLayer {
 public:
-    explicit SpritePass(std::uint32_t return_pc) noexcept;
-    ~SpritePass();
-
-private:
-    std::uint32_t previous_;
+    UnfilteredLayer() noexcept;
+    ~UnfilteredLayer();
+    UnfilteredLayer(const UnfilteredLayer&) = delete;
+    UnfilteredLayer& operator=(const UnfilteredLayer&) = delete;
 };
 
 void mark_sprite(std::uint32_t record) noexcept;
@@ -40,9 +39,7 @@ std::vector<std::uint32_t> capture_sprite_tags(std::span<const std::uint32_t> st
 #else
 
 struct SpriteGroup {};
-struct SpritePass {
-    explicit SpritePass(std::uint32_t) noexcept {}
-};
+struct UnfilteredLayer {};
 inline void mark_sprite(std::uint32_t) noexcept {}
 inline void submit_sprite(Memory&, std::uint32_t) noexcept {}
 

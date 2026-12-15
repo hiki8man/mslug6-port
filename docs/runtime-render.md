@@ -192,8 +192,10 @@ the live window draws it exactly: the flames keep their shape, and the copyright
 ## Metal Slug 6 Sprite Filters
 
 Choose a filter under **Tab → Video Settings → Filter**. The [game adapter](../game/render/sprite_draws.cpp)
-tags characters, enemies and sprite effects for filtering. HUD and map textures follow the
-regular rendering path. An adapter without sprite tagging exposes only Original.
+tags the sprite draws that remain when DIP 3 hides shadows, backgrounds and the FIX layer.
+All three filters use those tags. Shadows, scenery and FIX elements such as the reserve
+weapon HUD keep their original sampling. The adapter leaves the actual DIP settings and
+layer visibility unchanged. An adapter without sprite tagging exposes only Original.
 Vulkan and Direct3D 11 cache filtered sprites by decoded pixels, including palette colors.
 Both Direct3D 9 variants and OpenGL support Original and Linear Softening. When a saved
 filter requires compute shaders, they use Original and keep the saved choice until you

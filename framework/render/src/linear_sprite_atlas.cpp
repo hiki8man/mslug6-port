@@ -82,7 +82,7 @@ void LinearSpriteAtlas::prepare(const Frame& frame, std::span<const std::uint8_t
                             static_cast<float>(mask), -static_cast<float>(level)}});
     };
     // Unrecognized draws retain their original vertices and ordinary texture binding.
-    prepare_sprite_tiles(frame, SpriteFilter::LinearSoftening, vram, palette,
+    prepare_sprite_tiles(frame, vram, palette,
                          {use_source, bind, [](const SpriteFallbackDraw&) {}});
 }
 

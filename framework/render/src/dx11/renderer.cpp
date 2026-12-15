@@ -512,7 +512,7 @@ void Renderer::prepare_filtered_sprites(const Frame& frame) {
     if (!sprite_scale_)
         return;
     prepare_sprite_tiles(
-        frame, sprite_filter_, vram_, palette_,
+        frame, vram_, palette_,
         {
             [&](std::uint64_t key, unsigned width, unsigned height,
                 std::span<const std::uint32_t> pixels) {

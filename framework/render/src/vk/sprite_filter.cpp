@@ -4,7 +4,7 @@ namespace dream::render::vk {
 
 void Renderer::prepare_sprites(VkCommandBuffer upload, const Frame& frame) {
     prepare_sprite_tiles(
-        frame, textures_.sprite_filter(), textures_.sprite_vram(), textures_.sprite_palette(),
+        frame, textures_.sprite_vram(), textures_.sprite_palette(),
         {
             [&](std::uint64_t key, unsigned width, unsigned height,
                 std::span<const std::uint32_t> pixels) -> render::SpriteScaleResult {

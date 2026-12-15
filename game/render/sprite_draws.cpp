@@ -23,7 +23,7 @@ struct Submission {
 };
 
 std::atomic<bool> enabled = false;
-thread_local std::uint32_t group = 0, pass = 0, next_group = 1;
+thread_local std::uint32_t group = 0, unfiltered_depth = 0, next_group = 1;
 thread_local std::array<std::uint32_t, 2048> slots{};
 thread_local std::uint64_t ordinal = 0;
 thread_local std::array<std::uint64_t, kRecentQuads> recent{};
@@ -63,17 +63,18 @@ SpriteGroup::~SpriteGroup() {
     group = previous_;
 }
 
-SpritePass::SpritePass(std::uint32_t return_pc) noexcept : previous_(pass) {
-    pass = return_pc == 0x8c0d0894u ? 1u : (return_pc == 0x8c0d0808u ? 2u : 0u);
+UnfilteredLayer::UnfilteredLayer() noexcept {
+    ++unfiltered_depth;
 }
 
-SpritePass::~SpritePass() {
-    pass = previous_;
+UnfilteredLayer::~UnfilteredLayer() {
+    --unfiltered_depth;
 }
 
 void mark_sprite(std::uint32_t record) noexcept {
+    // Preserve the two low pass bits reserved by existing captures and saves.
     if (auto* slot = sprite_slot(record))
-        *slot = group ? group * 4u + pass : 0;
+        *slot = unfiltered_depth ? 0 : group * 4u;
 }
 
 void submit_sprite(Memory& memory, std::uint32_t record) noexcept {
@@ -115,7 +116,10 @@ void enable_sprite_tags(bool value) noexcept {
 
 void capture_sprite_state(Checkpoint& slot) {
     // Unsubmitted quads still in guest RAM must retain their sprite filter tags.
-    slot.keep(group, pass, next_group, slots, ordinal, recent);
+    slot.keep(group);
+    // The former pass field is reserved. Host call scopes end before a checkpoint.
+    slot.value(std::uint32_t{});
+    slot.keep(next_group, slots, ordinal, recent);
     const auto count = slot.count(submissions.size(), kRecentQuads);
     decltype(submissions) saved;
     auto it = submissions.cbegin();
@@ -139,6 +143,9 @@ std::vector<std::uint32_t> capture_sprite_tags(std::span<const std::uint32_t> st
             continue;
         const auto hash = signature([&](std::size_t word) { return stream[i + word]; });
         if (const auto found = submissions.find(hash); found != submissions.end()) {
+            // Older snapshots may still contain a queued shadow pass.
+            if (found->second.group & 3u)
+                continue;
             if (tags.empty())
                 tags.resize(stream.size() / 8);
             tags[i / 8] = found->second.group;

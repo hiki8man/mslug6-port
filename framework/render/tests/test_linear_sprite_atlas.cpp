@@ -62,10 +62,11 @@ TEST_CASE("linear sprite atlas: neighbours cross seams and only the outer edge c
 }
 
 TEST_CASE(
-    "linear sprite atlas: only valid world sprites change UVs, disabling restores originals") {
+    "linear sprite atlas: only valid tagged sprites change UVs, disabling restores originals") {
     Frame frame;
-    auto actor = add_tile(frame, 1, 0, 0);
-    auto hud = add_tile(frame, 1, 32, 0, 1.0f);
+    // Depth and texture alone cannot distinguish a world sprite from a FIX draw.
+    auto actor = add_tile(frame, 1, 0, 0, 1.0f);
+    auto hud = add_tile(frame, 0, 32, 0, 1.0f);
     auto map = add_tile(frame, 0, 64, 0);
     auto unreadable = add_tile(frame, 2, 96, 128);
     for (auto& v : frame.vertices) v.u = 1 - v.u;

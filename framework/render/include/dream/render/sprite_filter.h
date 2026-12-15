@@ -70,8 +70,8 @@ struct SpriteCallbacks {
     std::function<void(const SpriteFallbackDraw&)> fallback;
 };
 
-void prepare_sprite_tiles(const Frame& frame, SpriteFilter filter,
-                          std::span<const std::uint8_t> vram,
+// The game tags eligible draws before dispatch. Every filter uses the same set.
+void prepare_sprite_tiles(const Frame& frame, std::span<const std::uint8_t> vram,
                           std::span<const std::uint32_t, 1024> palette,
                           const SpriteCallbacks& callbacks);
 
