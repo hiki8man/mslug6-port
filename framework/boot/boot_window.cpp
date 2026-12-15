@@ -104,8 +104,8 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
         video.close(true);
     };
     const auto post_actions = [&](const render::ui::ImGuiOverlay::Actions& act) {
-        if (act.crop_448p_changed)
-            live.set_crop_448p(act.crop_448p_value);
+        if (act.presentation_changed)
+            live.update_presentation();
         if (act.video_filter)
             live.set_video_filter(*act.video_filter);
         if (act.live_patch)

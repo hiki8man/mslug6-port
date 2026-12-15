@@ -135,11 +135,11 @@ public:
 
     PresentResult present(const Scanout& frame, Slot target,
                           const std::function<void()>&) override {
-        presenter_.crop_448p = frame.crop_448p;
+        presenter_.presentation = frame.presentation;
         presenter_.smooth = frame.smooth;
         const auto view = target ? images_[*target]->colour_view() : VK_NULL_HANDLE;
-        return Presenter{frame, overlay_}.present_vulkan(
-            presenter_, view, {kGuestWidth, frame.crop_448p ? 448u : kGuestHeight});
+        return Presenter{frame, overlay_}.present_vulkan(presenter_, view,
+                                                         {kGuestWidth, kGuestHeight});
     }
     const std::uint32_t* readback(std::size_t slot) override {
         auto& image = *images_[slot];

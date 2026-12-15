@@ -735,7 +735,7 @@ bool Renderer::begin_present(std::uint32_t width, std::uint32_t height) {
 }
 
 void Renderer::present_image(const Target* target, const std::uint32_t* pixels, std::uint32_t width,
-                             std::uint32_t height, bool crop_448p, bool smooth) {
+                             std::uint32_t height, PresentationOptions presentation, bool smooth) {
     if (!target && pixels) {
         if (!resize_target(uploaded_, width, height))
             return;
@@ -744,10 +744,10 @@ void Renderer::present_image(const Target* target, const std::uint32_t* pixels, 
     }
     if (!target)
         return;
-    const auto rect = fit_presentation(width_, height_, 640, crop_448p ? 448u : 480u);
+    const auto rect = presentation.viewport(width_, height_);
     if (!rect.width || !rect.height)
         return;
-    const float crop = crop_448p ? 16.0f / 480.0f : 0.0f;
+    const float crop = presentation.crop_448p ? 16.0f / 480.0f : 0.0f;
     const D3D11_VIEWPORT viewport{static_cast<float>(rect.x),
                                   static_cast<float>(rect.y),
                                   static_cast<float>(rect.width),
@@ -781,7 +781,7 @@ void Renderer::present_image(const Target* target, const std::uint32_t* pixels, 
     ID3D11Buffer* buffers[] = {frame_constants_.Get(), draw_constants_.Get()};
     context_->VSSetConstantBuffers(0, 2, buffers);
     context_->PSSetConstantBuffers(0, 2, buffers);
-    const auto effective_height = crop_448p ? height * 448u / 480u : height;
+    const auto effective_height = presentation.crop_448p ? height * 448u / 480u : height;
     const bool integer = !smooth && rect.width % width == 0 && effective_height > 0 &&
                          rect.height % effective_height == 0;
     auto* present_sampler = sampler(integer ? 0u : 1u << 13, false);

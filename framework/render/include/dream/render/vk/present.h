@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 
+#include "dream/render/presentation.h"
 #include "dream/render/vk/context.h"
 #include "dream/render/vk/resources.h"
 
@@ -50,8 +51,7 @@ public:
 
     // Force linear filtering even at an exact integer pixel scale.
     bool smooth = false;
-    // Crop top and bottom 16 guest lines (480p -> 448p, y = 16..464) when presenting.
-    bool crop_448p = false;
+    PresentationOptions presentation;
 
     const std::string& error() const noexcept { return error_; }
 

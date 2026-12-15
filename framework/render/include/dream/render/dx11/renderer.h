@@ -10,6 +10,7 @@
 
 #include "dream/render/display_list.h"
 #include "dream/render/fog.h"
+#include "dream/render/presentation.h"
 #include "dream/render/sprite_atlas.h"
 #include "dream/render/sprite_filter.h"
 #include "dream/render/texture.h"
@@ -54,7 +55,7 @@ public:
 
     bool begin_present(std::uint32_t width, std::uint32_t height);
     void present_image(const Target* target, const std::uint32_t* pixels, std::uint32_t width,
-                       std::uint32_t height, bool crop_448p, bool smooth);
+                       std::uint32_t height, PresentationOptions presentation, bool smooth);
     bool end_present(bool capture);
     bool readback(const Target& target, std::vector<std::uint32_t>& pixels);
     bool read_presented(std::vector<std::uint8_t>& rgb, std::uint32_t& width,

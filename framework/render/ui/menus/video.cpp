@@ -39,9 +39,9 @@ std::size_t filter_index(std::span<const VideoFilterOption> options, VideoFilter
 
 }  // namespace
 
-bool ImGuiOverlay::crop_448p() const {
+PresentationOptions ImGuiOverlay::presentation() const {
     std::lock_guard lock(mutex_);
-    return crop_448p_ && !crop_448p_locked_;
+    return {crop_448p_ && !crop_448p_locked_, stretch_};
 }
 
 void ImGuiOverlay::set_crop_448p_locked(bool locked) {
@@ -113,8 +113,16 @@ void ImGuiOverlay::draw_video_page(Actions& actions, float scale) {
     if (crop.delta) {
         crop_448p_ = !crop_448p_;
         save_config_toml();
-        actions.crop_448p_changed = true;
-        actions.crop_448p_value = crop_448p_;
+        actions.presentation_changed = true;
+    }
+
+    const auto stretch =
+        nav().row("##video_stretch", dream::i18n::tr("video.stretch"), scale,
+                  dream::i18n::tr(stretch_ ? "ui.on" : "ui.off"), stretch_, RowKind::Toggle);
+    if (stretch.delta) {
+        stretch_ = !stretch_;
+        save_config_toml();
+        actions.presentation_changed = true;
     }
 
     ImGui::Spacing();

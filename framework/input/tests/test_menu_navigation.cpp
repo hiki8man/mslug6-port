@@ -38,7 +38,7 @@ struct MenuTest {
             if (act.select_slot)
                 ++slot_actions;
             if (act.quit || act.resume || act.arcade_setting || act.bindings_changed ||
-                act.video_filter || act.select_slot)
+                act.video_filter || act.presentation_changed || act.select_slot)
                 result = act;
         }
     }
@@ -155,6 +155,41 @@ TEST_CASE_FIXTURE(MenuTest, "Tab retains the filter row and discrete options do 
     CHECK(page() == Page::Video);
 }
 
+TEST_CASE_FIXTURE(MenuTest, "stretch changes live, persists and stays independent of crop lock") {
+    const auto name = "menu-stretch-" +
+                      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                      ".toml";
+    std::ofstream(name) << "[video]\ncrop_448p = true\n[audio]\nvoice = 55\n";
+    ui.set_config_path(name);
+    REQUIRE_FALSE(ui.presentation().stretch);
+    REQUIRE(ui.presentation().crop_448p);
+    ui.set_crop_448p_locked(true);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::Video);
+    key(ImGuiKey_End);
+    key(ImGuiKey_UpArrow);  // Stretch, even when the crop row is locked.
+    key(ImGuiKey_RightArrow, 60);
+    CHECK(result.presentation_changed);
+    CHECK(ui.presentation().stretch);
+    CHECK_FALSE(ui.presentation().crop_448p);
+
+    ImGuiOverlay restarted;
+    restarted.set_config_path(name);
+    CHECK(restarted.presentation().stretch);
+    CHECK(restarted.presentation().crop_448p);
+    CHECK(restarted.audio_levels().voice == 55);
+
+    key(ImGuiKey_Enter);
+    CHECK(result.presentation_changed);
+    CHECK_FALSE(ui.presentation().stretch);
+    ui.set_crop_448p_locked(false);
+    CHECK(ui.presentation().crop_448p);
+    restarted.set_config_path(name);
+    CHECK_FALSE(restarted.presentation().stretch);
+    std::filesystem::remove(name);
+}
+
 TEST_CASE_FIXTURE(MenuTest,
                   "audio levels apply independently, clamp, reset and survive a restart") {
     const auto name = "menu-audio-" +
@@ -185,7 +220,7 @@ TEST_CASE_FIXTURE(MenuTest,
     ImGuiOverlay restarted;
     restarted.set_config_path(name);
     const auto saved = restarted.audio_levels();
-    CHECK(restarted.crop_448p());
+    CHECK(restarted.presentation().crop_448p);
     CHECK(saved.master == 95);
     CHECK(saved.music == 0);
     CHECK(saved.effects == 70);

@@ -94,6 +94,36 @@ struct Fixture {
     }
 };
 
+TEST_CASE_FIXTURE(Fixture, "stretch frees the window and restores the selected aspect") {
+    auto* sdl = window.sdl_window();
+    const auto check_aspect = [&](float expected) {
+        float lo = -1, hi = -1;
+        REQUIRE(SDL_GetWindowAspectRatio(sdl, &lo, &hi));
+        CHECK(lo == doctest::Approx(expected));
+        CHECK(hi == doctest::Approx(expected));
+    };
+    check_aspect(4.f / 3.f);
+    window.set_aspect_ratio(0, 0);
+    REQUIRE(window.poll(menu_open));
+    check_aspect(0);
+    REQUIRE(SDL_SetWindowSize(sdl, 800, 400));
+    REQUIRE(window.poll(menu_open));
+    int w = 0, h = 0;
+    REQUIRE(SDL_GetWindowSize(sdl, &w, &h));
+    CHECK(w == 800);
+    CHECK(h == 400);
+
+    window.set_aspect_ratio(640, 448);
+    REQUIRE(window.poll(menu_open));
+    check_aspect(10.f / 7.f);
+    REQUIRE(SDL_GetWindowSize(sdl, &w, &h));
+    CHECK(w == 800);
+    CHECK(h == 560);
+    window.set_aspect_ratio(640, 480);
+    REQUIRE(window.poll(menu_open));
+    check_aspect(4.f / 3.f);
+}
+
 TEST_CASE_FIXTURE(Fixture, "short menu taps survive one poll without also reaching ImGui") {
     tap(SDL_SCANCODE_TAB);
     CHECK(window.arcade_pressed(ArcadeAction::SysMenu));

@@ -582,7 +582,7 @@ bool Renderer::begin_present(std::uint32_t width, std::uint32_t height) {
 }
 
 void Renderer::present_image(const Target* target, const std::uint32_t* pixels, std::uint32_t width,
-                             std::uint32_t height, bool crop_448p) {
+                             std::uint32_t height, PresentationOptions presentation) {
     if (!target && !pixels)
         return;
     api.ActiveTexture(GL_TEXTURE0);
@@ -602,7 +602,7 @@ void Renderer::present_image(const Target* target, const std::uint32_t* pixels, 
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         }
     }
-    const auto rect = fit_presentation(width_, height_, 640, crop_448p ? 448u : 480u);
+    const auto rect = presentation.viewport(width_, height_);
     if (!rect.width || !rect.height)
         return;
     glViewport(static_cast<GLint>(rect.x), static_cast<GLint>(height_ - rect.y - rect.height),
@@ -610,7 +610,7 @@ void Renderer::present_image(const Target* target, const std::uint32_t* pixels, 
     api.BindVertexArray(vao_);
     api.UseProgram(present_program_);
     api.BindSampler(0, sampler(1u << 13, false));
-    const float crop = crop_448p ? 16.0f / 480.0f : 0.0f;
+    const float crop = presentation.crop_448p ? 16.0f / 480.0f : 0.0f;
     api.Uniform2f(present_vertical_, target ? crop : 1.0f - crop, target ? 1.0f - crop : crop);
     const float w = static_cast<float>(width);
     const float h = static_cast<float>(height);

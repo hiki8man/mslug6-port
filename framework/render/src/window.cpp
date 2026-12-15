@@ -17,6 +17,9 @@ namespace dream::render {
 
 namespace {
 
+// Zero means no request. A packed width of zero cannot represent a locked ratio.
+constexpr std::uint64_t kFreeAspect = 1;
+
 std::uint64_t pack_size(int width, int height) {
     return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(width)) << 32) |
            static_cast<std::uint32_t>(height);
@@ -118,7 +121,9 @@ bool Window::create(const char* title, int width, int height, bool want_validati
 }
 
 void Window::set_aspect_ratio(std::uint32_t guest_w, std::uint32_t guest_h) {
-    if (guest_w != 0 && guest_h != 0)
+    if (!guest_w && !guest_h)
+        requested_aspect_.store(kFreeAspect);
+    else if (guest_w && guest_h)
         requested_aspect_.store((std::uint64_t{guest_w} << 32) | guest_h);
 }
 
@@ -126,6 +131,14 @@ void Window::apply_window_aspect() {
     const auto requested = requested_aspect_.load();
     if (!window_ || requested == applied_aspect_)
         return;
+    if (requested == kFreeAspect) {
+        // Dropping the constraint must preserve the current window size.
+        if (SDL_SetWindowAspectRatio(window_, 0.0f, 0.0f))
+            applied_aspect_ = requested;
+        else
+            std::fprintf(stderr, "SDL_SetWindowAspectRatio: %s\n", SDL_GetError());
+        return;
+    }
     // Let SDL keep the windowed size while maximized, minimized or fullscreen.
     if (SDL_GetWindowFlags(window_) &
         (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED))

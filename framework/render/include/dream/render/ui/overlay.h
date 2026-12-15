@@ -12,6 +12,7 @@
 
 #include "dream/render/arcade_input.h"
 #include "dream/render/backend.h"
+#include "dream/render/presentation.h"
 #include "dream/render/ui/navigation.h"
 #include "dream/render/video_options.h"
 #include "dream/runtime/arcade_settings.h"
@@ -43,8 +44,7 @@ public:
         bool request_capture = false;
         bool cancel_capture = false;
         bool bindings_changed = false;
-        bool crop_448p_changed = false;
-        bool crop_448p_value = false;
+        bool presentation_changed = false;
         // A save or load always carries its target. A number alone just selects it.
         unsigned select_slot = 0;
         bool save_slot = false;
@@ -68,7 +68,7 @@ public:
     void sync_patch_value(std::string_view key, bool enabled);
     void set_arcade_settings(std::span<const ArcadeSettingEntry> entries);
     void sync_arcade_settings(std::span<const ArcadeSettingState> states);
-    bool crop_448p() const;
+    PresentationOptions presentation() const;
     void set_crop_448p_locked(bool locked);
     VideoFilter video_filter() const;
     AudioLevels audio_levels() const;
@@ -182,6 +182,7 @@ private:
     std::size_t arcade_selection_ = 0;
     std::uint64_t arcade_revision_ = 0;
     bool crop_448p_ = false;
+    bool stretch_ = false;
     bool crop_448p_locked_ = false;
     VideoFilter video_filter_ = VideoFilter::Original;
     AudioLevels audio_levels_{};

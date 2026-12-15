@@ -30,8 +30,7 @@ bool Live::start(unsigned scale_steps, bool validation, const std::string& title
         error = window.error();
         return false;
     }
-    force_full_height_ = patches.requires_full_height();
-    imgui.set_crop_448p_locked(force_full_height_);
+    imgui.set_crop_448p_locked(patches.requires_full_height());
     const auto transform = [&patches](const render::TextureInfo& texture, std::uint64_t hash,
                                       std::span<std::uint32_t> texels) {
         patches.on_texture_decoded(texture, hash, texels);
@@ -53,9 +52,12 @@ bool Live::report_render_error() {
     return false;
 }
 
-void Live::set_crop_448p(bool enabled) {
-    crop_448p = enabled && !force_full_height_;
-    window.set_aspect_ratio(kGuestWidth, crop_448p ? 448u : kGuestHeight);
+void Live::update_presentation() {
+    presentation_ = imgui.presentation();
+    if (presentation_.stretch)
+        window.set_aspect_ratio(0, 0);
+    else
+        window.set_aspect_ratio(kGuestWidth, presentation_.visible_height(kGuestHeight));
 }
 
 void Live::select_vram(const std::shared_ptr<const VideoPages>& pages) {
@@ -118,7 +120,8 @@ bool Live::render(VideoRender& job) {
     std::function<void()> textures_ready;
     if (has_background && !job.background_patches.empty()) {
         const bool show_overscan = slot && target.width == kGuestWidth &&
-                                   target.height == kGuestHeight && !crop_448p && !job.writeback;
+                                   target.height == kGuestHeight && !presentation_.crop_448p &&
+                                   !job.writeback;
         textures_ready = [&, show_overscan] {
             const auto& opaque =
                 frame.lists[static_cast<unsigned>(dream::render::ListType::Opaque)];
@@ -135,7 +138,7 @@ bool Live::render(VideoRender& job) {
         index = static_cast<std::size_t>(slot - targets_.data());
     const auto extent = device_->extent();
     const auto plan = render::frontend::plan_draw(
-        extent.width, extent.height, crop_448p, fixed_scale_steps_, video_filter_,
+        extent.width, extent.height, presentation_.crop_448p, fixed_scale_steps_, video_filter_,
         !job.sprite_groups.empty(), valid_target && job.writeback, slot != nullptr);
     const auto alpha = static_cast<float>(regs[0x11C / 4] & 0xFFu) / 255.0f;
     render::FogSettings fog{};
@@ -398,7 +401,7 @@ std::optional<render::ui::ImGuiOverlay::Actions> Live::draw_window(bool show_men
         have_frame && !shown.blanked && !shown_target_ ? frame_pixels() : nullptr,
         shown.width,
         shown.height,
-        crop_448p,
+        presentation_,
         video_filter_ != render::VideoFilter::SpriteXbrzAuto,
         capture_presented};
     render::frontend::Slot index;

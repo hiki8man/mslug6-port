@@ -34,6 +34,37 @@ TEST_CASE("presentation: the largest 4:3 rectangle fits the client area") {
     }
 }
 
+TEST_CASE("presentation: stretch fills only the final viewport, including cropped frames") {
+    using namespace dream::render;
+    for (bool crop : {false, true}) {
+        const PresentationOptions fit{crop, false};
+        const PresentationOptions stretch{crop, true};
+        const auto native = fit.viewport(1920, 1080);
+        CHECK(native.width == (crop ? 1540 : 1440));
+        CHECK(native.x == (crop ? 190 : 240));
+        CHECK(stretch.visible_height() == (crop ? 448 : 480));
+        for (auto size : {PresentationRect{0, 0, 1920, 1080}, PresentationRect{0, 0, 2561, 1333},
+                          PresentationRect{0, 0, 480, 720}}) {
+            const auto rect = stretch.viewport(size.width, size.height);
+            CHECK(rect.x == 0);
+            CHECK(rect.y == 0);
+            CHECK(rect.width == size.width);
+            CHECK(rect.height == size.height);
+        }
+        CHECK(stretch.viewport(0, 720).height == 0);
+        CHECK(stretch.viewport(1280, 0).width == 0);
+        for (auto filter : {VideoFilter::Original, VideoFilter::SpriteXbrzAuto}) {
+            const auto plan =
+                frontend::plan_draw(1920, 1080, stretch.crop_448p, 0, filter, true, false, true);
+            CHECK(plan.width == 1280);
+            CHECK(plan.height == 960);
+            CHECK(plan.viewport.width == native.width);
+            if (filter == VideoFilter::SpriteXbrzAuto)
+                CHECK(plan.sprites(plan.width).level == 4);
+        }
+    }
+}
+
 TEST_CASE("presentation: internal resolution rounds down to a half step") {
     using dream::render::fit_presentation;
     using dream::render::render_scale_steps;

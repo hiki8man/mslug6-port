@@ -40,6 +40,27 @@ constexpr PresentationRect fit_presentation(std::uint32_t target_width, std::uin
     return {(target_width - width) / 2, (target_height - height) / 2, width, height};
 }
 
+// Only the final scanout may stretch. The offscreen render size and sprite
+// filters continue to use the aspect-fitted viewport from plan_draw.
+struct PresentationOptions {
+    bool crop_448p = false;
+    bool stretch = false;
+
+    constexpr std::uint32_t visible_height(std::uint32_t guest_height = 480) const noexcept {
+        return crop_448p ? 448u : guest_height;
+    }
+
+    constexpr PresentationRect viewport(std::uint32_t width, std::uint32_t height,
+                                        std::uint32_t guest_width = 640,
+                                        std::uint32_t guest_height = 480) const noexcept {
+        if (!width || !height || !guest_width || !guest_height)
+            return {};
+        if (stretch)
+            return {0, 0, width, height};
+        return fit_presentation(width, height, guest_width, visible_height(guest_height));
+    }
+};
+
 // Two steps equal the guest's native size. Round down to the requested half or whole step
 // and preserve the guest's native resolution when the window is smaller.
 constexpr unsigned render_scale_steps(std::uint32_t viewport_width, std::uint32_t guest_width,

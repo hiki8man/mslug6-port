@@ -166,6 +166,7 @@ constexpr BuiltinRow kBuiltin[] = {
     {"video.filter_scale_nx_plus", "ScaleNxPlus", "ScaleNxPlus", "ScaleNxPlus"},
     {"video.filter_sprite_xbrz", "xBrz", "xBrz", "xBrz"},
     {"video.crop_448p", "Crop to 448p", "裁剪画面为448p", "裁剪畫面為448p"},
+    {"video.stretch", "Stretch to Window", "拉伸画面", "拉伸畫面"},
     {"video.crop_448p_locked", "Locked to 480p", "锁定为 480p", "鎖定為 480p"},
     {"video.hint", "←/→ Change   Enter Select   Esc Back", "←/→ 调整   Enter 选择   Esc 返回",
      "←/→ 調整   Enter 選擇   Esc 返回"},

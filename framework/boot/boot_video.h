@@ -61,7 +61,7 @@ struct Live {
 
     bool start(unsigned scale_steps, bool validation, const std::string& title,
                const Patches& patches, render::Backend backend = render::kDefaultBackend);
-    void set_crop_448p(bool enabled);
+    void update_presentation();
     void set_video_filter(dream::render::VideoFilter filter);
     void select_vram(const std::shared_ptr<const VideoPages>& pages);
     bool render(VideoRender& job);
@@ -99,7 +99,6 @@ struct Live {
     VideoStress stress;
     unsigned screenshots = 0, captures = 0;
     bool show_fps = true;
-    bool crop_448p = false;
     void (*enable_sprite_tags)(bool) = nullptr;
     std::string bindings_path;
     std::uint64_t screenshot_at = 0, capture_at = 0;
@@ -127,7 +126,7 @@ private:
     std::shared_ptr<const VideoPages> vram_pages_;
     unsigned pending_requests_ = 0;
     unsigned fixed_scale_steps_ = 0;
-    bool force_full_height_ = false;
+    render::PresentationOptions presentation_{};
     std::array<RenderedTarget, kRenderTargetCount> targets_;
     RenderedTarget* shown_target_ = nullptr;
     // Normal play renders directly to GPU targets, without updating the CPU

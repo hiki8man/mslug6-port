@@ -29,6 +29,7 @@ void ImGuiOverlay::set_config_path(std::string path) {
     std::lock_guard lock(mutex_);
     config_path_ = std::move(path);
     audio_levels_ = {};
+    stretch_ = false;
     load_config_toml();
 }
 
@@ -85,6 +86,8 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
             } else if (k == "crop_448p") {
                 crop_448p_ = (v == "true");
                 seen_video_crop = true;
+            } else if (k == "stretch") {
+                stretch_ = (v == "true");
             } else if (k == "filter" && v.size() >= 2 && v.front() == '"' && v.back() == '"') {
                 const auto key = std::string_view(v).substr(1, v.size() - 2);
                 const auto found = std::ranges::find(kVideoFilters, key, &VideoFilterOption::key);
@@ -176,6 +179,7 @@ void ImGuiOverlay::save_config_toml() const {
         << "\"\n\n";
     out << "[video]\n";
     out << "backend = \"" << backend_key(preferred_backend_) << "\"\n";
+    out << "stretch = " << (stretch_ ? "true" : "false") << "\n";
     out << "crop_448p = " << (crop_448p_ ? "true" : "false")
         << "  # Crop top and bottom 16px overscan bars (640x448, 10:7 aspect ratio).\n";
     const auto filter = std::ranges::find(kVideoFilters, video_filter_, &VideoFilterOption::mode);

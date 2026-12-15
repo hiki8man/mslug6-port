@@ -62,9 +62,9 @@ struct Presenter : Scanout {
         }
         const auto* target = target_index ? &device.images[*target_index] : nullptr;
         if constexpr (Device::has_sprite_compute)
-            api.present_image(target, source, width, height, crop_448p, smooth);
+            api.present_image(target, source, width, height, presentation, smooth);
         else
-            api.present_image(target, source, width, height, crop_448p);
+            api.present_image(target, source, width, height, presentation);
         const auto actions = overlay.draw_overlay(state);
         if (!api.end_present(capture_presented)) {
             if (device.lost())

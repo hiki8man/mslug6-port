@@ -663,7 +663,7 @@ bool Renderer::begin_present(std::uint32_t width, std::uint32_t height) {
 }
 
 void Renderer::present_image(const Target* target, const std::uint32_t* pixels, std::uint32_t width,
-                             std::uint32_t height, bool crop_448p) {
+                             std::uint32_t height, PresentationOptions presentation) {
     if (!target && !pixels)
         return;
     IDirect3DTexture9* image = target ? target->colour.Get() : nullptr;
@@ -683,7 +683,7 @@ void Renderer::present_image(const Target* target, const std::uint32_t* pixels, 
             return;
         image = uploaded_.Get();
     }
-    const auto rect = fit_presentation(width_, height_, 640, crop_448p ? 448u : 480u);
+    const auto rect = presentation.viewport(width_, height_);
     if (!rect.width || !rect.height)
         return;
 
@@ -701,7 +701,7 @@ void Renderer::present_image(const Target* target, const std::uint32_t* pixels, 
     const float projection[]{2.0f, -2.0f, -1.0f - 1.0f / static_cast<float>(rect.width),
                              1.0f + 1.0f / static_cast<float>(rect.height)};
     device_->SetVertexShaderConstantF(0, projection, 1);
-    const float crop = crop_448p ? 16.0f / 480.0f : 0.0f;
+    const float crop = presentation.crop_448p ? 16.0f / 480.0f : 0.0f;
     const float vertical_uv[]{crop, 1.0f - crop, 0.0f, 0.0f};
     device_->SetVertexShaderConstantF(1, vertical_uv, 1);
     const float w = static_cast<float>(width);

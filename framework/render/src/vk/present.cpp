@@ -403,7 +403,7 @@ bool Presenter::draw(VkCommandBuffer cmd, VkExtent2D target, VkExtent2D guest,
     const std::uint32_t src_h = ext_set_ ? ext_height_ : height_;
     if (!ready || !pipeline_ || src_w == 0 || src_h == 0)
         return false;
-    const auto rect = fit_presentation(target.width, target.height, guest.width, guest.height);
+    const auto rect = presentation.viewport(target.width, target.height, guest.width, guest.height);
     if (rect.width == 0 || rect.height == 0)
         return false;
 
@@ -412,7 +412,7 @@ bool Presenter::draw(VkCommandBuffer cmd, VkExtent2D target, VkExtent2D guest,
     float vp_y = static_cast<float>(rect.y);
     float vp_h = static_cast<float>(rect.height);
     std::uint32_t effective_src_h = src_h;
-    if (crop_448p) {
+    if (presentation.crop_448p) {
         vp_h = static_cast<float>(rect.height) * (480.0f / 448.0f);
         vp_y = static_cast<float>(rect.y) - static_cast<float>(rect.height) * (16.0f / 448.0f);
         effective_src_h = (src_h * 448u) / 480u;
@@ -428,7 +428,8 @@ bool Presenter::draw(VkCommandBuffer cmd, VkExtent2D target, VkExtent2D guest,
         {1.0f / static_cast<float>(src_w), 1.0f / static_cast<float>(src_h)},
         {static_cast<float>(src_w) / static_cast<float>(rect.width),
          static_cast<float>(src_h) / vp_h},
-        {static_cast<float>(guest.width) / 2.0f, static_cast<float>(guest.height) / 2.0f},
+        {static_cast<float>(guest.width) / 2.0f,
+         static_cast<float>(presentation.visible_height(guest.height)) / 2.0f},
         !smooth && rect.width % src_w == 0 && effective_src_h > 0 &&
                 rect.height % effective_src_h == 0
             ? 1u

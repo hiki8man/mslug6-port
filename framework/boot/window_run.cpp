@@ -82,7 +82,7 @@ bool WindowRun::open(const BootProfile& profile) {
     };
     live->enable_sprite_tags = game.enable_sprite_tags;
     live->imgui.set_sprite_filters_available(live->enable_sprite_tags != nullptr);
-    live->set_crop_448p(live->imgui.crop_448p());
+    live->update_presentation();
     live->set_video_filter(live->imgui.video_filter());
     if (session.rtc_seconds) {
         VideoState blank{};

@@ -28,7 +28,7 @@ struct Scanout {
     ui::ImGuiOverlay::OverlayState state;
     const std::uint32_t* pixels;
     std::uint32_t width, height;
-    bool crop_448p;
+    PresentationOptions presentation;
     bool smooth;
     bool capture_presented;
 };

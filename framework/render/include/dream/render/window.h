@@ -73,7 +73,7 @@ public:
     bool is_open() const noexcept { return window_ != nullptr; }
     static void show_error(const char* title, const char* message) noexcept;
     Backend backend() const noexcept { return backend_; }
-    // Queue an aspect-ratio change for the SDL event thread.
+    // Queue an aspect-ratio change for the SDL event thread. (0, 0) allows free resizing.
     void set_aspect_ratio(std::uint32_t guest_w, std::uint32_t guest_h);
     void destroy();
 
