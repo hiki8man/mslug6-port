@@ -77,6 +77,7 @@ constexpr BuiltinRow kBuiltin[] = {
     {"menu.game_input", "Game Input", "游戏按键设置", "遊戲按鍵設定"},
     {"menu.combo_input", "Combo Keys", "组合键设置", "組合鍵設定"},
     {"menu.video", "Video Settings", "画面设置", "畫面設定"},
+    {"menu.audio", "Sound Settings", "声音设置", "聲音設定"},
     {"menu.arcade_settings", "Arcade Settings", "街机设置", "街機設定"},
     {"menu.patches", "Patches", "补丁设置", "補丁設定"},
     {"menu.language", "Interface Language", "界面语言", "介面語言"},
@@ -168,6 +169,14 @@ constexpr BuiltinRow kBuiltin[] = {
     {"video.crop_448p_locked", "Locked to 480p", "锁定为 480p", "鎖定為 480p"},
     {"video.hint", "←/→ Change   Enter Select   Esc Back", "←/→ 调整   Enter 选择   Esc 返回",
      "←/→ 調整   Enter 選擇   Esc 返回"},
+
+    // Host audio preferences
+    {"audio.master", "Master Volume", "主音量", "主音量"},
+    {"audio.music", "Background Music", "背景音乐", "背景音樂"},
+    {"audio.effects", "Sound Effects", "音效", "音效"},
+    {"audio.voice", "Voice", "语音", "語音"},
+    {"audio.hint", "←/→ Adjust   Del Reset   Esc Back", "←/→ 调整   Del 恢复默认   Esc 返回",
+     "←/→ 調整   Del 恢復預設   Esc 返回"},
 
     // Arcade operator settings
     {"arcade.game", "Game", "游戏", "遊戲"},

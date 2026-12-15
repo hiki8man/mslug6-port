@@ -15,6 +15,7 @@
 #include "dream/render/ui/navigation.h"
 #include "dream/render/video_options.h"
 #include "dream/runtime/arcade_settings.h"
+#include "dream/runtime/audio_levels.h"
 #include "dream/runtime/patch_menu.h"
 
 #include "input/device.h"
@@ -70,6 +71,7 @@ public:
     bool crop_448p() const;
     void set_crop_448p_locked(bool locked);
     VideoFilter video_filter() const;
+    AudioLevels audio_levels() const;
     Backend preferred_backend() const noexcept { return preferred_backend_; }
     void set_active_backend(Backend backend, bool fallback) noexcept {
         active_backend_ = backend;
@@ -95,6 +97,7 @@ private:
         ComboList,
         ComboDetail,
         Video,
+        Audio,
         Arcade,
         Patches,
         States,
@@ -122,6 +125,7 @@ private:
     void draw_states_page(Actions& actions, float scale);
     void draw_input_page(float scale);
     void draw_video_page(Actions& actions, float scale);
+    void draw_audio_page(float scale);
     void draw_patches_page(Actions& actions, float scale);
     enum class TargetKind { None, Action, Combo };
     struct Target {
@@ -180,6 +184,7 @@ private:
     bool crop_448p_ = false;
     bool crop_448p_locked_ = false;
     VideoFilter video_filter_ = VideoFilter::Original;
+    AudioLevels audio_levels_{};
     bool sprite_filters_available_ = false;
     Backend preferred_backend_ = Backend::Automatic;
     Backend active_backend_ = kDefaultBackend;

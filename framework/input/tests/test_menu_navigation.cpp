@@ -1,4 +1,8 @@
 // Drive the real menu at a fixed frame interval. No native window, GPU or ROM required.
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+
 #include "dream/render/ui/overlay.h"
 
 #include "doctest.h"
@@ -151,6 +155,58 @@ TEST_CASE_FIXTURE(MenuTest, "Tab retains the filter row and discrete options do 
     CHECK(page() == Page::Video);
 }
 
+TEST_CASE_FIXTURE(MenuTest,
+                  "audio levels apply independently, clamp, reset and survive a restart") {
+    const auto name = "menu-audio-" +
+                      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                      ".toml";
+    std::ofstream(name) << "[video]\ncrop_448p = true\n[audio]\neffects = 80\n";
+    ui.set_config_path(name);
+    CHECK(ui.audio_levels().master == 100);
+    CHECK(ui.audio_levels().music == 100);
+    CHECK(ui.audio_levels().effects == 80);
+    CHECK(ui.audio_levels().voice == 100);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::Audio);
+    key(ImGuiKey_RightArrow);
+    CHECK(ui.audio_levels().master == 100);
+    key(ImGuiKey_LeftArrow);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_LeftArrow, 160);
+    CHECK(ui.audio_levels().music == 0);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_LeftArrow);
+    key(ImGuiKey_LeftArrow);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_LeftArrow);
+    back();
+    ImGuiOverlay restarted;
+    restarted.set_config_path(name);
+    const auto saved = restarted.audio_levels();
+    CHECK(restarted.crop_448p());
+    CHECK(saved.master == 95);
+    CHECK(saved.music == 0);
+    CHECK(saved.effects == 70);
+    CHECK(saved.voice == 95);
+    key(ImGuiKey_Enter);
+    key(ImGuiKey_Delete);
+    CHECK(ui.audio_levels().voice == 100);
+    CHECK(ui.audio_levels().effects == 70);
+    key(ImGuiKey_UpArrow);
+    key(ImGuiKey_Delete);
+    CHECK(ui.audio_levels().effects == 100);
+    CHECK(ui.audio_levels().music == 0);
+    std::ofstream(name) << "[audio]\nmaster = 120\nmusic = -8\neffects = 35oops\nvoice = 125\n";
+    restarted.set_config_path(name);
+    CHECK(restarted.audio_levels().master == 100);
+    CHECK(restarted.audio_levels().music == 0);
+    CHECK(restarted.audio_levels().effects == 100);
+    CHECK(restarted.audio_levels().voice == 100);
+    std::filesystem::remove(name);
+}
+
 TEST_CASE_FIXTURE(MenuTest, "device chooser, capture cancellation and single-binding reset") {
     input::DeviceInfo device;
     device.name = "Pad";
@@ -200,6 +256,7 @@ TEST_CASE_FIXTURE(MenuTest, "only numeric settings repeat and Enter leaves numbe
     const std::array values{ArcadeSettingState{3}, ArcadeSettingState{0}};
     ui.sync_arcade_settings(values);
     frames();
+    key(ImGuiKey_DownArrow);
     key(ImGuiKey_DownArrow);
     key(ImGuiKey_DownArrow);
     key(ImGuiKey_Enter);

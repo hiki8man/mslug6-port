@@ -14,9 +14,17 @@
 
 namespace dream::boot {
 
+void WindowRun::update_audio_levels() {
+    const auto levels = live->imgui.audio_levels();
+    const auto sources =
+        game.audio_sources ? game.audio_sources(machine.sys.memory) : AudioSources{};
+    machine.aica.mixer.set_output_levels(levels, sources);
+}
+
 // Both callbacks run on the guest thread. Chain the machine's existing input,
 // diagnostics and patch hooks, and restore them when the window stops.
 void WindowRun::attach() {
+    update_audio_levels();
     previous_render = std::move(machine.pvr.on_render);
     previous_vblank = std::move(machine.sys.spg.on_vblank_out);
     attached = true;
@@ -118,6 +126,7 @@ SlotNotice WindowRun::load_slot(unsigned number, std::uint32_t& next_pc) {
     machine.sink.discard();
 #endif
     slot->restore(next_pc);
+    update_audio_levels();
     snapshots = {};
     video.guest_cycles.store(machine.sys.ctx.cycles);
     return SlotNotice::Loaded;
@@ -186,6 +195,7 @@ void WindowRun::vblank() {
     if (previous_vblank)
         previous_vblank();
     patches.on_window_vblank(machine.sys, &machine.aica);
+    update_audio_levels();
     patches.sync_live_values(machine.sys, [&](std::string_view key, bool enabled) {
         live->imgui.sync_patch_value(key, enabled);
     });

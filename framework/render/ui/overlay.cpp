@@ -103,6 +103,8 @@ void ImGuiOverlay::draw_main_page(Actions& actions, float scale) {
     }
     if (nav().row("##video", dream::i18n::tr("menu.video"), scale, ">"))
         page_ = Page::Video;
+    if (nav().row("##audio", dream::i18n::tr("menu.audio"), scale, ">"))
+        page_ = Page::Audio;
     if (!arcade_settings_.empty() &&
         nav().row("##arcade_settings", dream::i18n::tr("menu.arcade_settings"), scale, ">")) {
         page_ = Page::Arcade;
@@ -267,6 +269,9 @@ void ImGuiOverlay::draw_contents(const OverlayState& state, Actions& actions) {
                     break;
                 case Page::Video:
                     draw_video_page(actions, scale);
+                    break;
+                case Page::Audio:
+                    draw_audio_page(scale);
                     break;
                 case Page::Arcade:
                     draw_arcade_settings_page(actions, scale);

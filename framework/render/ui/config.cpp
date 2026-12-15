@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -27,6 +28,7 @@ std::string trim_copy(std::string_view s) {
 void ImGuiOverlay::set_config_path(std::string path) {
     std::lock_guard lock(mutex_);
     config_path_ = std::move(path);
+    audio_levels_ = {};
     load_config_toml();
 }
 
@@ -58,6 +60,22 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
             continue;
         const std::string k = trim_copy(std::string_view(trimmed).substr(0, eq));
         const std::string v = trim_copy(std::string_view(trimmed).substr(eq + 1));
+        if (section == "audio") {
+            int level = 0;
+            const auto [end, error] = std::from_chars(v.data(), v.data() + v.size(), level);
+            if (error != std::errc{} || end != v.data() + v.size())
+                continue;
+            level = std::clamp(level, 0, 100);
+            if (k == "master")
+                audio_levels_.master = level;
+            else if (k == "music")
+                audio_levels_.music = level;
+            else if (k == "effects")
+                audio_levels_.effects = level;
+            else if (k == "voice")
+                audio_levels_.voice = level;
+            continue;
+        }
         if (section == "video") {
             if (k == "backend") {
                 preferred_backend_ =
@@ -162,6 +180,11 @@ void ImGuiOverlay::save_config_toml() const {
         << "  # Crop top and bottom 16px overscan bars (640x448, 10:7 aspect ratio).\n";
     const auto filter = std::ranges::find(kVideoFilters, video_filter_, &VideoFilterOption::mode);
     out << "filter = \"" << filter->key << "\"\n\n";
+    out << "[audio]\n";
+    out << "master = " << audio_levels_.master << "\n";
+    out << "music = " << audio_levels_.music << "\n";
+    out << "effects = " << audio_levels_.effects << "\n";
+    out << "voice = " << audio_levels_.voice << "\n\n";
     out << "[patches]\n";
     for (const auto& item : patches_) {
         if (item.menu.live)

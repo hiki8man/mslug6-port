@@ -39,6 +39,7 @@ private:
     VideoState snapshot();
     void render_stream(const std::vector<std::uint32_t>& stream);
     void vblank();
+    void update_audio_levels();
     void service_slot(std::uint32_t& next_pc);
     SlotNotice save_slot(unsigned number, std::uint32_t next_pc);
     SlotNotice load_slot(unsigned number, std::uint32_t& next_pc);

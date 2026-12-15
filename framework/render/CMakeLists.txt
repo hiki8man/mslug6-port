@@ -88,6 +88,7 @@ set(_window_sources
   ui/config.cpp
   ui/menus/input.cpp
   ui/menus/video.cpp
+  ui/menus/audio.cpp
   ui/menus/arcade.cpp
   ui/menus/patches.cpp
 )
