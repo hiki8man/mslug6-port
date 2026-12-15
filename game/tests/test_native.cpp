@@ -6,6 +6,7 @@
 #include "dream/runtime/sh4/ops.h"
 
 #include "doctest.h"
+#include "game/audio/sources.h"
 #include "game/native/native.h"
 
 namespace {
@@ -372,6 +373,45 @@ TEST_CASE("native: bitmask_slot_find and cb_dispatch_noop") {
     REQUIRE(bitmask_slot_find(c, mem));
     CHECK(c.r[0] == 0xFFFFFFFFu);
     CHECK(c.cycles == 50000u);
+}
+
+TEST_CASE("audio: both ADX players and the current one-shot bank route independently") {
+    using dream::AudioGroup;
+    using dream::mslug6::audio_sources;
+    DcMemory mem;
+    CHECK(audio_sources(mem).group_for(0) == AudioGroup::Effects);
+    mem.write32(0x8ce1cb68u, 0x8c001000u);
+    mem.write32(0x8ce1cb6cu, 0x8c002000u);
+    for (auto p : {0x8c001000u, 0x8c002000u}) {
+        mem.write32(p + 0x0c, p + 0x100);
+        mem.write32(p + 0x138, p + 0x200);
+        mem.write32(p + 0x238, p & 0xffff);
+        mem.write32(p + 0x23c, (p & 0xffff) + 256);
+    }
+    // Shared bank, prisoner line at index 2, with a high address bit.
+    constexpr unsigned record = 0x8c37c2a4, base = 0x0081e000;
+    mem.write32(record, 0x42534f53);
+    mem.write32(record + 8, base - 0x00800000);
+    mem.write32(record + 12, 0x120000);
+    mem.write32(base, 0x42534f53);
+    mem.write32(base + 8, 0x30000);
+    mem.write32(base + 12, 112);
+    mem.write32(base + 24, 0x250);
+    mem.write32(base + 0x250, 0x50534f53);
+    mem.write32(base + 0x254, 0x32000101);
+    const auto initial = audio_sources(mem);
+    CHECK(initial.group_for(0x1100) == AudioGroup::Music);
+    CHECK(initial.group_for(0x2000) == AudioGroup::Voice);
+    CHECK(initial.group_for(0x31200) == AudioGroup::Voice);
+    CHECK(initial.group_for(0x31000) == AudioGroup::Effects);
+    mem.write32(0x8c002008u, 0x8c003000u);
+    mem.write32(0x8c003010u, 0x57f5);
+    mem.write32(base + 24, 0xfffffffe);
+    const auto changed = audio_sources(mem);
+    CHECK(changed.group_for(0x2000) == AudioGroup::Effects);
+    CHECK(changed.group_for(0x31200) == AudioGroup::Effects);
+    mem.write32(0x8ce1cb68u, 0x8cfffffcu);
+    CHECK(audio_sources(mem).group_for(0x1100) == AudioGroup::Effects);
 }
 
 }  // namespace

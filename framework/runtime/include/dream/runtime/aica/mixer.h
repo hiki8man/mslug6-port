@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <functional>
 
+#include "dream/runtime/audio_levels.h"
+
 namespace dream {
 class Checkpoint;
 }
@@ -40,6 +42,8 @@ public:
     // Refreshes the monitor registers (MIBUF at 0x2808, EG/SGC/LP at 0x2810, CA at 0x2814) before
     // a read of `offset` (0x2808..0x2817).
     void common_reg_read(unsigned offset, bool byte);
+    // Guest thread only. Muting keeps sample cursors and envelopes running.
+    void set_output_levels(AudioLevels levels, const AudioSources& sources) noexcept;
     // Produces one stereo sample.
     void sample(std::int16_t& left, std::int16_t& right);
 
@@ -77,6 +81,8 @@ private:
     std::uint8_t* aram_;
     Channel* chans_;  // 64, allocated by the constructor
     std::uint64_t active_mask_ = 0;
+    AudioLevels levels_{}, target_{};
+    AudioSources sources_{};
     DspState dsp_{};
     std::int32_t& dsp_state_entry(unsigned offset) noexcept;
     void dsp_step();

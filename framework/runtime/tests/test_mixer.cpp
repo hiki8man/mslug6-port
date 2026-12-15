@@ -207,3 +207,55 @@ TEST_CASE("mixer: identical inputs give identical output") {
         REQUIRE(a.aica.last_left == b.aica.last_left);
     }
 }
+
+TEST_CASE("mixer: music, effects and speech follow their samples across slot reuse") {
+    Rig r;
+    r.square_wave(0x1000, 64, 8000);
+    r.square_wave(0x2000, 64, 4000);
+    r.square_wave(0x3000, 64, 2000);
+    r.program_channel(0x1000, 64);
+    for (unsigned i = 1; i < 3; ++i) {
+        const auto base = 0x80 * i;
+        for (unsigned reg = 0; reg <= 0x28; reg += 4) r.w(base + reg, r.aica.reg16(reg));
+        r.w(base + 4, 0x1000 * (i + 1));
+        r.w(base, r.ctrl | (1u << 14));
+    }
+    r.key_on();
+    auto& mixer = r.aica.mixer;
+    REQUIRE(mixer.active_channels() == 3);
+    dream::AudioSources sources{{0x1000, 0x4000}, {0x3000}};
+    const auto play = [&](dream::AudioLevels levels) {
+        mixer.set_output_levels(levels, sources);
+        for (int i = 0; i < 256; ++i) r.aica.sample_tick();
+        return std::abs(static_cast<int>(r.aica.last_left));
+    };
+    const int full = play({});
+    REQUIRE(full > 1000);
+    const int music = play({100, 100, 0, 0});
+    const int effects = play({100, 0, 100, 0});
+    const int voice = play({100, 0, 0, 100});
+    CHECK(music > effects);
+    CHECK(effects > voice);
+    CHECK(voice > 0);
+    CHECK(std::abs(music + effects + voice - full) <= 2);
+    CHECK(std::abs(play({100, 0, 0, 50}) - voice / 2) <= 1);
+    CHECK(play({50, 100, 100, 100}) == full / 2);
+    CHECK(play({0, 100, 100, 100}) == 0);
+    CHECK(play({100, 0, 0, 0}) == 0);
+    CHECK(play({}) == full);
+    CHECK(mixer.active_channels() == 3);
+    CHECK(mixer.key_ons == 3);
+    // Both a bank change and a register write must reclassify a playing slot.
+    sources.voices[0] = 0x2000;
+    CHECK(play({100, 0, 0, 100}) == effects);
+    r.w(0x84, 0x3000);
+    CHECK(play({100, 0, 0, 100}) == 0);
+    r.w(0x84, 0x2000);
+    CHECK(play({100, 0, 0, 100}) == effects);
+    // A muted voice should not leave a full-volume copy on the shared DSP send.
+    r.w(0xa0, 15u << 4);
+    play({});
+    CHECK(mixer.dsp_state_read(0x4504, 2) != 0);
+    play({100, 100, 100, 0});
+    CHECK(mixer.dsp_state_read(0x4504, 2) == 0);
+}

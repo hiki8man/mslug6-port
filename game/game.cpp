@@ -1,6 +1,7 @@
 #include "game.h"
 
 #include "aw_project.h"
+#include "game/audio/sources.h"
 #include "game/i18n/translations.h"
 #include "game/native/native.h"
 #include "game/patches/registry.h"
@@ -12,6 +13,7 @@ dream::boot::GameProfile game::profile() {
     auto result = dream::project::kProfile;
     result.patches = dream::mslug6::patches::kFactories;
     result.set_native = dream::mslug6::native::set_enabled;
+    result.audio_sources = dream::mslug6::audio_sources;
     result.arcade_settings = dream::mslug6::settings::make_arcade_settings;
 #ifdef DREAM_WITH_RENDERER
     result.enable_sprite_tags = dream::mslug6::enable_sprite_tags;

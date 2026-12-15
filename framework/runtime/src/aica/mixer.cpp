@@ -170,6 +170,7 @@ struct Mixer::Channel {
     ChannelRegs* ccd = nullptr;
     int number = 0;
     u32 SA = 0, CA = 0;
+    AudioGroup group = AudioGroup::Effects;  // Derived from SA, never stored in a checkpoint.
     Fp22_10 step{};
     u32 update_rate = 0;
     SampleType s0 = 0, s1 = 0;
@@ -585,6 +586,17 @@ struct Mixer::Channel {
     void step_mix(SampleType& mixl, SampleType& mixr) {
         SampleType oLeft, oRight, oDsp;
         step_channel(oLeft, oRight, oDsp);
+        // Some vocal samples and sound effects share the reverb unit. Apply the
+        // channel gain before its send, while the two sources are still separate.
+        const auto& levels = mixer->levels_;
+        const int gain = group == AudioGroup::Voice   ? levels.voice
+                         : group == AudioGroup::Music ? levels.music
+                                                      : levels.effects;
+        if (gain != 100) {
+            oLeft = oLeft * gain / 100;
+            oRight = oRight * gain / 100;
+            oDsp = oDsp * gain / 100;
+        }
         *VolMix.DSPOut += oDsp;
         mixl += oLeft;
         mixr += oRight;
@@ -639,6 +651,7 @@ struct Mixer::Channel {
         SA = (ccd->SA_hi << 16) | ccd->SA_low;
         if (ccd->PCMS == kPcm16)
             SA &= ~1u;
+        group = mixer->sources_.group_for(SA);
     }
     void update_loop() {
         loop.LSA = ccd->LSA;
@@ -828,6 +841,7 @@ void Mixer::capture(Checkpoint& slot) {
     slot.on_restore([this] {
         for (int i = 0; i < 64; ++i) {
             auto& c = chans_[i];
+            c.group = sources_.group_for(c.SA);
             c.update_stream_step();
             c.update_dsp_mix();
             c.lfo.plfo_scale = kPlfoScales[c.ccd->PLFOS];
@@ -1089,8 +1103,27 @@ void Mixer::dsp_step() {
         st.MDEC_CT = st.RBL + 1;
 }
 
+void Mixer::set_output_levels(AudioLevels levels, const AudioSources& sources) noexcept {
+    target_ = {std::clamp(levels.master, 0, 100), std::clamp(levels.music, 0, 100),
+               std::clamp(levels.effects, 0, 100), std::clamp(levels.voice, 0, 100)};
+    if (sources_ != sources) {
+        sources_ = sources;
+        for (int i = 0; i < 64; ++i) chans_[i].group = sources_.group_for(chans_[i].SA);
+    }
+}
+
 void Mixer::sample(std::int16_t& left, std::int16_t& right) {
     ++samples;
+    // Slew by one percentage point per sample (at most 2.3 ms at 44.1 kHz).
+    if (levels_ != target_) {
+        const auto approach = [](int& value, int target) {
+            value += (target > value) - (target < value);
+        };
+        approach(levels_.master, target_.master);
+        approach(levels_.music, target_.music);
+        approach(levels_.effects, target_.effects);
+        approach(levels_.voice, target_.voice);
+    }
     // A loaded DSP programme runs even when no voice is active.
     if (active_mask_ == 0 && !dsp_.dirty && dsp_.stopped) {
         left = 0;
@@ -1118,6 +1151,8 @@ void Mixer::sample(std::int16_t& left, std::int16_t& right) {
         for (int i = 0; i < 16; i++)
             volume_pan(static_cast<s16>(dsp->EFREG[i]), out_vol[i].EFSDL, out_vol[i].EFPAN, mixl,
                        mixr);
+    if (levels_.effects == 0 && levels_.voice == 0 && levels_.music == 0)
+        mixl = mixr = 0;
     const CommonRegs* common = reinterpret_cast<const CommonRegs*>(regs_ + 0x2800);
     if (common->Mono)
         mixl = mixr = (mixl + mixr) >> 1;
@@ -1142,6 +1177,10 @@ void Mixer::sample(std::int16_t& left, std::int16_t& right) {
     }
     mixl = std::clamp(mixl, -32768, 32767);
     mixr = std::clamp(mixr, -32768, 32767);
+    if (levels_.master != 100) {
+        mixl = mixl * levels_.master / 100;
+        mixr = mixr * levels_.master / 100;
+    }
     if (mixl | mixr)
         ++nonzero_samples;
     left = static_cast<std::int16_t>(mixl);
