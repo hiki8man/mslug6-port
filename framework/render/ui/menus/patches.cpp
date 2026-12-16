@@ -37,7 +37,7 @@ void ImGuiOverlay::draw_patches_page(Actions& actions, float scale) {
         auto& patch = patches_[i];
         const auto row = nav().row(id, dream::i18n::tr(patch.menu.label), scale,
                                    dream::i18n::tr(patch.enabled ? "ui.on" : "ui.off"),
-                                   patch.enabled, RowKind::Toggle);
+                                   patch.enabled, RowKind::Bool);
         if (row.delta) {
             const bool enabled = !patch.enabled;
             if (patch.menu.live) {

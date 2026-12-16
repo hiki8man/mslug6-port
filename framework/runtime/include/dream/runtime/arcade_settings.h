@@ -2,7 +2,8 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <span>
+
+#include "dream/runtime/menu_option.h"
 
 namespace dream {
 
@@ -12,11 +13,7 @@ struct ArcadeSettingEntry {
     ArcadeSettingGroup group;
     const char* label;
     const char* timing;
-    int first;
-    int last;
-    int step = 1;
-    std::span<const char* const> choices = {};
-    const char* format = nullptr;
+    MenuOption option;
 };
 
 struct ArcadeSettingChange {

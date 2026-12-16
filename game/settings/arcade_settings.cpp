@@ -19,7 +19,6 @@ namespace {
 
 using Group = ArcadeSettingGroup;
 
-constexpr std::array kToggle{"arcade.off", "arcade.on"};
 constexpr std::array kLanguages{"arcade.japanese", "arcade.english"};
 constexpr std::array kHudChoices{"arcade.hud_credits", "arcade.hud_difficulty", "arcade.hud_both",
                                  "arcade.hud_neither"};
@@ -28,18 +27,25 @@ constexpr std::uint8_t kShowCredits = 0x02u;
 constexpr std::uint8_t kHudFlagsMask = kShowCredits | kShowDifficulty;
 constexpr std::array<std::uint8_t, kHudChoices.size()> kHudFlags{kShowCredits, kShowDifficulty,
                                                                  kHudFlagsMask, 0};
+// Defaults are in menu units, before the game-specific record encoding below.
 constexpr std::array kEntries{
-    ArcadeSettingEntry{Group::Game, "arcade.hero", "arcade.next_game", 1, 99},
-    ArcadeSettingEntry{Group::Game, "arcade.difficulty", "arcade.next_game", 1, 8},
-    ArcadeSettingEntry{
-        Group::Game, "arcade.time", "arcade.next_game", 60, 90, 10, {}, "arcade.seconds"},
-    ArcadeSettingEntry{Group::Game, "arcade.continue", "arcade.next_continue", 0, 1, 1, kToggle},
-    ArcadeSettingEntry{Group::Game, "arcade.violence", "arcade.now", 0, 1, 1, kToggle},
-    ArcadeSettingEntry{Group::Game, "arcade.show_credits_difficulty", "arcade.next_game", 0,
-                       static_cast<int>(kHudChoices.size()) - 1, 1, kHudChoices},
-    ArcadeSettingEntry{Group::System, "arcade.language", "arcade.restart", 0, 1, 1, kLanguages},
-    ArcadeSettingEntry{Group::System, "arcade.attract", "arcade.next_demo", 0, 1, 1, kToggle},
-    ArcadeSettingEntry{Group::Coin, "arcade.free_play", "arcade.restart", 0, 1, 1, kToggle},
+    ArcadeSettingEntry{Group::Game, "arcade.hero", "arcade.next_game",
+                       MenuOption::number(1, 99, 1, 3)},
+    ArcadeSettingEntry{Group::Game, "arcade.difficulty", "arcade.next_game",
+                       MenuOption::number(1, 8, 1, 4)},
+    ArcadeSettingEntry{Group::Game, "arcade.time", "arcade.next_game",
+                       MenuOption::number(60, 90, 10, 60, "arcade.seconds")},
+    ArcadeSettingEntry{Group::Game, "arcade.continue", "arcade.next_continue",
+                       MenuOption::toggle(true)},
+    ArcadeSettingEntry{Group::Game, "arcade.violence", "arcade.now", MenuOption::toggle(false)},
+    ArcadeSettingEntry{Group::Game, "arcade.show_credits_difficulty", "arcade.next_game",
+                       MenuOption::choice(kHudChoices)},
+    ArcadeSettingEntry{Group::System, "arcade.language", "arcade.restart",
+                       MenuOption::choice(kLanguages, 1)},
+    ArcadeSettingEntry{Group::System, "arcade.attract", "arcade.next_demo",
+                       MenuOption::toggle(true)},
+    ArcadeSettingEntry{Group::Coin, "arcade.free_play", "arcade.restart",
+                       MenuOption::toggle(false)},
 };
 
 constexpr std::uint32_t kGameRecord = 0x8ce93444u;
@@ -104,8 +110,10 @@ int read_setting(Memory& memory, std::size_t index) {
         return code != 0;
     if (field.address == kSavedHudFlags)
         return static_cast<int>(std::ranges::find(kHudFlags, code) - kHudFlags.begin());
-    const int value = entry.first + (code - field.encoded_first) * field.encoded_step * entry.step;
-    return value >= entry.first && value <= entry.last ? value : -1;
+    const auto& option = entry.option;
+    const int value =
+        option.first + (code - field.encoded_first) * field.encoded_step * option.step;
+    return option.accepts(value) ? value : -1;
 }
 
 std::uint8_t merge_field(std::uint8_t previous, std::uint8_t value, std::uint8_t mask) {
@@ -143,10 +151,10 @@ bool save_setting(System& sys, const ArcadeSettingChange& change) {
     const auto& menu = kEntries[change.index];
     const auto& field = kFields[change.index];
     const bool hud = field.address == kSavedHudFlags;
-    const auto raw =
-        hud ? kHudFlags[change.value]
-            : static_cast<std::uint8_t>(field.encoded_first + (change.value - menu.first) /
-                                                                  menu.step * field.encoded_step);
+    const auto raw = hud ? kHudFlags[change.value]
+                         : static_cast<std::uint8_t>(field.encoded_first +
+                                                     (change.value - menu.option.first) /
+                                                         menu.option.step * field.encoded_step);
     if (menu.group == Group::Coin)
         return save_coin_setting(sys, raw);
 
@@ -177,9 +185,7 @@ public:
     void request(ArcadeSettingChange change) override {
         if (change.index >= kEntries.size())
             return;
-        const auto& menu = kEntries[change.index];
-        if (change.value < menu.first || change.value > menu.last ||
-            (change.value - menu.first) % menu.step != 0)
+        if (!kEntries[change.index].option.accepts(change.value))
             return;
         const std::lock_guard lock(mutex_);
         pending_[change.index] = change;

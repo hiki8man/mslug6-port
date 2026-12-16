@@ -116,13 +116,13 @@ RowResult MenuNavigation::row(const char* id, const char* label, float scale, co
         result.activate = clicked || cmd == Command::Confirm;
         result.clear = cmd == Command::Clear;
         if (kind == RowKind::Number ||
-            (!repeating_ && (kind == RowKind::Choice || kind == RowKind::Toggle))) {
+            (!repeating_ && (kind == RowKind::Choice || kind == RowKind::Bool))) {
             if (cmd == Command::Left)
                 result.delta = -1;
             if (cmd == Command::Right)
                 result.delta = 1;
         }
-        if (kind == RowKind::Toggle && result.activate)
+        if (kind == RowKind::Bool && result.activate)
             result.delta = 1;
         if (kind == RowKind::Number && clicked)
             result.delta = ImGui::GetMousePos().x < pos.x + width * 0.5f ? -1 : 1;

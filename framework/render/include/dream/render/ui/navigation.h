@@ -8,7 +8,7 @@ namespace dream::render::ui {
 
 // Keyboard and gamepad commands share one selection. IDs survive inserted rows,
 // translated labels and reordering. Only currently usable rows enter the list.
-enum class RowKind { Action, Toggle, Choice, Number, Binding, Disabled };
+enum class RowKind { Action, Bool, Choice, Number, Binding, Disabled };
 
 struct RowResult {
     bool selected = false;

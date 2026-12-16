@@ -49,50 +49,6 @@ void ImGuiOverlay::reopen_menu() {
         load_patches_from_file(config_path_);
 }
 
-std::optional<int> ImGuiOverlay::choice_row(const char* id, const char* label, float scale,
-                                            const std::vector<std::string>& options, int current,
-                                            bool enabled, const char* display) {
-    const auto owner = ImGui::GetID(id);
-    const int count = static_cast<int>(options.size());
-    const bool valid = current >= 0 && current < count;
-    std::string value;
-    if (!display) {
-        value = valid ? "< " + options[current] + " >" : "—";
-        display = value.c_str();
-    }
-    const auto row =
-        nav().row(id, label, scale, display, enabled, RowKind::Choice, enabled && count);
-    int next = current;
-    if (choices_ && choices_->owner == owner && choices_->answer >= 0) {
-        // A device can disappear or be remapped while the list is open.
-        if (enabled && choices_->labels == options)
-            next = choices_->answer;
-    } else if (row.delta) {
-        next = valid ? (current + row.delta + count) % count : 0;
-    } else if (row.activate) {
-        choices_ = Choices{owner, label, options, current};
-        navigation_[static_cast<std::size_t>(Page::Choices)].select_on_open(valid ? current : 0);
-    }
-    return next == current ? std::nullopt : std::optional<int>(next);
-}
-
-void ImGuiOverlay::draw_choices(float scale) {
-    draw_centered_text(choices_->title.c_str(), kTitleCol);
-    ImGui::Separator();
-    for (std::size_t i = 0; i < choices_->labels.size(); ++i) {
-        ImGui::PushID(static_cast<int>(i));
-        const bool current = static_cast<int>(i) == choices_->current;
-        if (nav().row("##option", choices_->labels[i].c_str(), scale,
-                      current ? dream::i18n::tr("ui.current") : nullptr, current))
-            choices_->answer = static_cast<int>(i);
-        ImGui::PopID();
-    }
-    ImGui::Separator();
-    if (nav().row("##back", dream::i18n::tr("ui.back"), scale))
-        choices_.reset();
-    draw_centered_text(dream::i18n::tr("ui.choice_hint"), kHintCol);
-}
-
 void ImGuiOverlay::draw_main_page(Actions& actions, float scale) {
     draw_centered_text(title_.c_str(), kTitleCol);
     ImGui::Separator();
@@ -119,13 +75,16 @@ void ImGuiOverlay::draw_main_page(Actions& actions, float scale) {
     const auto& locales = catalog.locales();
     std::vector<std::string> languages;
     int current = 0;
+    int initial = 0;
     for (const auto& locale : locales) {
+        if (locale.code == "en")
+            initial = static_cast<int>(languages.size());
         if (locale.code == catalog.language())
             current = static_cast<int>(languages.size());
         languages.push_back(locale.name);
     }
-    if (const auto next =
-            choice_row("##language", dream::i18n::tr("menu.language"), scale, languages, current)) {
+    if (const auto next = choice_row("##language", dream::i18n::tr("menu.language"), scale,
+                                     languages, current, initial)) {
         catalog.set_language(locales[*next].code);
         arcade_map_.language = catalog.language();
         actions.bindings_changed = true;
@@ -159,13 +118,11 @@ void ImGuiOverlay::draw_states_page(Actions& actions, float scale) {
     draw_centered_text(dream::i18n::tr("menu.states"), kTitleCol);
     ImGui::Separator();
 
-    const auto value = "< " + std::to_string(current_slot_) + " >";
-    const auto row = nav().row("##current", dream::i18n::tr("state.current_slot"), scale,
-                               value.c_str(), true, RowKind::Toggle);
-    if (row.delta) {
-        const int count = static_cast<int>(slot_labels_.size());
-        actions.select_slot = (static_cast<int>(current_slot_) - 1 + row.delta + count) % count + 1;
-    }
+    std::vector<std::string> slots;
+    for (unsigned i = 1; i <= slot_labels_.size(); ++i) slots.push_back(std::to_string(i));
+    if (const auto next = choice_row("##current", i18n::tr("state.current_slot"), scale, slots,
+                                     static_cast<int>(current_slot_) - 1))
+        actions.select_slot = static_cast<unsigned>(*next + 1);
     if (nav().row("##save", dream::i18n::tr("state.save"), scale, "F7"))
         actions.save_slot = true;
     if (nav().row("##load", dream::i18n::tr("state.load"), scale, "F8"))

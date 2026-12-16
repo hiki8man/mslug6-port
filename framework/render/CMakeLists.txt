@@ -82,6 +82,7 @@ set(_window_sources
   src/window.cpp
   ui/devices.cpp
   ui/navigation.cpp
+  ui/options.cpp
   ui/overlay.cpp
   ui/style.cpp
   ui/widgets.cpp

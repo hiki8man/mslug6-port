@@ -56,6 +56,8 @@ struct MenuTest {
     }
     Page page() const { return ui.page_; }
     bool choosing() const { return ui.choices_.has_value(); }
+    bool restart_notice() const { return ui.patches_dirty_notice_; }
+    int player() const { return ui.player_tab_; }
     void reopen() {
         ui.reopen_menu();
         frames();
@@ -282,11 +284,10 @@ TEST_CASE_FIXTURE(MenuTest, "device chooser, capture cancellation and single-bin
 }
 
 TEST_CASE_FIXTURE(MenuTest, "only numeric settings repeat and Enter leaves numbers alone") {
-    static constexpr std::array toggles{"arcade.off", "arcade.on"};
-    const std::array settings{
-        ArcadeSettingEntry{ArcadeSettingGroup::Game, "arcade.hero", "arcade.now", 1, 99},
-        ArcadeSettingEntry{ArcadeSettingGroup::Game, "arcade.continue", "arcade.now", 0, 1, 1,
-                           toggles}};
+    const std::array settings{ArcadeSettingEntry{ArcadeSettingGroup::Game, "arcade.hero",
+                                                 "arcade.now", MenuOption::number(1, 99, 1, 3)},
+                              ArcadeSettingEntry{ArcadeSettingGroup::Game, "arcade.continue",
+                                                 "arcade.now", MenuOption::toggle(true)}};
     ui.set_arcade_settings(settings);
     const std::array values{ArcadeSettingState{3}, ArcadeSettingState{0}};
     ui.sync_arcade_settings(values);
@@ -307,6 +308,85 @@ TEST_CASE_FIXTURE(MenuTest, "only numeric settings repeat and Enter leaves numbe
     REQUIRE(result.arcade_setting.has_value());
     CHECK(result.arcade_setting->revision == revision + 1);
     CHECK(result.arcade_setting->value == 1);
+}
+
+TEST_CASE_FIXTURE(MenuTest, "player and state slot use the chooser without triggering an action") {
+    key(ImGuiKey_Enter);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::GameInput);
+    key(ImGuiKey_Enter);
+    REQUIRE(choosing());
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    CHECK(player() == 1);
+    CHECK_FALSE(result.bindings_changed);
+    key(ImGuiKey_Delete);
+    CHECK(player() == 0);
+    back();
+    back();
+    key(ImGuiKey_End);
+    for (int i = 0; i < 3; ++i) key(ImGuiKey_UpArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::States);
+    key(ImGuiKey_Enter);
+    REQUIRE(choosing());
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    CHECK(result.select_slot == 3);
+    CHECK_FALSE(result.save_slot);
+    CHECK_FALSE(result.load_slot);
+    key(ImGuiKey_Delete);
+    CHECK(result.select_slot == 1);
+}
+
+TEST_CASE_FIXTURE(MenuTest, "explicit arcade options preserve the operator request path") {
+    static constexpr std::array languages{"arcade.japanese", "arcade.english"};
+    const std::array settings{
+        ArcadeSettingEntry{ArcadeSettingGroup::Game, "arcade.time", "arcade.next_game",
+                           MenuOption::number(60, 90, 10, 60, "arcade.seconds")},
+        ArcadeSettingEntry{ArcadeSettingGroup::Game, "arcade.continue", "arcade.next_continue",
+                           MenuOption::toggle(true)},
+        ArcadeSettingEntry{ArcadeSettingGroup::System, "arcade.language", "arcade.restart",
+                           MenuOption::choice(languages, 1)}};
+    ui.set_arcade_settings(settings);
+    ui.sync_arcade_settings(
+        std::array{ArcadeSettingState{80}, ArcadeSettingState{0}, ArcadeSettingState{1}});
+    frames();
+    for (int i = 0; i < 3; ++i) key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::Arcade);
+    key(ImGuiKey_RightArrow);
+    REQUIRE(result.arcade_setting);
+    CHECK(result.arcade_setting->value == 90);
+    key(ImGuiKey_RightArrow);
+    CHECK_FALSE(result.arcade_setting);
+    key(ImGuiKey_Delete);
+    REQUIRE(result.arcade_setting);
+    CHECK(result.arcade_setting->value == 60);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Delete);
+    REQUIRE(result.arcade_setting);
+    CHECK(result.arcade_setting->index == 1);
+    CHECK(result.arcade_setting->value == 1);
+    key(ImGuiKey_Enter);
+    REQUIRE_FALSE(choosing());
+    REQUIRE(result.arcade_setting);
+    CHECK(result.arcade_setting->value == 0);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(choosing());
+    key(ImGuiKey_UpArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(result.arcade_setting);
+    CHECK(result.arcade_setting->index == 2);
+    CHECK(result.arcade_setting->value == 0);
+    key(ImGuiKey_Delete);
+    REQUIRE(result.arcade_setting);
+    CHECK(result.arcade_setting->value == 1);
+    CHECK_FALSE(result.live_patch);
+    CHECK_FALSE(restart_notice());
 }
 
 TEST_CASE_FIXTURE(MenuTest, "an idle mouse cannot take back the keyboard selection") {

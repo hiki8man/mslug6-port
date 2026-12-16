@@ -79,7 +79,7 @@ void ImGuiOverlay::draw_video_page(Actions& actions, float scale) {
         // A shared config may prefer a backend that this build does not include.
         const auto* missing = current < 0 ? backend_name(preferred_backend_) : nullptr;
         if (const auto next = choice_row("##video_backend", dream::i18n::tr("video.backend"), scale,
-                                         backends, current, true, missing)) {
+                                         backends, current, 0, true, missing)) {
             preferred_backend_ = kMenuBackends[static_cast<std::size_t>(*next)];
             backend_changed_ = true;
             save_config_toml();
@@ -98,29 +98,25 @@ void ImGuiOverlay::draw_video_page(Actions& actions, float scale) {
     for (const auto& option : options) filters.emplace_back(dream::i18n::tr(option.label));
     const int index = static_cast<int>(filter_index(options, video_filter_));
     if (const auto next = choice_row("##video_filter", dream::i18n::tr("video.filter"), scale,
-                                     filters, index, sprite_filters_available_)) {
+                                     filters, index, 0, sprite_filters_available_)) {
         video_filter_ = options[static_cast<std::size_t>(*next)].mode;
         save_config_toml();
         actions.video_filter = video_filter_;
     }
 
-    const auto crop_label = dream::i18n::tr(crop_448p_locked_ ? "video.crop_448p_locked"
-                                            : crop_448p_      ? "ui.on"
-                                                              : "ui.off");
-    const auto crop = nav().row("##video_crop_448p", dream::i18n::tr("video.crop_448p"), scale,
-                                crop_label, crop_448p_ && !crop_448p_locked_,
-                                crop_448p_locked_ ? RowKind::Disabled : RowKind::Toggle);
-    if (crop.delta) {
-        crop_448p_ = !crop_448p_;
+    if (crop_448p_locked_) {
+        nav().row("##video_crop_448p", i18n::tr("video.crop_448p"), scale,
+                  i18n::tr("video.crop_448p_locked"), false, RowKind::Disabled);
+    } else if (const auto crop = toggle_row("##video_crop_448p", i18n::tr("video.crop_448p"), scale,
+                                            crop_448p_)) {
+        crop_448p_ = *crop;
         save_config_toml();
         actions.presentation_changed = true;
     }
 
-    const auto stretch =
-        nav().row("##video_stretch", dream::i18n::tr("video.stretch"), scale,
-                  dream::i18n::tr(stretch_ ? "ui.on" : "ui.off"), stretch_, RowKind::Toggle);
-    if (stretch.delta) {
-        stretch_ = !stretch_;
+    if (const auto stretch =
+            toggle_row("##video_stretch", i18n::tr("video.stretch"), scale, stretch_)) {
+        stretch_ = *stretch;
         save_config_toml();
         actions.presentation_changed = true;
     }

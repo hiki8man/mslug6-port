@@ -187,11 +187,9 @@ void ImGuiOverlay::begin_or_toggle_capture(const Target& target, Actions& action
 
 void ImGuiOverlay::draw_device_selector(Actions& actions, float scale, bool system) {
     if (!system) {
-        if (nav()
-                .row("##player", dream::i18n::tr("ui.player"), scale,
-                     player_tab_ == 0 ? "< 1P >" : "< 2P >", true, RowKind::Toggle)
-                .delta)
-            player_tab_ = 1 - player_tab_;
+        if (const auto player =
+                choice_row("##player", i18n::tr("ui.player"), scale, {"1P", "2P"}, player_tab_))
+            player_tab_ = *player;
     }
     const int slot = system ? kSystemSlot : player_tab_;
     const auto& key = arcade_map_.selected_device[slot];
@@ -226,7 +224,8 @@ void ImGuiOverlay::draw_device_selector(Actions& actions, float scale, bool syst
         devices.push_back(&d);
         labels.push_back(d.name + (d.raw ? dream::i18n::tr("ui.raw") : ""));
     }
-    if (const auto next = choice_row("##device", label, scale, labels, pos, true, value.c_str())) {
+    if (const auto next =
+            choice_row("##device", label, scale, labels, pos, 0, true, value.c_str())) {
         const auto* picked = devices[*next];
         if (arcade_map_.select_device(slot, picked ? picked->key : "", picked ? picked->name : "",
                                       picked && picked->raw))
@@ -471,10 +470,7 @@ void ImGuiOverlay::draw_combo_detail_page(Actions& actions, float scale) {
         char id[24];
         std::snprintf(id, sizeof id, "##combo_btn_%u", b);
         const std::string label = dream::i18n::format("combo.button", {std::to_string(b + 1)});
-        if (nav()
-                .row(id, label.c_str(), scale,
-                     on ? dream::i18n::tr("ui.on") : dream::i18n::tr("ui.off"), on, RowKind::Toggle)
-                .delta) {
+        if (toggle_row(id, label.c_str(), scale, on)) {
             slot.mask ^= static_cast<std::uint8_t>(1u << b);
             actions.bindings_changed = true;
         }

@@ -1,6 +1,3 @@
-#include <algorithm>
-#include <string>
-
 #include "dream/render/ui/overlay.h"
 #include "dream/runtime/i18n.h"
 
@@ -20,11 +17,9 @@ void ImGuiOverlay::draw_audio_page(float scale) {
     ImGui::Spacing();
 
     const auto adjust = [&](const char* id, const char* label, int& level) {
-        const auto text = "< " + std::to_string(level) + "% >";
-        const auto row = nav().row(id, tr(label), scale, text.c_str(), true, RowKind::Number);
-        const int next = row.clear ? 100 : std::clamp(level + row.delta * 5, 0, 100);
-        if (level != next) {
-            level = next;
+        constexpr auto volume = MenuOption::number(0, 100, 5, 100, "audio.percent");
+        if (const auto next = option_row(id, tr(label), scale, volume, level)) {
+            level = *next;
             save_config_toml();
         }
     };

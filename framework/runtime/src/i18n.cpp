@@ -172,6 +172,7 @@ constexpr BuiltinRow kBuiltin[] = {
      "←/→ 調整   Enter 選擇   Esc 返回"},
 
     // Host audio preferences
+    {"audio.percent", "{0}%", "{0}%", "{0}%"},
     {"audio.master", "Master Volume", "主音量", "主音量"},
     {"audio.music", "Background Music", "背景音乐", "背景音樂"},
     {"audio.effects", "Sound Effects", "音效", "音效"},

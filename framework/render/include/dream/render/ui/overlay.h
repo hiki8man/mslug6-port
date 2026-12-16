@@ -114,9 +114,14 @@ private:
     MenuNavigation& nav() { return navigation_[static_cast<std::size_t>(*last_drawn_page_)]; }
     void reset_input();
     void process_events(bool visible);
+    std::optional<int> option_row(const char* id, const char* label, float scale,
+                                  const MenuOption& option, int current);
+    std::optional<bool> toggle_row(const char* id, const char* label, float scale, bool current,
+                                   bool initial = false);
     std::optional<int> choice_row(const char* id, const char* label, float scale,
                                   const std::vector<std::string>& options, int current,
-                                  bool enabled = true, const char* display = nullptr);
+                                  int initial = 0, bool enabled = true,
+                                  const char* display = nullptr);
     void draw_choices(float scale);
 
     void create_ui_context();
