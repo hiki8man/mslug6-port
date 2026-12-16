@@ -84,9 +84,10 @@ public:
     Stage2BossSky()
         : Patch({"stage_2_boss_sky", "patch.stage_2_boss_sky",
                  "Match the Stage 2 boss backdrop to the sky and repair the sky tile borders.",
-                 true}) {}
+                 MenuOption::toggle(true)}) {}
 
-    bool configure(bool enabled, const boot::PatchOptions& options) override {
+    bool configure(int value, const boot::PatchOptions& options) override {
+        const bool enabled = value != 0;
         enabled_ = enabled && options.game_id == "mslug6" && options.atomiswave;
         return enabled_;
     }

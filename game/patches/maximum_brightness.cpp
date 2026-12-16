@@ -18,14 +18,16 @@ class MaximumBrightness final : public boot::Patch {
 public:
     MaximumBrightness()
         : Patch({"maximum_brightness", "patch.maximum_brightness",
-                 "Force maximum brightness for the scene, opening fades, and Rush gauge.", true}) {}
+                 "Force maximum brightness for the scene, opening fades, and Rush gauge.",
+                 MenuOption::toggle(true)}) {}
 
     ~MaximumBrightness() override {
         if (active_maximum_brightness == this)
             active_maximum_brightness = nullptr;
     }
 
-    bool configure(bool enabled, const boot::PatchOptions& options) override {
+    bool configure(int value, const boot::PatchOptions& options) override {
+        const bool enabled = value != 0;
         if (enabled && options.game_id == "mslug6" && options.atomiswave)
             active_maximum_brightness = this;
         else if (active_maximum_brightness == this)

@@ -38,7 +38,7 @@ struct MenuTest {
             if (act.select_slot)
                 ++slot_actions;
             if (act.quit || act.resume || act.arcade_setting || act.bindings_changed ||
-                act.video_filter || act.presentation_changed || act.select_slot)
+                act.video_filter || act.presentation_changed || act.select_slot || act.live_patch)
                 result = act;
         }
     }
@@ -56,6 +56,7 @@ struct MenuTest {
     }
     Page page() const { return ui.page_; }
     bool choosing() const { return ui.choices_.has_value(); }
+    int patch_value(std::size_t index) const { return ui.patches_.at(index).value; }
     bool restart_notice() const { return ui.patches_dirty_notice_; }
     int player() const { return ui.player_tab_; }
     void reopen() {
@@ -387,6 +388,75 @@ TEST_CASE_FIXTURE(MenuTest, "explicit arcade options preserve the operator reque
     CHECK(result.arcade_setting->value == 1);
     CHECK_FALSE(result.live_patch);
     CHECK_FALSE(restart_notice());
+}
+
+TEST_CASE_FIXTURE(MenuTest,
+                  "patch choices keep the full index and respect live vs restart storage") {
+    static constexpr std::array modes{"low", "medium", "high"};
+    static constexpr std::array<std::string_view, 2> legacy{"old_a", "old_b"};
+    const std::vector<PatchMenuEntry> entries{
+        {"live", "Live", "live", MenuOption::choice(modes), true},
+        {"mode", "Mode", "mode", MenuOption::choice(modes, 1)},
+        {"toggle", "Toggle", "toggle", MenuOption::toggle(true), false, legacy}};
+    const auto name = "patch-options-" +
+                      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                      ".toml";
+    std::ofstream(name) << "[patches]\nold_a = true\nold_b = false\nmode = 0\n";
+    ui.set_game_menu("Test", entries);
+    ui.set_config_path(name);
+    REQUIRE(patch_value(1) == 0);
+    REQUIRE(patch_value(2) == 0);
+    for (int i = 0; i < 3; ++i) key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::Patches);
+
+    key(ImGuiKey_LeftArrow, 60);
+    REQUIRE(result.live_patch);
+    CHECK(result.live_patch->first == "live");
+    CHECK(result.live_patch->second == 2);
+    CHECK_FALSE(restart_notice());
+    CHECK(patch_value(0) == 0);
+    ui.sync_patch_value("live", 2);
+    ui.sync_patch_value("live", 3);
+    reopen();
+    CHECK(patch_value(0) == 2);
+    key(ImGuiKey_Delete);
+    REQUIRE(result.live_patch);
+    CHECK(result.live_patch->second == 0);
+    CHECK_FALSE(restart_notice());
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(choosing());
+    key(ImGuiKey_DownArrow);
+    back();
+    CHECK(patch_value(1) == 0);
+    CHECK_FALSE(restart_notice());
+    key(ImGuiKey_Enter);
+    REQUIRE(choosing());
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    CHECK_FALSE(result.live_patch);
+    CHECK(restart_notice());
+    CHECK(patch_value(1) == 2);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Delete);
+    CHECK(patch_value(2) == 1);
+    PatchSettings saved;
+    std::string error;
+    REQUIRE(read_patch_settings(name, saved, error));
+    CHECK_FALSE(saved.contains("live"));
+    CHECK(std::get<bool>(saved.at("toggle")));
+    CHECK(std::get<std::int64_t>(saved.at("mode")) == 2);
+    ui.set_game_menu("Test", entries);
+    ui.set_config_path(name);
+    REQUIRE(patch_value(1) == 2);
+    key(ImGuiKey_UpArrow);
+    key(ImGuiKey_Delete);
+    CHECK(patch_value(1) == 1);
+    reopen();
+    CHECK(patch_value(1) == 1);
+    std::filesystem::remove(name);
 }
 
 TEST_CASE_FIXTURE(MenuTest, "an idle mouse cannot take back the keyboard selection") {

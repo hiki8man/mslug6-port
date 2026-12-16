@@ -196,8 +196,8 @@ void WindowRun::vblank() {
         previous_vblank();
     patches.on_window_vblank(machine.sys, &machine.aica);
     update_audio_levels();
-    patches.sync_live_values(machine.sys, [&](std::string_view key, bool enabled) {
-        live->imgui.sync_patch_value(key, enabled);
+    patches.sync_live_values(machine.sys, [&](std::string_view key, int value) {
+        live->imgui.sync_patch_value(key, value);
     });
     if (arcade)
         live->imgui.sync_arcade_settings(arcade->update(machine.sys));

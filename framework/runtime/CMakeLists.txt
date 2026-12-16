@@ -24,11 +24,12 @@ add_library(dream_runtime STATIC
   src/aica/aica.cpp
   src/aica/mixer.cpp
   src/i18n.cpp
+  src/patch_menu.cpp
 )
 target_include_directories(dream_runtime PUBLIC include)
 # libchdr (BSD-3, third_party) for CHD disc images; the static target avoids a runtime DLL search.
 target_include_directories(dream_runtime SYSTEM PUBLIC ${DREAM_ROOT}/third_party/libchdr/include)
-target_link_libraries(dream_runtime PUBLIC chdr-static)
+target_link_libraries(dream_runtime PUBLIC chdr-static PRIVATE dream::toml)
 dream_target_defaults(dream_runtime)
 add_library(dream::runtime ALIAS dream_runtime)
 

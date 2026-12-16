@@ -10,9 +10,11 @@ class DebugMenu final : public boot::Patch {
 public:
     DebugMenu()
         : Patch({"debug_menu", "patch.debug_menu",
-                 "Enable the built-in debug menu (0x8c38693c = 0xFF).", false}) {}
+                 "Enable the built-in debug menu (0x8c38693c = 0xFF).",
+                 MenuOption::toggle(false)}) {}
 
-    bool configure(bool enabled, const boot::PatchOptions& options) override {
+    bool configure(int value, const boot::PatchOptions& options) override {
+        const bool enabled = value != 0;
         enabled_ = enabled && options.game_id == "mslug6" && options.atomiswave;
         return enabled_;
     }

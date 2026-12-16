@@ -39,7 +39,6 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
         return;
     std::string line;
     std::string section;
-    PatchSettings settings;
     bool seen_video_crop = false;
     std::optional<VideoFilter> saved_filter;
     std::optional<bool> legacy_xbrz;
@@ -112,7 +111,6 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
             crop_448p_ = (v == "true");
             continue;
         }
-        settings.insert_or_assign(k, v == "true");
     }
     if (saved_filter)
         video_filter_ = *saved_filter;
@@ -120,9 +118,13 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
         video_filter_ = VideoFilter::SpriteXbrzAuto;
     else
         video_filter_ = legacy_scale_hq ? VideoFilter::ScaleNxPlus : VideoFilter::Original;
-    for (auto& item : patches_) {
-        if (!item.menu.live)
-            item.enabled = item.menu.configured_value(settings).value_or(item.enabled);
+    PatchSettings settings;
+    std::string error;
+    if (!patches_.empty() && read_patch_settings(path, settings, error)) {
+        for (auto& item : patches_) {
+            if (!item.menu.live)
+                item.value = item.menu.configured_value(settings).value_or(item.value);
+        }
     }
 }
 
@@ -193,8 +195,12 @@ void ImGuiOverlay::save_config_toml() const {
     for (const auto& item : patches_) {
         if (item.menu.live)
             continue;
-        out << item.menu.key << " = " << (item.enabled ? "true" : "false") << "  # "
-            << item.menu.description << "\n";
+        out << item.menu.key << " = ";
+        if (item.menu.option.kind == MenuOption::Kind::Bool)
+            out << (item.value ? "true" : "false");
+        else
+            out << item.value;
+        out << "  # " << item.menu.description << "\n";
     }
     out << "\n" << arcade_map_.to_toml_input_section();
 }

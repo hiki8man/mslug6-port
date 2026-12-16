@@ -11,11 +11,11 @@ public:
     const PatchMenuEntry& menu() const noexcept { return menu_; }
     std::string_view key() const noexcept { return menu_.key; }
 
-    // Return the effective setting after applying the run options.
-    virtual bool configure(bool enabled, const PatchOptions& options) = 0;
+    // The validated menu value is independent of whether run options allow activation.
+    virtual bool configure(int value, const PatchOptions& options) = 0;
     virtual bool requires_full_height() const { return false; }
-    virtual void request_live_change(bool) {}
-    virtual std::optional<bool> live_value(System&) const { return std::nullopt; }
+    virtual void request_live_change(int) {}
+    virtual std::optional<int> live_value(System&) const { return std::nullopt; }
     virtual void on_machine_ready(System&, aw::Machine*) {}
     virtual void capture(Checkpoint&) {}
     virtual void on_guest_vblank(System&) {}

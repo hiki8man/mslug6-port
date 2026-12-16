@@ -128,6 +128,23 @@ sets the menu order. The launcher creates fresh patch instances on each boot.
 Hooks called from the translated program share their declarations through
 [`game/hooks/runtime.h`](../game/hooks/runtime.h).
 
+The [option descriptor](../framework/runtime/include/dream/runtime/menu_option.h)
+defines the control and its reset value. Use `MenuOption::toggle(true)` for an enabled
+switch, `MenuOption::choice(labels, 1)` for a list whose second entry is the default,
+or `MenuOption::number(60, 90, 10, 60)` for a stepped value. Choice labels are
+translation keys and must outlive the menu. Keep their order stable across releases.
+
+Left and Right toggle a switch, cycle through a list or adjust a number. Enter opens
+the list or toggles a switch. Only numbers repeat when held. Delete restores the
+declared default through the same path as a normal edit.
+
+The six shipped patches still store TOML booleans. A choice stores its zero-based
+index and a number stores its value. `configure` receives the validated integer
+(0 or 1 for switches) and returns whether the patch is active. A live patch handles
+`request_live_change` and reports its effective value through `live_value` on VBlank.
+The overlay omits live patches from config saves. Arcade settings continue to use
+the game's own storage and apply timing.
+
 | Option | Shipped setting | Effect |
 |---|---|---|
 | `maximum_brightness` | `true` | Enables the game's DIP 3 Maximum Brightness setting. |

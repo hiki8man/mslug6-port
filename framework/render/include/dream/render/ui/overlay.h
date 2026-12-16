@@ -50,7 +50,7 @@ public:
         bool save_slot = false;
         bool load_slot = false;
         std::optional<VideoFilter> video_filter;
-        std::optional<std::pair<std::string_view, bool>> live_patch;
+        std::optional<std::pair<std::string_view, int>> live_patch;
         std::optional<ArcadeSettingChange> arcade_setting;
     };
 
@@ -65,7 +65,7 @@ public:
     void sync_devices(const std::vector<input::DeviceInfo>& devices);
     std::string capture_device() const;
     void set_game_menu(std::string title, const std::vector<PatchMenuEntry>& entries);
-    void sync_patch_value(std::string_view key, bool enabled);
+    void sync_patch_value(std::string_view key, int value);
     void set_arcade_settings(std::span<const ArcadeSettingEntry> entries);
     void sync_arcade_settings(std::span<const ArcadeSettingState> states);
     PresentationOptions presentation() const;
@@ -167,7 +167,7 @@ private:
 
     struct PatchItem {
         PatchMenuEntry menu;
-        bool enabled;
+        int value;
     };
     struct ArcadeItem {
         ArcadeSettingEntry menu;

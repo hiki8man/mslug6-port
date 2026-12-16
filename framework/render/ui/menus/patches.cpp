@@ -10,17 +10,17 @@ namespace dream::render::ui {
 void ImGuiOverlay::set_game_menu(std::string title, const std::vector<PatchMenuEntry>& entries) {
     std::lock_guard lock(mutex_);
     title_ = std::move(title);
+    patches_dirty_notice_ = false;
     patches_.clear();
     patches_.reserve(entries.size());
-    for (const auto& entry : entries)
-        patches_.push_back({entry, !entry.live && entry.enabled_by_default});
+    for (const auto& entry : entries) patches_.push_back({entry, entry.option.default_value});
 }
 
-void ImGuiOverlay::sync_patch_value(std::string_view key, bool enabled) {
+void ImGuiOverlay::sync_patch_value(std::string_view key, int value) {
     std::lock_guard lock(mutex_);
     for (auto& item : patches_) {
-        if (item.menu.key == key) {
-            item.enabled = enabled;
+        if (item.menu.live && item.menu.key == key && item.menu.option.accepts(value)) {
+            item.value = value;
             break;
         }
     }
@@ -35,15 +35,13 @@ void ImGuiOverlay::draw_patches_page(Actions& actions, float scale) {
         char id[32];
         std::snprintf(id, sizeof id, "##patch_%zu", i);
         auto& patch = patches_[i];
-        const auto row = nav().row(id, dream::i18n::tr(patch.menu.label), scale,
-                                   dream::i18n::tr(patch.enabled ? "ui.on" : "ui.off"),
-                                   patch.enabled, RowKind::Bool);
-        if (row.delta) {
-            const bool enabled = !patch.enabled;
+        if (const auto next =
+                option_row(id, i18n::tr(patch.menu.label), scale, patch.menu.option, patch.value)) {
             if (patch.menu.live) {
-                actions.live_patch.emplace(patch.menu.key, enabled);
+                // The patch reports its effective value through sync_patch_value.
+                actions.live_patch.emplace(patch.menu.key, *next);
             } else {
-                patch.enabled = enabled;
+                patch.value = *next;
                 save_config_toml();
                 patches_dirty_notice_ = true;
             }

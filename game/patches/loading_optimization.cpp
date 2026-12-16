@@ -32,15 +32,15 @@ public:
     LoadingOptimization()
         : Patch({"loading_optimization", "patch.loading_optimization",
                  "Optimize cartridge DMA, idle thread yields, and the boot warning countdown.",
-                 true, false, kLegacyKeys}) {}
+                 MenuOption::toggle(true), false, kLegacyKeys}) {}
 
     ~LoadingOptimization() override {
         if (warning_patch == this)
             warning_patch = nullptr;
     }
 
-    bool configure(bool enabled, const boot::PatchOptions& options) override {
-        enabled = enabled && options.atomiswave;
+    bool configure(int value, const boot::PatchOptions& options) override {
+        const bool enabled = value != 0 && options.atomiswave;
         fast_load_ = enabled && !options.accurate_load;
         sh4::set_idle_skip(fast_load_);
         warning_return_ = enabled && options.game_id == "mslug6";

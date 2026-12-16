@@ -88,13 +88,14 @@ class Section112Patch final : public boot::Patch {
 public:
     Section112Patch()
         : Patch({"fast_section_112", "patch.fast_section_112",
-                 "Open the 1-1-2 map animation archive during 1-1-1.", true}) {}
+                 "Open the 1-1-2 map animation archive during 1-1-1.", MenuOption::toggle(true)}) {}
     ~Section112Patch() override {
         if (active == this)
             active = nullptr;
     }
 
-    bool configure(bool enabled, const boot::PatchOptions& options) override {
+    bool configure(int value, const boot::PatchOptions& options) override {
+        const bool enabled = value != 0;
         enabled_ =
             enabled && options.atomiswave && options.game_id == "mslug6" && !options.accurate_load;
         trace_ = enabled_ && std::getenv("DREAM_MSLUG6_112_TRACE") != nullptr;

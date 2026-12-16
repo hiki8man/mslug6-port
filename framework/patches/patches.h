@@ -57,8 +57,8 @@ public:
                    std::string& error);
     std::vector<PatchMenuEntry> menu_entries() const;
     bool requires_full_height() const;
-    void request_live_change(std::string_view key, bool enabled);
-    void sync_live_values(System& sys, const std::function<void(std::string_view, bool)>& changed);
+    void request_live_change(std::string_view key, int value);
+    void sync_live_values(System& sys, const std::function<void(std::string_view, int)>& changed);
     void on_machine_ready(System& sys, aw::Machine* atomiswave);
     void capture(Checkpoint& slot);
     void on_guest_vblank(System& sys);
@@ -74,7 +74,7 @@ public:
 
 private:
     std::vector<std::unique_ptr<Patch>> patches_;
-    std::vector<std::pair<Patch*, std::optional<bool>>> live_patches_;
+    std::vector<std::pair<Patch*, std::optional<int>>> live_patches_;
 };
 
 }  // namespace dream::boot

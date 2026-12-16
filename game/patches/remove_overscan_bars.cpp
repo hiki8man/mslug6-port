@@ -131,10 +131,11 @@ class RemoveOverscanBars final : public boot::Patch {
 public:
     RemoveOverscanBars()
         : Patch({"remove_overscan_bars", "patch.remove_overscan_bars",
-                 "Remove the 480p masks and extend the character select wall.", true, false,
-                 kLegacyOverscanKeys}) {}
+                 "Remove the 480p masks and extend the character select wall.",
+                 MenuOption::toggle(true), false, kLegacyOverscanKeys}) {}
 
-    bool configure(bool enabled, const boot::PatchOptions& options) override {
+    bool configure(int value, const boot::PatchOptions& options) override {
+        const bool enabled = value != 0;
         enabled_ = enabled && options.game_id == "mslug6" && options.atomiswave &&
                    options.window_presentation;
         hud_row_offset = enabled_ ? 1u : 0u;

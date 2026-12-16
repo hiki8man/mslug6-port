@@ -207,8 +207,9 @@ constexpr BuiltinRow kBuiltin[] = {
     // Patches
     {"patch.saved_notice", "Saved — restart game to apply", "已保存，重启游戏后生效",
      "已儲存，重啟遊戲後生效"},
-    {"patch.hint", "←/→/Enter Toggle Patch   Esc Back", "←/→/Enter 开关补丁   Esc 返回上一级",
-     "←/→/Enter 開關補丁   Esc 返回上一層"},
+    {"patch.hint", "←/→ Change   Enter Select   Del Reset   Esc Back",
+     "←/→ 调整   Enter 选择   Del 恢复默认   Esc 返回",
+     "←/→ 調整   Enter 選擇   Del 恢復預設   Esc 返回"},
 
     // Input action labels
     {"action.up", "Up", "上", "上"},
