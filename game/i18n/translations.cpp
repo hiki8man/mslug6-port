@@ -19,6 +19,24 @@ constexpr i18n::BuiltinRow kTranslations[] = {
     {"arcade.seconds", "{0} s", "{0} 秒", "{0} 秒"},
     {"arcade.continue", "Allow Continue", "允许续关", "允許續關"},
 
+    // Cheats
+    {"cheat_time", "Infinite Time", "无限时间", "無限時間"},
+    {"cheat_p1_invincible", "1P Invincibility", "1P 无敌", "1P 無敵"},
+    {"cheat_p2_invincible", "2P Invincibility", "2P 无敌", "2P 無敵"},
+    {"cheat_p1_rush", "1P Rush Gauge", "1P Rush 能量槽", "1P Rush 能量槽"},
+    {"cheat_p2_rush", "2P Rush Gauge", "2P Rush 能量槽", "2P Rush 能量槽"},
+    {"cheat_p1_ammo", "1P Special Weapon Ammo", "1P 特殊武器弹药", "1P 特殊武器彈藥"},
+    {"cheat_p2_ammo", "2P Special Weapon Ammo", "2P 特殊武器弹药", "2P 特殊武器彈藥"},
+    {"cheat_p1_grenades", "1P Grenades", "1P 手雷数量", "1P 手榴彈數量"},
+    {"cheat_p2_grenades", "2P Grenades", "2P 手雷数量", "2P 手榴彈數量"},
+    {"cheat.original", "Original", "原始", "原始"},
+    {"cheat.hold", "No Decay", "不衰减", "不衰減"},
+    {"cheat.full", "Always Full", "始终满槽", "始終滿槽"},
+    {"cheat.1_5x", "1.5x", "1.5 倍", "1.5 倍"},
+    {"cheat.2x", "2x", "2 倍", "2 倍"},
+    {"cheat.3x", "3x", "3 倍", "3 倍"},
+    {"cheat.unlimited", "Unlimited", "无限", "無限"},
+
     // Patches
     {"patch.maximum_brightness", "Force Maximum Brightness", "强制开启最大亮度",
      "強制開啟最大亮度"},

@@ -10,7 +10,15 @@ target_include_directories(mslug6_native PUBLIC "${DREAM_ROOT}")
 target_link_libraries(mslug6_native PUBLIC dream::runtime)
 dream_target_defaults(mslug6_native)
 
+set(_cheats
+  patches/cheats/time.cpp
+  patches/cheats/invincible.cpp
+  patches/cheats/rush.cpp
+  patches/cheats/ammo.cpp
+  patches/cheats/grenades.cpp
+)
 set(_sources
+  ${_cheats}
   i18n/translations.cpp
   settings/arcade_settings.cpp
   patches/debug_menu.cpp
@@ -31,15 +39,15 @@ aw_add_game(
   HLE_DEFS native/overrides.def
   HLE_NAMESPACE dream::mslug6::native
   HOOK hooks/apply.py
-  HOOK_DEPS hooks/arcade_settings.py hooks/hud.py hooks/map_preload.py
+  HOOK_DEPS hooks/arcade_settings.py hooks/cheats.py hooks/hud.py hooks/map_preload.py
             hooks/maximum_brightness.py hooks/sprite_draws.py hooks/warning_idle.py
 )
 
 if(DREAM_BUILD_TESTS)
-  add_executable(mslug6_native_tests tests/test_native.cpp
+  add_executable(mslug6_native_tests tests/test_native.cpp tests/test_cheats.cpp ${_cheats}
     "${DREAM_ROOT}/framework/runtime/tests/test_main.cpp")
   target_include_directories(mslug6_native_tests SYSTEM PRIVATE "${DREAM_ROOT}/third_party/doctest")
-  target_link_libraries(mslug6_native_tests PRIVATE mslug6_native)
+  target_link_libraries(mslug6_native_tests PRIVATE mslug6_native dream::patches)
   dream_target_defaults(mslug6_native_tests)
   add_test(NAME game.native COMMAND mslug6_native_tests)
 endif()
