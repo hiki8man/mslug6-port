@@ -390,6 +390,54 @@ TEST_CASE_FIXTURE(MenuTest, "explicit arcade options preserve the operator reque
     CHECK_FALSE(restart_notice());
 }
 
+TEST_CASE_FIXTURE(MenuTest, "cheats have a separate persistent live page with independent rows") {
+    static constexpr std::array modes{"original", "scaled", "unlimited"};
+    const std::vector<PatchMenuEntry> entries{
+        {"ordinary", "Ordinary", "restart", MenuOption::toggle(false)},
+        {"time", "Time", "time", MenuOption::toggle(false), true, {}, PatchPage::Cheats},
+        {"p1", "P1", "p1", MenuOption::choice(modes), true, {}, PatchPage::Cheats, true},
+        {"p2", "P2", "p2", MenuOption::choice(modes), true, {}, PatchPage::Cheats}};
+    const auto name = "cheats-" +
+                      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                      ".toml";
+    ui.set_game_menu("Test", entries);
+    ui.set_config_path(name);
+    frames();
+    for (int i = 0; i < 3; ++i) key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::Patches);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::Main);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::Cheats);
+    key(ImGuiKey_RightArrow);
+    REQUIRE(result.live_patch);
+    CHECK(result.live_patch->first == "time");
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_LeftArrow);
+    REQUIRE(result.live_patch);
+    CHECK(result.live_patch->first == "p1");
+    CHECK(result.live_patch->second == 2);
+    CHECK(patch_value(2) == 2);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_RightArrow);
+    REQUIRE(result.live_patch);
+    CHECK(result.live_patch->first == "p2");
+    CHECK(result.live_patch->second == 1);
+    CHECK_FALSE(restart_notice());
+    back();
+    REQUIRE(page() == Page::Main);
+    ui.set_game_menu("Test", entries);
+    ui.set_config_path(name);
+    CHECK(patch_value(0) == 0);
+    CHECK(patch_value(1) == 1);
+    CHECK(patch_value(2) == 2);
+    CHECK(patch_value(3) == 1);
+    std::filesystem::remove(name);
+}
+
 TEST_CASE_FIXTURE(MenuTest,
                   "patch choices keep the full index and respect live vs restart storage") {
     static constexpr std::array modes{"low", "medium", "high"};

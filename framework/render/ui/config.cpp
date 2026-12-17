@@ -122,7 +122,7 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
     std::string error;
     if (!patches_.empty() && read_patch_settings(path, settings, error)) {
         for (auto& item : patches_) {
-            if (!item.menu.live)
+            if (item.menu.persistent())
                 item.value = item.menu.configured_value(settings).value_or(item.value);
         }
     }
@@ -193,7 +193,7 @@ void ImGuiOverlay::save_config_toml() const {
     out << "voice = " << audio_levels_.voice << "\n\n";
     out << "[patches]\n";
     for (const auto& item : patches_) {
-        if (item.menu.live)
+        if (!item.menu.persistent())
             continue;
         out << item.menu.key << " = ";
         if (item.menu.option.kind == MenuOption::Kind::Bool)

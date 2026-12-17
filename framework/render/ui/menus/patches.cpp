@@ -26,24 +26,29 @@ void ImGuiOverlay::sync_patch_value(std::string_view key, int value) {
     }
 }
 
-void ImGuiOverlay::draw_patches_page(Actions& actions, float scale) {
-    draw_centered_text(dream::i18n::tr("menu.patches"), kTitleCol);
+void ImGuiOverlay::draw_patches_page(Actions& actions, float scale, PatchPage group) {
+    const bool cheats = group == PatchPage::Cheats;
+    draw_centered_text(i18n::tr(cheats ? "menu.cheats" : "menu.patches"), kTitleCol);
     ImGui::Separator();
     ImGui::Spacing();
 
     for (std::size_t i = 0; i < patches_.size(); ++i) {
+        auto& patch = patches_[i];
+        if (patch.menu.page != group)
+            continue;
+        if (patch.menu.separator_before)
+            ImGui::Separator();
         char id[32];
         std::snprintf(id, sizeof id, "##patch_%zu", i);
-        auto& patch = patches_[i];
         if (const auto next =
                 option_row(id, i18n::tr(patch.menu.label), scale, patch.menu.option, patch.value)) {
-            if (patch.menu.live) {
-                // The patch reports its effective value through sync_patch_value.
+            if (patch.menu.live)
                 actions.live_patch.emplace(patch.menu.key, *next);
-            } else {
+            if (patch.menu.persistent()) {
                 patch.value = *next;
                 save_config_toml();
-                patches_dirty_notice_ = true;
+                if (!patch.menu.live)
+                    patches_dirty_notice_ = true;
             }
         }
     }
@@ -57,9 +62,9 @@ void ImGuiOverlay::draw_patches_page(Actions& actions, float scale) {
 
     ImGui::Spacing();
     ImGui::Separator();
-    draw_centered_text(patches_dirty_notice_ ? dream::i18n::tr("patch.saved_notice")
-                                             : dream::i18n::tr("patch.hint"),
-                       patches_dirty_notice_ ? kTitleCol : kHintCol);
+    const bool show_notice = !cheats && patches_dirty_notice_;
+    draw_centered_text(i18n::tr(show_notice ? "patch.saved_notice" : "patch.hint"),
+                       show_notice ? kTitleCol : kHintCol);
 }
 
 }  // namespace dream::render::ui

@@ -80,6 +80,7 @@ constexpr BuiltinRow kBuiltin[] = {
     {"menu.audio", "Sound Settings", "声音设置", "聲音設定"},
     {"menu.arcade_settings", "Arcade Settings", "街机设置", "街機設定"},
     {"menu.patches", "Patches", "补丁设置", "補丁設定"},
+    {"menu.cheats", "Cheats", "作弊选项", "作弊選項"},
     {"menu.language", "Interface Language", "界面语言", "介面語言"},
     {"menu.states", "Save States", "即时存读档", "即時存讀檔"},
     {"menu.resume", "Return to Game", "返回游戏", "返回遊戲"},

@@ -100,6 +100,7 @@ private:
         Audio,
         Arcade,
         Patches,
+        Cheats,
         States,
         Choices
     };
@@ -131,7 +132,7 @@ private:
     void draw_input_page(float scale);
     void draw_video_page(Actions& actions, float scale);
     void draw_audio_page(float scale);
-    void draw_patches_page(Actions& actions, float scale);
+    void draw_patches_page(Actions& actions, float scale, PatchPage group);
     enum class TargetKind { None, Action, Combo };
     struct Target {
         TargetKind kind = TargetKind::None;

@@ -71,6 +71,11 @@ void ImGuiOverlay::draw_main_page(Actions& actions, float scale) {
         page_ = Page::Patches;
     }
 
+    if (std::ranges::any_of(patches_,
+                            [](const auto& item) { return item.menu.page == PatchPage::Cheats; }) &&
+        nav().row("##cheats", i18n::tr("menu.cheats"), scale, ">"))
+        page_ = Page::Cheats;
+
     auto& catalog = dream::i18n::global();
     const auto& locales = catalog.locales();
     std::vector<std::string> languages;
@@ -234,7 +239,10 @@ void ImGuiOverlay::draw_contents(const OverlayState& state, Actions& actions) {
                     draw_arcade_settings_page(actions, scale);
                     break;
                 case Page::Patches:
-                    draw_patches_page(actions, scale);
+                    draw_patches_page(actions, scale, PatchPage::Patches);
+                    break;
+                case Page::Cheats:
+                    draw_patches_page(actions, scale, PatchPage::Cheats);
                     break;
                 case Page::States:
                     draw_states_page(actions, scale);
