@@ -97,6 +97,10 @@ struct BootMachine {
               const GameProfile& game, std::unique_ptr<aw::Machine>& atomiswave,
               std::optional<std::uint32_t> rtc_seconds, std::uint64_t prior_frames);
 
+    // Called once per VBlank after the last input source has updated the pads.
+    void finish_input_frame(std::uint64_t frame, aw::Machine* board, bool coin1 = false,
+                            bool coin2 = false);
+
     // Flushes audio sink and closes input recording file at end of run.
     void finish_io(const BootOptions& opt);
 };

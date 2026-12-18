@@ -353,7 +353,8 @@ bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConf
     }
 
     const bool sync_rtc = atomiswave && opt.window_mode && !opt.rtc_seed;
-    sys.spg.on_vblank_out = [this, &patches, prior_frames, sync_rtc] {
+    sys.spg.on_vblank_out = [this, &patches, prior_frames, sync_rtc, board = atomiswave.get(),
+                             windowed = opt.window_mode] {
         if (sync_rtc) {
             if (const auto seconds = local_rtc_seconds())
                 aica_rtc->synchronize_host_time(*seconds);
@@ -369,19 +370,9 @@ bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConf
                     held |= bit;
             pad_ptr->state.buttons = static_cast<std::uint16_t>(0xFFFFu & ~held);
         }
-        if (record_file) {
-            const Pad& p = pad_ptr->state;
-            if (recorded == 0 || p.buttons != last_recorded.buttons ||
-                p.rtrigger != last_recorded.rtrigger || p.ltrigger != last_recorded.ltrigger ||
-                p.joy_x != last_recorded.joy_x || p.joy_y != last_recorded.joy_y ||
-                p.joy2_x != last_recorded.joy2_x || p.joy2_y != last_recorded.joy2_y) {
-                std::fprintf(record_file, "%llu %04x %u %u %u %u %u %u\n",
-                             static_cast<unsigned long long>(f), p.buttons, p.rtrigger, p.ltrigger,
-                             p.joy_x, p.joy_y, p.joy2_x, p.joy2_y);
-                last_recorded = p;
-                ++recorded;
-            }
-        }
+        // WindowRun still has to sample the live controls for this VBlank.
+        if (!windowed)
+            finish_input_frame(f, board);
         maple.vblank();
     };
 
@@ -430,6 +421,32 @@ bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConf
     }
 
     return true;
+}
+
+void BootMachine::finish_input_frame(std::uint64_t frame, aw::Machine* board, bool coin1,
+                                     bool coin2) {
+    if (board) {
+        board->set_coin(0, coin1 || (pad_ptr->state.buttons & maple::kD) == 0);
+        board->set_coin(1, coin2);
+    }
+    if (!record_file)
+        return;
+
+    // The live coin switch is separate from Maple. Encode it on the same bit as
+    // --press coin without changing the pad that the game reads.
+    Pad p = pad_ptr->state;
+    if (coin1)
+        p.buttons &= static_cast<std::uint16_t>(~maple::kD);
+    if (recorded == 0 || p.buttons != last_recorded.buttons ||
+        p.rtrigger != last_recorded.rtrigger || p.ltrigger != last_recorded.ltrigger ||
+        p.joy_x != last_recorded.joy_x || p.joy_y != last_recorded.joy_y ||
+        p.joy2_x != last_recorded.joy2_x || p.joy2_y != last_recorded.joy2_y) {
+        std::fprintf(record_file, "%llu %04x %u %u %u %u %u %u\n",
+                     static_cast<unsigned long long>(frame), p.buttons, p.rtrigger, p.ltrigger,
+                     p.joy_x, p.joy_y, p.joy2_x, p.joy2_y);
+        last_recorded = p;
+        ++recorded;
+    }
 }
 
 void BootMachine::finish_io(const BootOptions& opt) {

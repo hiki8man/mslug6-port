@@ -219,11 +219,8 @@ void WindowRun::sample_input() {
         machine.pad_ptr->state = input1;
         machine.pad_b_ptr->state = input2;
     }
-    if (session.atomiswave) {
-        session.atomiswave->set_coin(
-            0, coin1 || (machine.pad_ptr->state.buttons & dream::maple::kD) == 0);
-        session.atomiswave->set_coin(1, coin2);
-    }
+    machine.finish_input_frame(session.prior_frames + machine.sys.spg.frames(),
+                               session.atomiswave.get(), coin1, coin2);
 }
 
 void WindowRun::pace() {
