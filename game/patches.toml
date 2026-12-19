@@ -2,7 +2,7 @@
 [patches]
 maximum_brightness = true  # Enable the game's DIP 3 Maximum Brightness setting.
 stage_2_boss_sky = true    # Match the Stage 2 boss backdrop and repair the sky tile borders.
-remove_overscan_bars = true  # Remove the masks, extend the select screen wall, and use 480p.
+remove_overscan_bars = true  # Use 480p and extend select, ending, game over and ranking backgrounds.
 crop_448p = false          # Crop top and bottom 16px overscan bars (640x448, 10:7 aspect ratio).
 debug_menu = false         # Enable the built-in debug menu (0x8c38693c = 0xFF).
 native_overrides = false   # Use native C++ replacements for hot SH-4 helper functions.

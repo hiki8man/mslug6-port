@@ -150,7 +150,7 @@ the game's own storage and apply timing.
 | `maximum_brightness` | `true` | Enables the game's DIP 3 Maximum Brightness setting. |
 | `stage_2_boss_sky` | `true` | Matches the boss slope backdrop to the sky tiles at either brightness and repairs their edges. |
 | `debug_menu` | `false` | Enables the game's built-in debug menu. |
-| `remove_overscan_bars` | `true` | Locks the window to 480p, removes the gameplay masks, and fills the character select borders with brick wall strips. Moves credits and difficulty down one tile and the two VS title prompts up one tile. |
+| `remove_overscan_bars` | `true` | Locks the window to 480p and removes the gameplay masks. Mirrors the edges of the character select, MISSION ALL OVER, staff roll, GAME OVER and ranking backgrounds into the top and bottom 16 rows. The staff roll keeps its original text area while the scrolling blueprints and GAME OVER scanlines fill the screen. Moves credits and difficulty down one tile and the two VS title prompts up one tile. |
 | `loading_optimization` | `true` | Controls cartridge DMA, idle yields, and the boot warning return optimization together. The Simplified Chinese menu label is 加载优化. |
 | `fast_section_112` | `true` | Independently opens the 1-1-2 map animation archive during 1-1-1 and reuses its partition at the transition. |
 

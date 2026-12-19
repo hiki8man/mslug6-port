@@ -20,7 +20,7 @@ You can play the game from start to finish. The port remains under active develo
 - **`config.toml`** stores interface language, video and sound settings, input bindings, and patch preferences. The menu can import legacy `patches.toml` and `bindings.txt` from the same directory when `config.toml` is missing.
 - **Runtime patches**
   - **Force Maximum Brightness** (`maximum_brightness`) applies the game's maximum-brightness setting, including startup logos, the opening animation, and the Rush gauge.
-  - **Remove Black Borders** (`remove_overscan_bars`) removes the top and bottom masks, fills the character select background, and disables 448p cropping while active.
+  - **Remove Black Borders** (`remove_overscan_bars`) removes the top and bottom masks and extends the backgrounds on the character select, ending, GAME OVER and ranking screens. It disables 448p cropping while active.
   - **Stage 2 Boss Sky Fix** (`stage_2_boss_sky`) matches the backdrop to the sky tiles on the boss slope and repairs visible tile seams.
   - **Debug Menu** (`debug_menu`) unlocks the game's built-in debug menu.
   - **Loading Optimization** (`loading_optimization`) speeds up cartridge transfers and reduces idle-thread overhead while preserving the boot warning countdown.
