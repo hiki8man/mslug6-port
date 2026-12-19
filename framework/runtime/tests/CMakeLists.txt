@@ -4,6 +4,7 @@ add_executable(dream_runtime_tests
   test_memory.cpp
   test_system.cpp
   test_devinterp.cpp
+  test_discovery.cpp
   test_bios.cpp
   test_maple.cpp
   test_memcard.cpp

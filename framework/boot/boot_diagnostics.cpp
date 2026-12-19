@@ -5,12 +5,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <utility>
 #if defined(__APPLE__) || defined(__linux__)
 #include <execinfo.h>
 #endif
 
 #include "boot/boot_cli.h"
+#include "boot/discovery.h"
 
 namespace dream::boot {
 
@@ -258,7 +260,7 @@ std::string report_text(dream::System& sys, dream::hle::Bios& bios, const dream:
         }
         if (best_len) {
             const auto found_at = static_cast<std::uint32_t>(image_base + best_off);
-            if (found_at == rec.addr)
+            if (found_at == image_address(rec.addr, image_base))
                 std::snprintf(buf, sizeof buf,
                               "  0x%08x: in the image, %zu bytes of it, but discovery never "
                               "reached it (add to [functions] extra)\n",
@@ -280,32 +282,25 @@ std::string report_text(dream::System& sys, dream::hle::Bios& bios, const dream:
 
 std::string suggest_entries(dream::System& sys, std::uint32_t image_base, std::size_t image_size,
                             const std::vector<std::uint32_t>& known) {
-    std::vector<std::pair<std::uint32_t, std::uint64_t>> misses;
+    std::map<std::uint32_t, std::uint64_t> misses;
     for (const auto& rec : sys.untranslated.records()) {
-        const std::uint32_t link = (rec.addr & 0x1FFFFFFFu) | 0x0C000000u;
-        if (link < image_base || link >= image_base + image_size)
-            continue;
-        bool already = false;
-        for (std::uint32_t e : known)
-            already = already || ((e & 0x1FFFFFFFu) | 0x0C000000u) == link;
-        if (!already)
-            misses.push_back({link, rec.count});
+        if (auto link = discovery_entry(rec.addr, image_base, image_size, known))
+            misses[*link] += rec.count;
     }
     if (misses.empty())
         return {};
-    std::sort(misses.begin(), misses.end());
     std::string s =
         "# Call targets this run reached that the translator had not found. Paste into the game's\n"
         "# TOML, rebuild, and run again: each one seeds discovery, which usually finds more than\n"
         "# the one function. Addresses are in link space, which is what [functions] expects.\n"
         "[functions]\n";
     char buf[160];
-    for (std::size_t i = 0; i < misses.size(); ++i) {
+    std::size_t i = 0;
+    for (const auto& [addr, count] : misses) {
         const char* lead = i == 0 ? "extra = [" : "         ";
-        const char* tail = i + 1 == misses.size() ? "]" : ",";
-        std::snprintf(buf, sizeof buf, "%s0x%08X%s  # called %llu time%s\n", lead, misses[i].first,
-                      tail, static_cast<unsigned long long>(misses[i].second),
-                      misses[i].second == 1 ? "" : "s");
+        const char* tail = ++i == misses.size() ? "]" : ",";
+        std::snprintf(buf, sizeof buf, "%s0x%08X%s  # called %llu time%s\n", lead, addr, tail,
+                      static_cast<unsigned long long>(count), count == 1 ? "" : "s");
         s += buf;
     }
     return s;
@@ -407,7 +402,7 @@ void write_wav_file(const std::string& path, const std::vector<std::int16_t>& pc
 }
 
 void write_end_of_run_outputs(
-    const char* argv0, const BootOptions& opt, const dream::translator::GameConfig& cfg,
+    const char* /*argv0*/, const BootOptions& opt, const dream::translator::GameConfig& cfg,
     dream::System& sys, dream::hle::Bios& bios, const dream::pvr::Core& pvr, const char* stop,
     double host_s, const std::vector<char>& bytes, const std::vector<std::uint8_t>& ipbin,
     const dream::maple::Bus& maple, const dream::aw::Pad* pad_ptr,
@@ -464,7 +459,8 @@ void write_end_of_run_outputs(
             suggest_entries(sys, cfg.link_address, bytes.size(), cfg.extra_functions);
         if (!opt.suggest_config.empty()) {
             if (FILE* f = std::fopen(opt.suggest_config.c_str(), "wb")) {
-                std::fprintf(f, "# Suggested by %s from a run that stopped: %s.\n", argv0, stop);
+                // argv[0] can be an ANSI path on Windows. TOML must be UTF-8.
+                std::fprintf(f, "# Suggestions for %s (stop: %s).\n", cfg.id.c_str(), stop);
                 if (entries.empty() && rel.empty())
                     std::fprintf(f,
                                  "# Nothing to add: every call target this run reached was "
