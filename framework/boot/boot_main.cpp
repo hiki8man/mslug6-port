@@ -13,6 +13,9 @@
 #include "boot/boot_machine.h"
 #include "boot/boot_profile.h"
 #include "boot/guest_run.h"
+#ifdef DREAM_DEV_INTERPRETER
+#include "boot/discovery_log.h"
+#endif
 #include "boot/session.h"
 #ifdef DREAM_WITH_RENDERER
 #include "boot/window_run.h"
@@ -80,6 +83,11 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
         return 2;
     }
 
+#ifdef DREAM_DEV_INTERPRETER
+    DiscoveryLog discovery;
+    if (opt.window_mode || !opt.suggest_config.empty())
+        discovery.attach(machine.sys, game, profile, machine.bytes.size(), session.prior_frames);
+#endif
     GuestRun guest;
 #ifdef DREAM_WITH_RENDERER
     if (window)

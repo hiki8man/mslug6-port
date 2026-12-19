@@ -176,21 +176,47 @@ void System::on_rte(sh4::Ctx& c, ::dream::Memory& m) {
     // The emitted `return` after rte() unwinds to enter_exception's call site.
 }
 
-void System::on_untranslated(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t target) {
-    // Recorded either way: the log is what the next translate pass reads (ADR 2).
-    untranslated.record(target, 4, false);
-    if (untranslated_sites.size() < 32)
-        untranslated_sites.emplace_back(target, c.pc);
+namespace {
+
+void record_miss(System& sys, std::uint32_t target, std::uint32_t from,
+                 [[maybe_unused]] bool resume) {
+    sys.untranslated.record(target, 4, false);
+    if (sys.untranslated_sites.size() < 32)
+        sys.untranslated_sites.emplace_back(target, from);
 #ifdef DREAM_DEV_INTERPRETER
-    // Run the untranslated code from memory until it returns to the caller's PR (or RTEs, for an
-    // exception handler), calling translated functions natively on the way.
-    const std::uint32_t return_to = c.pr;
+    if (sys.on_translation_miss)
+        sys.on_translation_miss(target, from, resume);
+#endif
+}
+
+#ifdef DREAM_DEV_INTERPRETER
+void run_fallback(System& sys, sh4::Ctx& c, Memory& m, std::uint32_t return_to) {
+    // A scheduler switch can unwind this call before the interpreted function returns.
+    // Keep diagnostics for the work already done even in that case.
+    struct Counters {
+        System& system;
+        devinterp::Stats stats{};
+        ~Counters() {
+            system.interpreter_runs += stats.runs;
+            system.interpreted_instructions += stats.instructions;
+            system.interpreter_native_calls += stats.native_calls;
+        }
+    } counters{sys};
+    devinterp::Options opt;
+    opt.missing_call = [&sys](std::uint32_t target, std::uint32_t from) {
+        record_miss(sys, target, from, false);
+    };
+    devinterp::run(c, m, return_to, opt, &counters.stats);
+}
+#endif
+
+}  // namespace
+
+void System::on_untranslated(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t target) {
+    record_miss(*this, target, c.pc, false);
+#ifdef DREAM_DEV_INTERPRETER
     c.pc = target;
-    devinterp::Stats st;
-    devinterp::run(c, m, return_to, {}, &st);
-    interpreter_runs += st.runs;
-    interpreted_instructions += st.instructions;
-    interpreter_native_calls += st.native_calls;
+    run_fallback(*this, c, m, c.pr);
 #else
     (void)m;
     char buf[96];
@@ -200,18 +226,11 @@ void System::on_untranslated(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t targ
 }
 
 void System::on_resume(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
-    untranslated.record(pc, 4, false);
-    if (untranslated_sites.size() < 32)
-        untranslated_sites.emplace_back(pc, c.pc);
+    record_miss(*this, pc, c.pc, true);
 #ifdef DREAM_DEV_INTERPRETER
-    // No return address to stop at: interpret until the run ends or the next non-local return
-    // (which propagates to sh4::run_guest).
+    // There is no caller to return to after a non-local resume.
     c.pc = pc;
-    devinterp::Stats st;
-    devinterp::run(c, m, 0xFFFFFFFFu, {}, &st);
-    interpreter_runs += st.runs;
-    interpreted_instructions += st.instructions;
-    interpreter_native_calls += st.native_calls;
+    run_fallback(*this, c, m, 0xFFFFFFFFu);
 #else
     (void)m;
     char buf[96];

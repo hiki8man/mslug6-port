@@ -1044,6 +1044,8 @@ Stop run(Ctx& c, ::dream::Memory& m, std::uint32_t return_to, const Options& opt
                         break;
                     }
                 }
+                if (opt.missing_call)
+                    opt.missing_call(t, pc);
                 c.pc = t;  // interpret the callee; its RTS comes back through PR
                 break;
             case Flow::Ret:

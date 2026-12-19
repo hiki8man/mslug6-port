@@ -15,6 +15,12 @@ dream::boot::GameProfile game::profile() {
     result.set_native = dream::mslug6::native::set_enabled;
     result.audio_sources = dream::mslug6::audio_sources;
     result.arcade_settings = dream::mslug6::settings::make_arcade_settings;
+#ifdef DREAM_DEV_INTERPRETER
+    // Current resource ID. Multiple mission routes can share the same resource.
+    result.scene_id = [](dream::Memory& memory) -> std::uint32_t {
+        return memory.read16(0x8C3FB922u);
+    };
+#endif
 #ifdef DREAM_WITH_RENDERER
     result.enable_sprite_tags = dream::mslug6::enable_sprite_tags;
     result.capture_sprite_tags = dream::mslug6::capture_sprite_tags;

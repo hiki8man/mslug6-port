@@ -10,6 +10,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 
 #include "dream/runtime/memory.h"
 #include "dream/runtime/sh4/ctx.h"
@@ -27,6 +28,8 @@ struct Options {
     // its target (the harness); off, it propagates to sh4::run_guest (the runtime).
     bool catch_nonlocal = false;
     std::uint64_t max_instructions = 0;  // 0 = unlimited
+    // Report calls that stay inside the interpreter, without recursing into the miss handler.
+    std::function<void(std::uint32_t target, std::uint32_t from)> missing_call;
 };
 
 struct Stats {

@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -77,6 +78,10 @@ public:
     // (target, call site) of the first untranslated calls, for the launcher report.
     std::vector<std::pair<std::uint32_t, std::uint32_t>> untranslated_sites;
     mem::FaultLog untranslated;  // call targets with no translation (size field = 4, write = 0)
+#ifdef DREAM_DEV_INTERPRETER
+    // Host diagnostics only. Called before interpreting a missing call or continuation.
+    std::function<void(std::uint32_t target, std::uint32_t from, bool resume)> on_translation_miss;
+#endif
     // Dev interpreter (DREAM_DEV_INTERPRETER only; zero otherwise)
     std::uint64_t interpreter_runs = 0, interpreted_instructions = 0, interpreter_native_calls = 0;
 

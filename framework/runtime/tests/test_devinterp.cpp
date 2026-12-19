@@ -88,6 +88,31 @@ TEST_CASE("devinterp: interpreted code calls a translated function natively and 
     sh4::set_hooks(nullptr);
 }
 
+TEST_CASE("devinterp: a missing nested callee is logged without a second interpreter") {
+    System sys;
+    sys.install();
+    auto& c = sys.ctx;
+    sh4::write_sr(c, 0x700000F0u);
+    // Save PR, call through R2, restore PR, return.
+    put(sys.memory, 0x8C020000u, {0x4F22u, 0x420Bu, 0x0009u, 0x4F26u, 0x000Bu, 0x0009u});
+    put(sys.memory, 0x8C020100u, {0x000Bu, 0xE02Au});  // rts with mov #42,r0
+    c.r[15] = 0x8C00F400u;
+    c.r[2] = 0x8C020100u;
+    unsigned hits = 0;
+    sys.on_translation_miss = [&](std::uint32_t target, std::uint32_t from, bool resume) {
+        CHECK_FALSE(resume);
+        CHECK(target == (hits ? 0x8C020100u : 0x8C020000u));
+        CHECK(from == (hits ? 0x8C020002u : 0x8C030004u));
+        ++hits;
+    };
+    sh4::call_indirect(c, sys.memory, 0x8C030000u);
+    CHECK(c.r[0] == 42u);
+    CHECK(hits == 2);
+    CHECK(sys.untranslated.total() == 2);
+    CHECK(sys.interpreter_runs == 1);
+    sh4::set_hooks(nullptr);
+}
+
 TEST_CASE("devinterp: an untranslated interrupt handler runs in bank 1 and its RTE unwinds") {
     System sys;
     sys.install();
