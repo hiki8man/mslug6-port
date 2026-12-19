@@ -11,11 +11,11 @@ link_address = 0x8C010000
 entry = 0x8C010000
 
 [functions]
-# Discovery starts at the entry point and follows calls and literal pools. This address is reached
-# once the game starts a credit (called from 0x8C05F3CC) but is only reachable through a computed
-# pointer, so it stayed untranslated until it was seeded by hand. Seeding it pulls in the code it
-# calls in turn, which is the documented loop: run, read the report, seed, rebuild.
-extra = [0x8C11FA04]
+# The task dispatcher at 0x8C05F3CC calls these callbacks through computed pointers.
+extra = [
+    0x8C11FA04, # Start a credit
+    0x8C1207C4, # Mission 5-06, including the final boss test entry
+]
 symbols = "symbols.tsv"
 
 # Regions the program copies out of the image and runs from somewhere else. Every entry below was
