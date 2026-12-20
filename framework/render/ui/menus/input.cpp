@@ -186,7 +186,7 @@ void ImGuiOverlay::begin_or_toggle_capture(const Target& target, Actions& action
 }
 
 void ImGuiOverlay::draw_device_selector(Actions& actions, float scale, bool system) {
-    if (!system) {
+    if (!system && !match_mode_) {
         if (const auto player =
                 choice_row("##player", i18n::tr("ui.player"), scale, {"1P", "2P"}, player_tab_))
             player_tab_ = *player;
@@ -217,7 +217,7 @@ void ImGuiOverlay::draw_device_selector(Actions& actions, float scale, bool syst
     std::vector<std::string> labels{dream::i18n::tr("ui.keyboard_name")};
     int pos = key.empty() ? 0 : -1;
     for (const auto& d : devices_) {
-        if (!system && d.key == arcade_map_.selected_device[1 - slot])
+        if (!system && !match_mode_ && d.key == arcade_map_.selected_device[1 - slot])
             continue;
         if (&d == active)
             pos = static_cast<int>(devices.size());
@@ -227,6 +227,10 @@ void ImGuiOverlay::draw_device_selector(Actions& actions, float scale, bool syst
     if (const auto next =
             choice_row("##device", label, scale, labels, pos, 0, true, value.c_str())) {
         const auto* picked = devices[*next];
+        // Both peers play their local P1 profile. A controller assigned to P2
+        // offline may be reused here without changing the saved profiles.
+        if (match_mode_ && !system && picked && picked->key == arcade_map_.selected_device[1])
+            arcade_map_.select_device(1, "", "", false);
         if (arcade_map_.select_device(slot, picked ? picked->key : "", picked ? picked->name : "",
                                       picked && picked->raw))
             actions.bindings_changed = true;
@@ -280,7 +284,12 @@ void ImGuiOverlay::draw_system_input_page(Actions& actions, float scale) {
         ArcadeAction::SysService,      ArcadeAction::SysToggleFps, ArcadeAction::SysScreenshot,
         ArcadeAction::SysSlotPrevious, ArcadeAction::SysSlotNext,
     };
-    for (ArcadeAction act : sys_actions) draw_binding_row(act, kSystemSlot, actions, scale);
+    for (ArcadeAction act : sys_actions) {
+        if (match_mode_ && act != ArcadeAction::SysMenu && act != ArcadeAction::SysToggleFps &&
+            act != ArcadeAction::SysScreenshot)
+            continue;
+        draw_binding_row(act, kSystemSlot, actions, scale);
+    }
 
     const bool is_pad = !arcade_map_.selected_device[kSystemSlot].empty();
     if (!is_pad) {

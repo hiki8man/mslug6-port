@@ -65,7 +65,7 @@ void ImGuiOverlay::draw_video_page(Actions& actions, float scale) {
     ImGui::Separator();
     ImGui::Spacing();
 
-    if constexpr (kBackends.size() > 1) {
+    if (kBackends.size() > 1 && !match_mode_) {
         std::vector<std::string> backends;
         backends.reserve(kMenuBackends.size());
         int current = -1;
@@ -108,7 +108,7 @@ void ImGuiOverlay::draw_video_page(Actions& actions, float scale) {
         nav().row("##video_crop_448p", i18n::tr("video.crop_448p"), scale,
                   i18n::tr("video.crop_448p_locked"), false, RowKind::Disabled);
     } else if (const auto crop = toggle_row("##video_crop_448p", i18n::tr("video.crop_448p"), scale,
-                                            crop_448p_)) {
+                                            crop_448p_, match_mode_)) {
         crop_448p_ = *crop;
         save_config_toml();
         actions.presentation_changed = true;

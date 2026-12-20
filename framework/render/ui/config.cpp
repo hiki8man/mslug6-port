@@ -31,6 +31,8 @@ void ImGuiOverlay::set_config_path(std::string path) {
     audio_levels_ = {};
     stretch_ = false;
     load_config_toml();
+    if (match_mode_)
+        crop_448p_ = true;
 }
 
 void ImGuiOverlay::load_patches_from_file(const std::string& path) {
@@ -170,7 +172,7 @@ void ImGuiOverlay::load_config_toml() {
 }
 
 void ImGuiOverlay::save_config_toml() const {
-    if (config_path_.empty())
+    if (match_mode_ || config_path_.empty())
         return;
     std::ofstream out(config_path_, std::ios::binary | std::ios::trunc);
     if (!out)

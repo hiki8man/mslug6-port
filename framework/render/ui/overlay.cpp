@@ -9,6 +9,28 @@
 
 namespace dream::render::ui {
 
+void ImGuiOverlay::set_lobby_available(bool available) {
+    std::lock_guard lock(mutex_);
+    lobby_available_ = available;
+}
+
+void ImGuiOverlay::set_custom_menu(std::function<void(float)> draw) {
+    std::lock_guard lock(mutex_);
+    custom_menu_ = std::move(draw);
+}
+
+void ImGuiOverlay::set_match_mode() {
+    std::lock_guard lock(mutex_);
+    match_mode_ = true;
+    custom_menu_ = {};
+    crop_448p_ = true;
+    crop_448p_locked_ = false;
+    page_ = Page::Main;
+    player_tab_ = 0;
+    choices_.reset();
+    last_drawn_page_.reset();
+}
+
 ImGuiOverlay::Page ImGuiOverlay::parent_page(Page page) {
     switch (page) {
         case Page::SystemInput:
@@ -17,6 +39,10 @@ ImGuiOverlay::Page ImGuiOverlay::parent_page(Page page) {
             return Page::Input;
         case Page::ComboDetail:
             return Page::ComboList;
+        case Page::Arcade:
+        case Page::Patches:
+        case Page::Cheats:
+            return Page::More;
         default:
             return Page::Main;
     }
@@ -45,7 +71,7 @@ void ImGuiOverlay::reopen_menu() {
     // Tab hides the current page. Returning with Esc is a separate operation.
     reset_input();
     last_drawn_page_.reset();
-    if (!config_path_.empty())
+    if (!match_mode_ && !config_path_.empty())
         load_patches_from_file(config_path_);
 }
 
@@ -61,21 +87,64 @@ void ImGuiOverlay::draw_main_page(Actions& actions, float scale) {
         page_ = Page::Video;
     if (nav().row("##audio", dream::i18n::tr("menu.audio"), scale, ">"))
         page_ = Page::Audio;
-    if (!arcade_settings_.empty() &&
-        nav().row("##arcade_settings", dream::i18n::tr("menu.arcade_settings"), scale, ">")) {
-        page_ = Page::Arcade;
+    if (match_mode_)
+        draw_language_row(actions, scale);
+    else if (nav().row("##more", i18n::tr("menu.more"), scale, ">"))
+        page_ = Page::More;
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    if (match_mode_) {
+        if (nav().row("##resume", i18n::tr("menu.resume_match"), scale))
+            actions.resume = true;
+    } else {
+        if (lobby_available_ && nav().row("##lan", i18n::tr("menu.lan"), scale, ">"))
+            actions.open_lobby = true;
+        if (nav().row("##states", i18n::tr("menu.states"), scale, ">"))
+            page_ = Page::States;
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+        if (nav().row("##restart", i18n::tr("menu.restart"), scale))
+            actions.restart = true;
     }
-    if (nav().row("##patches", dream::i18n::tr("menu.patches"), scale, ">")) {
+    if (nav().row("##exit", i18n::tr(match_mode_ ? "menu.leave_match" : "menu.exit"), scale))
+        actions.quit = true;
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    draw_centered_text(i18n::tr("menu.main_hint"), kHintCol);
+}
+
+void ImGuiOverlay::draw_more_page(Actions& actions, float scale) {
+    draw_centered_text(i18n::tr("menu.more"), kTitleCol);
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    if (!arcade_settings_.empty() &&
+        nav().row("##arcade_settings", i18n::tr("menu.arcade_settings"), scale, ">"))
+        page_ = Page::Arcade;
+    if (nav().row("##patches", i18n::tr("menu.patches"), scale, ">")) {
         if (!config_path_.empty())
             load_patches_from_file(config_path_);
         page_ = Page::Patches;
     }
-
     if (std::ranges::any_of(patches_,
                             [](const auto& item) { return item.menu.page == PatchPage::Cheats; }) &&
         nav().row("##cheats", i18n::tr("menu.cheats"), scale, ">"))
         page_ = Page::Cheats;
 
+    ImGui::Separator();
+    draw_language_row(actions, scale);
+    ImGui::Separator();
+    if (nav().row("##back", i18n::tr("ui.back"), scale))
+        page_ = parent_page(page_);
+}
+
+void ImGuiOverlay::draw_language_row(Actions& actions, float scale) {
     auto& catalog = dream::i18n::global();
     const auto& locales = catalog.locales();
     std::vector<std::string> languages;
@@ -94,23 +163,6 @@ void ImGuiOverlay::draw_main_page(Actions& actions, float scale) {
         arcade_map_.language = catalog.language();
         actions.bindings_changed = true;
     }
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    if (nav().row("##states", dream::i18n::tr("menu.states"), scale, ">"))
-        page_ = Page::States;
-    if (nav().row("##resume", dream::i18n::tr("menu.resume"), scale))
-        actions.resume = true;
-    if (nav().row("##restart", dream::i18n::tr("menu.restart"), scale))
-        actions.restart = true;
-    if (nav().row("##exit", dream::i18n::tr("menu.exit"), scale))
-        actions.quit = true;
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    draw_centered_text(dream::i18n::tr("menu.main_hint"), kHintCol);
 }
 
 void ImGuiOverlay::sync_slots(unsigned current, const std::array<std::string, 9>& labels) {
@@ -161,6 +213,12 @@ void ImGuiOverlay::draw_contents(const OverlayState& state, Actions& actions) {
     const ImGuiIO& io = ImGui::GetIO();
 
     ImGui::NewFrame();
+
+    if (state.show_menu && custom_menu_) {
+        custom_menu_(scale);
+        ImGui::Render();
+        return;
+    }
 
     if (state.dim_background) {
         ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0.0f, 0.0f), io.DisplaySize,
@@ -234,6 +292,9 @@ void ImGuiOverlay::draw_contents(const OverlayState& state, Actions& actions) {
                     break;
                 case Page::Audio:
                     draw_audio_page(scale);
+                    break;
+                case Page::More:
+                    draw_more_page(actions, scale);
                     break;
                 case Page::Arcade:
                     draw_arcade_settings_page(actions, scale);

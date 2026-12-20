@@ -58,7 +58,7 @@ void ImGuiOverlay::draw_patches_page(Actions& actions, float scale, PatchPage gr
     ImGui::Spacing();
 
     if (nav().row("##back3", dream::i18n::tr("ui.back"), scale))
-        page_ = Page::Main;
+        page_ = parent_page(page_);
 
     ImGui::Spacing();
     ImGui::Separator();

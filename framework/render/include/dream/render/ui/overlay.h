@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -38,6 +39,7 @@ public:
 
     struct Actions {
         bool resume = false;
+        bool open_lobby = false;
         bool restart = false;
         bool restart_renderer = false;
         bool quit = false;
@@ -65,6 +67,11 @@ public:
     void sync_devices(const std::vector<input::DeviceInfo>& devices);
     std::string capture_device() const;
     void set_game_menu(std::string title, const std::vector<PatchMenuEntry>& entries);
+    void set_lobby_available(bool available);
+    // Configure before the first frame. A custom menu owns its ImGui windows.
+    void set_custom_menu(std::function<void(float)> draw);
+    // Call before set_config_path to suppress legacy preference migration too.
+    void set_match_mode();
     void sync_patch_value(std::string_view key, int value);
     void set_arcade_settings(std::span<const ArcadeSettingEntry> entries);
     void sync_arcade_settings(std::span<const ArcadeSettingState> states);
@@ -98,6 +105,7 @@ private:
         ComboDetail,
         Video,
         Audio,
+        More,
         Arcade,
         Patches,
         Cheats,
@@ -128,6 +136,8 @@ private:
     void create_ui_context();
     void draw_contents(const OverlayState& state, Actions& actions);
     void draw_main_page(Actions& actions, float scale);
+    void draw_more_page(Actions& actions, float scale);
+    void draw_language_row(Actions& actions, float scale);
     void draw_states_page(Actions& actions, float scale);
     void draw_input_page(float scale);
     void draw_video_page(Actions& actions, float scale);
@@ -181,6 +191,9 @@ private:
     ArcadeInputMap arcade_map_ = ArcadeInputMap::defaults();
     std::string title_;
     std::string config_path_;
+    std::function<void(float)> custom_menu_;
+    bool lobby_available_ = false;
+    bool match_mode_ = false;
     std::vector<PatchItem> patches_;
     unsigned current_slot_ = 1;
     std::array<std::string, 9> slot_labels_;

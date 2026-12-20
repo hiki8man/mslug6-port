@@ -100,8 +100,9 @@ manually for gameplay. Menu navigation works even before you assign controls.
 
 ## Arcade settings
 
-**Tab → Arcade Settings** shows the game, system, and coin settings on one page. It uses the
-original TEST menu's records in Atomiswave SRAM. The selected row shows when a setting takes effect.
+**Tab → More Settings → Arcade Settings** shows the game, system, and coin settings on one
+page. It uses the original TEST menu's records in Atomiswave SRAM. The selected row shows
+when a setting takes effect.
 
 | Group | Options | When the change takes effect |
 |---|---|---|

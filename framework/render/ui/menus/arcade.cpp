@@ -56,7 +56,7 @@ void ImGuiOverlay::draw_arcade_settings_page(Actions& actions, float scale) {
     }
     ImGui::Separator();
     if (nav().row("##arcade_back", tr("ui.back"), row_scale))
-        page_ = Page::Main;
+        page_ = parent_page(page_);
     ImGui::Separator();
     const auto& selected = arcade_settings_[arcade_selection_];
     const char* status = selected.pending           ? "arcade.saving"
