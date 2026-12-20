@@ -11,6 +11,7 @@
 #include "netplay/history.h"
 
 namespace dream {
+struct AudioSources;
 class System;
 namespace aica {
 class Aica;
@@ -29,7 +30,7 @@ struct OutputSink {
     virtual ~OutputSink() = default;
     virtual void draw(std::span<const std::uint32_t>, const std::uint32_t*, System&) = 0;
     virtual void begin(int frame, bool preview, Inputs keys) = 0;
-    virtual void end() = 0;
+    virtual void end(const AudioSources& sources) = 0;
     // Opt in only when an unconfirmed step's output can be kept without replay.
     virtual bool can_reuse(const Output&) const { return false; }
     virtual void reused(int) {}

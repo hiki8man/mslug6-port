@@ -18,6 +18,7 @@
 #include "dream/runtime/checkpoint.h"
 
 #include "netplay/history.h"
+#include "netplay/playback_gap.h"
 
 namespace dream::netplay {
 namespace {
@@ -34,6 +35,7 @@ struct Packet {
     unsigned length = 0;
     std::vector<Command> writes;
     Waves waves;
+    AudioSources sources;
 };
 
 void apply(aica::Mixer& mixer, std::uint8_t* regs, const Command& w) {
@@ -67,13 +69,15 @@ struct Playback::Impl final : aica::WriteListener {
     int next = 0;
     std::mutex lock;
     std::deque<Packet> ready;
+    AudioLevels levels{};
     std::atomic<bool> failed{false};
     // Consumer. The only state copied from the guest mixer is the initial
     // checkpoint. No rewind or extra host samples go back to the game.
-    std::array<std::uint8_t, 0x8000> regs{};
+    PlaybackGap::Registers regs{};
     std::vector<std::uint8_t> wave = std::vector<std::uint8_t>(wave_size);
     Waves playing{};
     aica::Mixer mixer{regs.data(), wave.data()};
+    PlaybackGap gap{mixer, regs, wave.data()};
     unsigned gain;
     std::uint64_t extended = 0, commands = 0, audible = 0, played = 0;
     audio::Sink device;
@@ -112,6 +116,7 @@ struct Playback::Impl final : aica::WriteListener {
         for (unsigned i = 0; i < count; ++i) {
             std::int16_t l = 0, r = 0;
             mixer.sample(l, r);
+            gap.blend(l, r);
             const auto v = static_cast<int>(gain);
             l = static_cast<std::int16_t>(l * v / 100);
             r = static_cast<std::int16_t>(r * v / 100);
@@ -122,6 +127,7 @@ struct Playback::Impl final : aica::WriteListener {
     }
     void play(std::stop_token stop) {
         bool started = false;
+        AudioSources sources;
         while (!stop.stop_requested()) {
             const auto queued = device.queued_samples();
             if (queued >= 2304) {
@@ -129,15 +135,21 @@ struct Playback::Impl final : aica::WriteListener {
                 continue;
             }
             Packet packet;
+            AudioLevels local;
             {
                 std::lock_guard guard(lock);
+                local = levels;
                 if (!ready.empty()) {
                     packet = std::move(ready.front());
                     ready.pop_front();
                 }
             }
             if (packet.frame >= 0) {
-                update(packet.waves);
+                gap.resume();
+                // Keep each confirmed frame's ADX and voice bank mapping
+                // paired with its writes, even if the guest is already ahead.
+                sources = packet.sources;
+                mixer.set_output_levels(local, sources);
                 unsigned pos = 0;
                 for (auto& w : packet.writes) {
                     mix(w.sample - pos);
@@ -146,11 +158,16 @@ struct Playback::Impl final : aica::WriteListener {
                     ++commands;
                 }
                 mix(packet.length - pos);
+                // These are end-of-step pages. ADX has already refilled
+                // parts of its ring that were heard earlier in this step.
+                // Install them only after consuming the previous contents.
+                update(packet.waves);
                 ++played;
             } else if (started && queued < 1024) {
                 // Keep already-started channels running during a network gap.
                 // No synthetic key-on, key-off, fade or time stretch.
-                mix(256);
+                mixer.set_output_levels(local, sources);
+                gap.extend([&] { mix(256); });
                 extended += 256;
             } else {
                 std::this_thread::sleep_for(1ms);
@@ -168,6 +185,10 @@ struct Playback::Impl final : aica::WriteListener {
 };
 
 Playback::Playback(unsigned volume) : impl_(std::make_unique<Impl>(volume)) {}
+void Playback::set_levels(AudioLevels levels) {
+    std::lock_guard guard(impl_->lock);
+    impl_->levels = levels;
+}
 Playback::~Playback() {
     auto& p = *impl_;
     if (p.worker.joinable()) {
@@ -220,13 +241,14 @@ void Playback::tick() {
     if (impl_->collecting)
         ++impl_->collecting->length;
 }
-void Playback::end() {
+void Playback::end(const AudioSources& sources) {
     auto& p = *impl_;
     aica::WriteListener::current = nullptr;
     if (!p.collecting)
         return;
     p.snapshot();
     p.collecting->waves = p.latest;
+    p.collecting->sources = sources;
     p.collecting = nullptr;
 }
 void Playback::confirm(int frame) {

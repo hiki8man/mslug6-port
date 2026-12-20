@@ -52,7 +52,8 @@ public:
         if (!preview)
             audio_.begin(n);
     }
-    void end() override { audio_.end(); }
+    void end(const AudioSources& sources) override { audio_.end(sources); }
+    void set_levels(AudioLevels levels) { audio_.set_levels(levels); }
     bool can_reuse(const Output& out) const override {
         // History does not retain the submitted image. Recreate draws during
         // correction, even if an unread input would otherwise allow reuse.

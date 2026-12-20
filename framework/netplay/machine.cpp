@@ -51,6 +51,7 @@ struct Machine::Impl {
     std::array<std::uint64_t, 2> reads_at_latch{};
     Inputs input{};
     Output output;
+    AudioSources sources{};
     Adapter adapter;
     unsigned difficulty = 0;
     OutputSink* sink = nullptr;
@@ -110,8 +111,10 @@ struct Machine::Impl {
             }
             m.finish_input_frame(vf, board.get(), (input[0] & coin) != 0, (input[1] & coin) != 0);
             m.maple.vblank();
+            // Snapshot dynamic banks at the guest boundary. Neither peer's
+            // local output preferences enter AICA, its DSP or the PCM hash.
             if (game.audio_sources)
-                m.aica.mixer.set_output_levels({}, game.audio_sources(m.sys.memory));
+                sources = game.audio_sources(m.sys.memory);
             // SPG increments its frame counter on scanline zero. The safe
             // dispatch may be later. Keep the number seen by the input latch.
             latched = vf;
@@ -223,7 +226,7 @@ Output Machine::advance(int frame, Inputs keys, bool preview) {
     if (impl_->adapter.take_load)
         impl_->output.load = impl_->adapter.take_load();
     if (impl_->sink)
-        impl_->sink->end();
+        impl_->sink->end(impl_->sources);
     return impl_->output;
 }
 Checkpoint::Image Machine::capture(Checkpoint::Scope scope, StepInfo* step) {
