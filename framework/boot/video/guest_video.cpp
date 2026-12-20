@@ -214,6 +214,8 @@ void WindowRun::vblank() {
 
     sample_input();
     pace();
+    if (live->stress.point != VideoStress::Point::None)
+        measure_vblank(machine.sys.spg.frames());
 }
 
 void WindowRun::sample_input() {
@@ -247,8 +249,6 @@ void WindowRun::pace() {
     } else if (now > target + std::chrono::milliseconds(50)) {
         paused_for += (now - target);
     }
-    if (live->stress.point != VideoStress::Point::None)
-        measure_vblank(machine.sys.spg.frames());
 }
 
 void WindowRun::measure_vblank(std::uint64_t frame) {
