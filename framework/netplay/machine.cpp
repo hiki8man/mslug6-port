@@ -118,6 +118,8 @@ struct Machine::Impl {
             // SPG increments its frame counter on scanline zero. The safe
             // dispatch may be later. Keep the number seen by the input latch.
             latched = vf;
+            if (sink && vf >= first)
+                sink->vblank(vf, m.sys.ctx.cycles);
             pending = vf >= first - 1;
             if (pending && adapter.safe_pause)
                 sh4::request_dispatch(m.sys.ctx,

@@ -62,6 +62,68 @@ struct VideoTest {
     }
 };
 
+TEST_CASE_FIXTURE(VideoTest, "LAN presents held pictures at the real VBlank cadence") {
+    constexpr std::uint64_t period = 3'333'333;
+    stage(4, false, 10);
+    video.vblank(100, period);
+    stage(5, true, 20);
+    video.vblank(101, 2 * period);
+    video.publish(true, queue);
+    REQUIRE(queue.take_or_timeout(work, 0) == VideoQueue::TakeStatus::Work);
+    const auto& draw = std::get<VideoRender>(work);
+    CHECK(draw.address == 20);
+    CHECK(draw.state.frame == 100);
+    CHECK(draw.state.guest_cycles == period);
+
+    // Catching up to an unchanged speculative draw is still a real scan-out.
+    stage(5, false, 20);
+    video.vblank(101, 2 * period);
+    video.publish(false, queue);
+    REQUIRE(queue.take_or_timeout(work, 0) == VideoQueue::TakeStatus::Work);
+    const auto& held = std::get<boot::VideoState>(work);
+    CHECK(held.regs[0x050 / 4] == 20);
+    CHECK(held.frame == 101);
+    CHECK(held.guest_cycles == 2 * period);
+    video.publish(false, queue);  // A load fence has no new clock tick.
+    CHECK(queue.take_or_timeout(work, 0) == VideoQueue::TakeStatus::Timeout);
+
+    // Replayed steps and speculative VBlanks do not run up the clock.
+    video.begin(4, false);
+    video.vblank(100, period);
+    video.begin(5, false);
+    video.vblank(101, 2 * period);
+    video.begin(6, false);
+    video.vblank(102, 3 * period);
+    video.begin(7, true);
+    video.vblank(103, 4 * period);
+    video.publish(true, queue);
+    REQUIRE(queue.take_or_timeout(work, 0) == VideoQueue::TakeStatus::Work);
+    CHECK(std::get<boot::VideoState>(work).guest_cycles == 3 * period);
+    CHECK(video.published == 3);
+    CHECK(video.repeats == 2);
+    CHECK(video.previews == 1);
+}
+
+TEST_CASE_FIXTURE(VideoTest, "LAN never presents a stale repeat ahead of a replacement draw") {
+    video.begin(0, false);
+    video.vblank(10, 100);
+    video.publish(false, queue);
+    CHECK(queue.take_or_timeout(work, 0) == VideoQueue::TakeStatus::Timeout);
+    stage(1, false, 10);
+    video.vblank(11, 200);
+    video.publish(false, queue);
+    video.begin(2, false);
+    video.vblank(12, 300);
+    video.publish(false, queue);
+    stage(3, false, 20);
+    video.vblank(13, 400);
+    video.publish(false, queue);
+    expect(20);
+    CHECK(video.published == 3);
+    CHECK(queue.skipped_presents == 1);
+    CHECK(queue.skipped_renders == 1);
+}
+
 TEST_CASE_FIXTURE(VideoTest, "LAN video selects a preview once and replaces it after correction") {
     stage(4, false, 10);
     stage(5, true, 20);

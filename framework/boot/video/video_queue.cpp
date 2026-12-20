@@ -103,6 +103,13 @@ bool VideoQueue::enqueue(VideoRender draw, DrawPolicy policy) {
     if (closed_)
         return false;
     if (!draw.done) {
+        // Immediate draws supersede a queued repeat of the previous picture.
+        // Offline scan-outs stay ordered with their individual render targets.
+        if (policy == DrawPolicy::Latest && !jobs_.empty() &&
+            std::holds_alternative<VideoState>(jobs_.back())) {
+            jobs_.pop_back();
+            ++skipped_presents;
+        }
         for (auto i = jobs_.end(); i != jobs_.begin();) {
             --i;
             const auto* older = std::get_if<VideoRender>(&*i);

@@ -53,6 +53,10 @@ public:
             audio_.begin(n);
     }
     void end(const AudioSources& sources) override { audio_.end(sources); }
+    void vblank(std::uint64_t frame, std::uint64_t cycles) override {
+        if (video_)
+            pictures.vblank(frame, cycles);
+    }
     void set_levels(AudioLevels levels) { audio_.set_levels(levels); }
     bool can_reuse(const Output& out) const override {
         // History does not retain the submitted image. Recreate draws during
@@ -98,17 +102,18 @@ void poll_controls(render::Window& window, boot::VideoQueue& queue) {
 void display(boot::Live& live, boot::VideoQueue& queue) {
     boot::VideoWork work;
     while (queue.take(work)) {
-        auto& job = std::get<boot::VideoRender>(work);
-        const auto before = live.rendered;
-        if (!live.render(job))
-            throw std::runtime_error(live.error);
-        if (live.rendered == before)
-            continue;
-        // LAN publishes a complete selected draw, including runahead. The
-        // guest's current scan-out can still point at the other buffer.
-        // Redirect only this private register copy. Never write back to VRAM.
-        job.state.regs[0x050 / 4] = job.address;
-        live.present(job.state, queue.requests.exchange(0));
+        const boot::VideoState* scanout = std::get_if<boot::VideoState>(&work);
+        if (!scanout) {
+            auto& job = std::get<boot::VideoRender>(work);
+            const auto before = live.rendered;
+            if (!live.render(job))
+                throw std::runtime_error(live.error);
+            if (live.rendered == before)
+                continue;
+            job.state.regs[0x050 / 4] = job.address;
+            scanout = &job.state;
+        }
+        live.present(*scanout, queue.requests.exchange(0));
         if (!live.error.empty())
             throw std::runtime_error(live.error);
     }
@@ -194,9 +199,11 @@ int run_window(const SessionProfile& session, bool window, unsigned volume,
     if (graphics_error)
         std::rethrow_exception(graphics_error);
     std::fprintf(stderr,
-                 "AV published=%u preview=%u replaced=%llu shown=%llu decoded=%llu stalls=%llu\n",
-                 bridge.pictures.published, bridge.pictures.previews, bridge.queue.skipped_renders,
-                 live.presented, live.decoded_frames, live.stress.stalls);
+                 "AV published=%u preview=%u replaced=%llu shown=%llu decoded=%llu stalls=%llu "
+                 "repeat=%u rendered=%llu\n",
+                 bridge.pictures.published, bridge.pictures.previews,
+                 bridge.queue.skipped_renders + bridge.queue.skipped_presents, live.presented,
+                 live.decoded_frames, live.stress.stalls, bridge.pictures.repeats, live.rendered);
     if (error)
         std::rethrow_exception(error);
     return result;

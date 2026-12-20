@@ -38,15 +38,40 @@ public:
         slot.draw = std::move(job);
     }
 
+    // Only the real timeline drives scan-out. A replay can replace the
+    // selected image, and runahead can supply it, without advancing this clock.
+    void vblank(std::uint64_t frame, std::uint64_t cycles) {
+        if (!preview_ && frame > clock_frame_) {
+            clock_frame_ = frame;
+            clock_cycles_ = cycles;
+        }
+    }
+
     void publish(bool preview, boot::VideoQueue& queue) {
         const bool use = preview && staged_[1].frame >= 0;
         auto& next = staged_[use];
-        if (next.frame >= 0 && (corrected_ || next.frame != last_published_) &&
-            queue.enqueue(std::move(next.draw), boot::VideoQueue::DrawPolicy::Latest)) {
-            last_published_ = next.frame;
-            if (use)
-                ++previews;
+        if (next.frame >= 0 && (corrected_ || next.frame != last_published_)) {
+            // Preserve the original read address for the offscreen draw.
+            // Repeats share the selected image's immutable pages, never live VRAM.
+            auto& state = next.draw.state;
+            state.frame = clock_frame_;
+            state.guest_cycles = clock_cycles_;
+            scanout_ = state;
+            scanout_.regs[0x050 / 4] = next.draw.address;
+            if (queue.enqueue(std::move(next.draw), boot::VideoQueue::DrawPolicy::Latest)) {
+                last_published_ = next.frame;
+                if (use)
+                    ++previews;
+                ++published;
+            }
+        } else if (last_published_ >= 0 && clock_frame_ > scanout_.frame) {
+            // The game can hold a picture across multiple VBlanks. Present it
+            // at the normal cadence without resubmitting its TA or decoding VRAM.
+            scanout_.frame = clock_frame_;
+            scanout_.guest_cycles = clock_cycles_;
+            queue.scan_out(scanout_);
             ++published;
+            ++repeats;
         }
         for (auto& slot : staged_) {
             slot.frame = -1;
@@ -55,7 +80,7 @@ public:
         corrected_ = false;
     }
 
-    unsigned published = 0, previews = 0;
+    unsigned published = 0, previews = 0, repeats = 0;
 
 private:
     struct Prediction {
@@ -68,6 +93,8 @@ private:
         int frame = -1;
     };
     std::array<Picture, 2> staged_;
+    boot::VideoState scanout_;
+    std::uint64_t clock_frame_ = 0, clock_cycles_ = 0;
     bool preview_ = false, corrected_ = false;
     int frame_ = -1, last_real_ = -1, last_published_ = -1;
 };
