@@ -20,6 +20,7 @@ add_library(dream_netplay_headless STATIC verify.cpp loopback.cpp room.cpp)
 target_link_libraries(dream_netplay_headless PUBLIC dream::netplay PRIVATE ws2_32 winmm)
 if(DREAM_RENDERER)
   target_sources(dream_netplay_headless PRIVATE window.cpp playback.cpp)
+  target_link_libraries(dream_netplay_headless PRIVATE dream_video_queue)
 endif()
 dream_target_defaults(dream_netplay_headless)
 

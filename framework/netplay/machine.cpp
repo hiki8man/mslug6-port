@@ -138,7 +138,7 @@ struct Machine::Impl {
             if (original)
                 original(words);
             if (sink && latched >= first - 1)
-                sink->draw(words, machine.pvr.reg_block(), machine.sys.memory.vram());
+                sink->draw(words, machine.pvr.reg_block(), machine.sys);
             ++output.draws;
             for (const auto word : words) output.ta = (output.ta ^ word) * 1099511628211ull;
         };
@@ -218,7 +218,7 @@ Output Machine::advance(int frame, Inputs keys, bool preview) {
     impl_->input = keys;
     impl_->output = {};
     if (impl_->sink)
-        impl_->sink->begin(frame, preview);
+        impl_->sink->begin(frame, preview, keys);
     impl_->resume(impl_->first + static_cast<std::uint64_t>(frame));
     if (impl_->adapter.take_load)
         impl_->output.load = impl_->adapter.take_load();

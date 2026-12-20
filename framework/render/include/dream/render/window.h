@@ -69,7 +69,7 @@ public:
     // Opens the window and creates the context, surface and swapchain. False on failure with
     // error() set; a machine with no display is an ordinary failure, not an exception.
     bool create(const char* title, int width, int height, bool want_validation,
-                float aspect_ratio = 0.0f, Backend backend = kDefaultBackend);
+                float aspect_ratio = 0.0f, Backend backend = kDefaultBackend, bool hidden = false);
     bool is_open() const noexcept { return window_ != nullptr; }
     static void show_error(const char* title, const char* message) noexcept;
     Backend backend() const noexcept { return backend_; }

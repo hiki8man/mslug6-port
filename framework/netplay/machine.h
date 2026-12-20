@@ -27,9 +27,8 @@ struct SessionProfile;
 // Presentation lives outside rollback state. All callbacks run on the simulation thread.
 struct OutputSink {
     virtual ~OutputSink() = default;
-    virtual void draw(std::span<const std::uint32_t>, const std::uint32_t*,
-                      const std::uint8_t*) = 0;
-    virtual void begin(int frame, bool preview) = 0;
+    virtual void draw(std::span<const std::uint32_t>, const std::uint32_t*, System&) = 0;
+    virtual void begin(int frame, bool preview, Inputs keys) = 0;
     virtual void end() = 0;
     // Opt in only when an unconfirmed step's output can be kept without replay.
     virtual bool can_reuse(const Output&) const { return false; }

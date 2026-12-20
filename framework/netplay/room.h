@@ -27,5 +27,6 @@ private:
     struct Link;
     std::unique_ptr<Link> link_;
 };
-int run_window(bool window, unsigned volume, const std::function<int(OutputSink&)>&);
+int run_window(const SessionProfile&, bool window, unsigned volume,
+               const std::function<int(OutputSink&)>&);
 }  // namespace dream::netplay

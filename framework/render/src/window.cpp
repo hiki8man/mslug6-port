@@ -59,7 +59,7 @@ Window::~Window() {
 }
 
 bool Window::create(const char* title, int width, int height, bool want_validation,
-                    float aspect_ratio, Backend backend) {
+                    float aspect_ratio, Backend backend, bool hidden) {
     // Gamepads are optional: a machine with none, or an SDL built without the subsystem, still
     // gets a window and a keyboard. Failing the whole launch over a missing joystick driver would
     // be a poor trade.
@@ -76,6 +76,8 @@ bool Window::create(const char* title, int width, int height, bool want_validati
         return false;
     }
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE;
+    if (hidden)
+        flags |= SDL_WINDOW_HIDDEN;
 #ifdef DREAM_WITH_OPENGL
     if (backend_ == Backend::OpenGL) {
         if (!SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3) ||

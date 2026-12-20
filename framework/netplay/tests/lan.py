@@ -90,6 +90,8 @@ def main():
                 assert peer["underflows"] == peer["dropped"] == "0"
                 if args.window:
                     assert 0 < int(peer["shown"]) <= int(peer["published"]) <= args.steps + 1
+                    assert int(peer["shown"]) + int(peer["replaced"]) == int(peer["published"])
+                    assert peer["decoded"] == "0"  # Present the selected GPU buffer directly.
             assert a["writes"] == b["writes"]
         print("PASS isolated board files, identical confirmed streams and final state")
 

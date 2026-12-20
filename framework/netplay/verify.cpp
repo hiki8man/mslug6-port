@@ -458,7 +458,7 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
         };
         if (pair.window || pair.audio) {
 #ifdef DREAM_WITH_RENDERER
-            return run_window(pair.window, pair.volume,
+            return run_window(profile, pair.window, pair.volume,
                               [&](OutputSink& sink) { return run(&sink); });
 #else
             throw std::invalid_argument("--audio and --window require a renderer build");
