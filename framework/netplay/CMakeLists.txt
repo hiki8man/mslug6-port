@@ -1,0 +1,26 @@
+set(_gekko "${DREAM_ROOT}/third_party/GekkoNet/GekkoLib")
+file(GLOB _sources CONFIGURE_DEPENDS "${_gekko}/src/*.cpp")
+add_library(dream_gekko STATIC ${_sources})
+target_include_directories(dream_gekko SYSTEM PUBLIC "${_gekko}/include"
+  PRIVATE "${_gekko}/include/private" "${_gekko}/thirdparty")
+target_compile_definitions(dream_gekko PUBLIC GEKKONET_STATIC GEKKONET_NO_ASIO PRIVATE NOMINMAX)
+target_compile_options(dream_gekko PRIVATE /Zc:__cplusplus /utf-8)
+
+add_library(dream_netplay STATIC history.cpp machine.cpp driver.cpp)
+target_link_libraries(dream_netplay PUBLIC dream::boot dream::translator dream_gekko)
+dream_target_defaults(dream_netplay)
+add_library(dream::netplay ALIAS dream_netplay)
+
+# Keep the local test transport and command-line checks out of the simulation library.
+add_library(dream_netplay_headless STATIC verify.cpp loopback.cpp)
+target_link_libraries(dream_netplay_headless PUBLIC dream::netplay PRIVATE ws2_32)
+dream_target_defaults(dream_netplay_headless)
+
+if(DREAM_BUILD_TESTS)
+  add_executable(dream_netplay_tests tests/history.cpp
+    "${DREAM_ROOT}/framework/runtime/tests/test_main.cpp")
+  target_include_directories(dream_netplay_tests SYSTEM PRIVATE "${DREAM_ROOT}/third_party/doctest")
+  target_link_libraries(dream_netplay_tests PRIVATE dream_netplay)
+  dream_target_defaults(dream_netplay_tests)
+  add_test(NAME netplay.history COMMAND dream_netplay_tests)
+endif()

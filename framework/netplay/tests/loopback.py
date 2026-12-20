@@ -1,0 +1,77 @@
+"""Compare two real loopback peers against the unpredicted input stream."""
+
+import argparse
+import contextlib
+import re
+import socket
+import subprocess
+import tempfile
+from pathlib import Path
+
+
+def free_pair():
+    for _ in range(32):
+        with socket.socket(type=socket.SOCK_DGRAM) as a, socket.socket(type=socket.SOCK_DGRAM) as b:
+            a.bind(("127.0.0.1", 0))
+            port = a.getsockname()[1]
+            if port < 65535:
+                try:
+                    b.bind(("127.0.0.1", port + 1))
+                except OSError:
+                    continue
+                return str(port)
+    raise RuntimeError("no free local UDP pair")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("executable", type=Path)
+    parser.add_argument("--start", type=int, default=3200)
+    parser.add_argument("--steps", type=int, default=120)
+    parser.add_argument("--lag-ms", type=int, default=24)
+    parser.add_argument("--d1", type=int, default=2)
+    parser.add_argument("--d2", type=int, default=2)
+    parser.add_argument("--ra", type=int, default=1)
+    parser.add_argument("--replay-input", type=Path)
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[3]
+    common = [str(args.executable.resolve()), "--start", str(args.start),
+              "--steps", str(args.steps), "--pulse", "--d1", str(args.d1),
+              "--d2", str(args.d2), "--ra", str(args.ra)]
+    if args.replay_input:
+        common.extend(["--replay-input", str(args.replay_input.resolve())])
+    link = ["--port", free_pair(), "--lag-ms", str(args.lag_ms), "--loopback"]
+    results = []
+    with contextlib.ExitStack() as stack:
+        jobs = []
+        try:
+            for options in (["--verify"], link + ["1"], link + ["2"]):
+                log = stack.enter_context(tempfile.TemporaryFile())
+                child = subprocess.Popen(common + options, cwd=root, stdout=log, stderr=subprocess.STDOUT)
+                jobs.append((child, log))
+            for child, log in jobs:
+                code = child.wait(timeout=180)
+                log.seek(0)
+                text = log.read().decode(errors="replace")
+                if code or "PASS " not in text:
+                    raise RuntimeError(text)
+                line = text.split("PASS ")[-1].strip()
+                print(line)
+                results.append(dict(re.findall(r"(\w+)=([\w./]+)", line)))
+        finally:
+            for child, _ in jobs:
+                if child.poll() is None:
+                    child.kill()
+                child.wait()
+    for peer in results[1:]:
+        if int(peer["confirmed"]) != args.steps or int(peer["depth"]) > 6:
+            raise RuntimeError("incorrect confirmation or rollback depth")
+        for field in ("inputs", "TA", "PCM", "state"):
+            if peer[field] != results[0][field]:
+                raise RuntimeError(f"peer {peer['seat']} differs in {field}")
+    if args.lag_ms and not any(int(peer["rollbacks"]) for peer in results[1:]):
+        raise RuntimeError("no rollback observed, increase --lag-ms")
+
+
+if __name__ == "__main__":
+    main()
