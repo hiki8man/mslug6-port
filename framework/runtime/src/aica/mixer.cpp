@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "dream/runtime/checkpoint.h"
+#include "dream/runtime/mem/write_watch.h"
 
 namespace dream::aica {
 
@@ -1081,7 +1082,9 @@ void Mixer::dsp_step() {
                 }
                 if (MWT) {
                     const u16 w = dsp_pack(SHIFTED);
-                    std::memcpy(aram_ + (ADDR & kAramMask & ~1u), &w, 2);
+                    const auto off = ADDR & kAramMask & ~1u;
+                    mem::WriteWatch::before(mem::Bank::Aram, aram_, off, 2);
+                    std::memcpy(aram_ + off, &w, 2);
                 }
             }
         }

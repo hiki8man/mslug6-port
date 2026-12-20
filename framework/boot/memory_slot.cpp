@@ -39,8 +39,10 @@ std::uint64_t MemorySlot::identity(const GameProfile& game) {
 }
 
 MemorySlot::MemorySlot(BootMachine& m, aw::Machine& board, Patches& patches,
-                       const GameProfile& game, std::uint32_t next_pc, Checkpoint::Image source)
-    : state_(std::move(source), 36u << 20), next_pc_(state_.value(next_pc)) {
+                       const GameProfile& game, std::uint32_t next_pc, Checkpoint::Image source,
+                       Checkpoint::Scope scope)
+    : state_(std::move(source), scope == Checkpoint::Scope::Full ? 36u << 20 : 3u << 20, scope),
+      next_pc_(state_.value(next_pc)) {
     state_.require((next_pc_ & 1u) == 0 && Memory::is_fast_ram(next_pc_));
     m.sys.capture(state_);
     sh4::capture_dispatch(state_);

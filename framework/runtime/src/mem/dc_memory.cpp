@@ -55,9 +55,11 @@ void Utlb::capture(Checkpoint& slot) {
 
 void DcMemory::capture(Checkpoint& slot) {
     // Restore in place. The SH-4 fast path, sound chips and BIOS hold addresses in these banks.
-    slot.bytes(ram_.get(), kRamSize);
-    slot.bytes(vram_.get(), kVramSize);
-    slot.bytes(aram_.get(), kAramSize);
+    if (slot.scope() == Checkpoint::Scope::Full) {
+        slot.bytes(ram_.get(), kRamSize);
+        slot.bytes(vram_.get(), kVramSize);
+        slot.bytes(aram_.get(), kAramSize);
+    }
     slot.bytes(bios_.get(), kBiosSize);
     slot.bytes(flash_.get(), kFlashSize);
     slot.bytes(ocram_.get(), kOcramSize);
@@ -290,6 +292,8 @@ DcMemory::Target DcMemory::resolve(std::uint32_t a, unsigned size, bool write) {
             if (off >= 0x00800000u && off < 0x01000000u) {
                 t.kind = Target::kBytes;
                 t.bytes = aram_.get() + (off & (kAramSize - 1));
+                if (write)
+                    WriteWatch::before(Bank::Aram, aram_.get(), (off & (kAramSize - 1)), size);
                 return t;
             }
             break;  // registers: table below
@@ -301,11 +305,21 @@ DcMemory::Target DcMemory::resolve(std::uint32_t a, unsigned size, bool write) {
                 mark_vram_dirty_page(voff);
             t.kind = Target::kBytes;
             t.bytes = vram_.get() + voff;
+            if (write) {
+                WriteWatch::before(Bank::Vram, vram_.get(), voff, size);
+#ifdef DREAM_NETPLAY
+                // Uploads can also arrive as ordinary SH-4 stores.
+                if (!(voff & 63u) && WriteWatch::active)
+                    WriteWatch::active->upload(voff);
+#endif
+            }
             return t;
         }
         case 3: {  // area 3: main RAM and its three mirrors
             t.kind = Target::kBytes;
             t.bytes = ram_.get() + (phys & (kRamSize - 1));
+            if (write)
+                WriteWatch::before(Bank::Ram, ram_.get(), (phys & (kRamSize - 1)), size);
             return t;
         }
         default:
@@ -380,6 +394,7 @@ void DcMemory::store(std::uint32_t a, T v) {
     static const char* spec = std::getenv("DREAM_MEM_WATCH");
     if ((!spec || !*spec) && !journaling && !tracing_writes() &&
         ((a & 0xDC000000u) == 0x8C000000u || (a & 0xFC000000u) == 0x0C000000u)) {
+        WriteWatch::before(Bank::Ram, ram_.get(), (a & (kRamSize - 1)), sizeof(T));
         std::memcpy(ram_.get() + (a & (kRamSize - 1)), &v, sizeof(T));
         return;
     }
@@ -566,11 +581,17 @@ void DcMemory::sq_flush(std::uint32_t a) {
     const std::uint32_t phys_dest = dest & 0x1FFFFFFFu;
     if (!journaling && !tracing_writes()) {
         if ((phys_dest >> 26) == 3) {
+            WriteWatch::before(Bank::Ram, ram_.get(), (phys_dest & (kRamSize - 1)), 32);
             std::memcpy(ram_.get() + (phys_dest & (kRamSize - 1)), words, 32);
             return;
         }
         if ((phys_dest >> 26) == 1 && (phys_dest & 0x01000000u) == 0) {
             const std::uint32_t voff = phys_dest & 0x007FFFFFu;
+            WriteWatch::before(Bank::Vram, vram_.get(), voff, 32);
+#ifdef DREAM_NETPLAY
+            if (WriteWatch::active)
+                WriteWatch::active->upload(voff);
+#endif
             std::memcpy(vram_.get() + voff, words, 32);
             mark_vram_dirty_page(voff);
             return;
@@ -586,6 +607,7 @@ void DcMemory::sq_flush(std::uint32_t a) {
                 std::memcpy(&old, vram_.get() + voff, 4);
                 journal.push_back({dest + 4 * i, old, words[i], 4});
             }
+            WriteWatch::before(Bank::Vram, vram_.get(), voff, 4);
             std::memcpy(vram_.get() + voff, &words[i], 4);
             mark_vram_dirty_page(voff);
         }

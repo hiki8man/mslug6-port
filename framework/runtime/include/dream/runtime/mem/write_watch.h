@@ -1,0 +1,47 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+namespace dream::mem {
+
+enum class Bank : unsigned { Ram, Vram, Aram };
+
+// The SH-4 and ARM7 execute on one emulation thread. The owner installs this
+// hook only while advancing a speculative or recoverable step.
+struct WriteWatch {
+#ifdef DREAM_NETPLAY
+    static constexpr unsigned block = 256;
+    struct Range {
+        const std::uint8_t* base;
+        std::size_t size;
+        std::uint64_t* seen;
+    };
+    Range ranges[3]{};
+    inline static thread_local WriteWatch* active = nullptr;
+    virtual void capture(Bank bank, unsigned index) = 0;
+    virtual void upload(unsigned) {}
+
+    static void before(Bank bank, const std::uint8_t* base, std::size_t off, std::size_t len) {
+        auto* log = active;
+        if (!log || !len)
+            return;
+        const auto& range = log->ranges[static_cast<unsigned>(bank)];
+        if (base != range.base || off >= range.size)
+            return;
+        const auto end = off + (len > range.size - off ? range.size - off : len);
+        for (auto i = static_cast<unsigned>(off / block); i <= (end - 1) / block; ++i) {
+            auto& word = range.seen[i / 64];
+            const auto bit = std::uint64_t{1} << (i % 64);
+            if (!(word & bit)) {
+                log->capture(bank, i);
+                word |= bit;
+            }
+        }
+    }
+#else
+    static void before(Bank, const std::uint8_t*, std::size_t, std::size_t) {}
+#endif
+};
+
+}  // namespace dream::mem

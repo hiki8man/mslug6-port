@@ -20,8 +20,12 @@ public:
     using Buffer = std::vector<std::uint8_t>;
     using Image = std::shared_ptr<const Buffer>;
 
-    explicit Checkpoint(Image source = {}, std::size_t reserve = 0)
-        : output_(source ? nullptr : std::make_shared<Buffer>()),
+    enum class Scope { Full, Devices };
+    Scope scope() const { return scope_; }
+
+    explicit Checkpoint(Image source = {}, std::size_t reserve = 0, Scope scope = Scope::Full)
+        : scope_(scope),
+          output_(source ? nullptr : std::make_shared<Buffer>()),
           image_(source ? std::move(source) : output_) {
         if (output_)
             output_->reserve(reserve);
@@ -126,6 +130,7 @@ private:
         }
     }
 
+    Scope scope_;
     std::shared_ptr<Buffer> output_;
     Image image_;
     std::size_t cursor_ = 0;

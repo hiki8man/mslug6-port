@@ -11,6 +11,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "dream/runtime/mem/write_watch.h"
+
 namespace dream {
 
 class Memory {
@@ -55,6 +57,7 @@ public:
     }
     void write8(std::uint32_t addr, std::uint8_t v) {
         if (fast_ram_write_ && !journaling && !hash_writes && is_fast_ram(addr)) {
+            mem::WriteWatch::before(mem::Bank::Ram, fast_ram_write_, addr & 0x00FFFFFFu, sizeof(v));
             fast_ram_write_[addr & 0x00FFFFFFu] = v;
             return;
         }
@@ -63,6 +66,7 @@ public:
     void write16(std::uint32_t addr, std::uint16_t v) {
         if (fast_ram_write_ && !journaling && !hash_writes && is_fast_ram(addr) &&
             (addr & 0x00FFFFFFu) <= 0x00FFFFFEu) {
+            mem::WriteWatch::before(mem::Bank::Ram, fast_ram_write_, addr & 0x00FFFFFFu, sizeof(v));
             std::memcpy(fast_ram_write_ + (addr & 0x00FFFFFFu), &v, 2);
             return;
         }
@@ -71,6 +75,7 @@ public:
     void write32(std::uint32_t addr, std::uint32_t v) {
         if (fast_ram_write_ && !journaling && !hash_writes && is_fast_ram(addr) &&
             (addr & 0x00FFFFFFu) <= 0x00FFFFFCu) {
+            mem::WriteWatch::before(mem::Bank::Ram, fast_ram_write_, addr & 0x00FFFFFFu, sizeof(v));
             std::memcpy(fast_ram_write_ + (addr & 0x00FFFFFFu), &v, 4);
             return;
         }
@@ -79,6 +84,7 @@ public:
     void write64(std::uint32_t addr, std::uint64_t v) {
         if (fast_ram_write_ && !journaling && !hash_writes && is_fast_ram(addr) &&
             (addr & 0x00FFFFFFu) <= 0x00FFFFF8u) {
+            mem::WriteWatch::before(mem::Bank::Ram, fast_ram_write_, addr & 0x00FFFFFFu, sizeof(v));
             std::memcpy(fast_ram_write_ + (addr & 0x00FFFFFFu), &v, 8);
             return;
         }

@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "dream/runtime/checkpoint.h"
+#include "dream/runtime/mem/write_watch.h"
 
 namespace dream::aica {
 
@@ -65,7 +66,9 @@ template <typename T>
 void Arm7::write(std::uint32_t addr, T value) {
     addr &= 0x00FFFFFFu;
     if (addr < 0x800000u) {
-        std::memcpy(bus_.aram() + (addr & (kAramMask - (sizeof(T) - 1))), &value, sizeof(T));
+        const auto off = addr & (kAramMask - (sizeof(T) - 1));
+        mem::WriteWatch::before(mem::Bank::Aram, bus_.aram(), off, sizeof(T));
+        std::memcpy(bus_.aram() + off, &value, sizeof(T));
         return;
     }
     bus_.arm_reg_write(addr & 0x7FFFu, static_cast<std::uint32_t>(value), sizeof(T));

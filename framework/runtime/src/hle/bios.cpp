@@ -128,6 +128,7 @@ void Bios::setup_boot(std::uint32_t boot_addr) {
     auto& m = sys_.memory;
     // The BIOS work area as the real one leaves it (Flycast reios_setup_state): erased, then the
     // vectors, then the SYSINFO block.
+    mem::WriteWatch::before(mem::Bank::Ram, m.ram(), 0, 0x10000);
     std::memset(m.ram(), 0xFF, 0x10000);
     install();
     sh4::Ctx fresh{};
@@ -181,6 +182,8 @@ void Bios::write_sector(::dream::Memory& m, std::uint32_t dest, const std::uint8
     // a sector landing in RAM is invisible to the write hash while the same sector landing
     // anywhere else is not, and the asymmetry is in the GD-ROM path we are trying to measure.
     if ((dest & 0x1C000000u) == 0x0C000000u && !sys_.memory.tracing_writes()) {
+        mem::WriteWatch::before(mem::Bank::Ram, sys_.memory.ram(),
+                                dest & (mem::DcMemory::kRamSize - 1), 2048);
         std::memcpy(sys_.memory.ram() + (dest & (mem::DcMemory::kRamSize - 1)), data, 2048);
         return;
     }

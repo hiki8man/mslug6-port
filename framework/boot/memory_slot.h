@@ -19,7 +19,8 @@ class Patches;
 class MemorySlot {
 public:
     MemorySlot(BootMachine& machine, aw::Machine& board, Patches& patches, const GameProfile& game,
-               std::uint32_t next_pc, Checkpoint::Image source = {});
+               std::uint32_t next_pc, Checkpoint::Image source = {},
+               Checkpoint::Scope scope = Checkpoint::Scope::Full);
     Checkpoint::Image image() const { return state_.image(); }
     static std::uint64_t identity(const GameProfile& game);
     void restore(std::uint32_t& next_pc) const;
