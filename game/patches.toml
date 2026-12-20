@@ -8,4 +8,4 @@ debug_menu = false         # Enable the built-in debug menu (0x8c38693c = 0xFF).
 native_overrides = false   # Use native C++ replacements for hot SH-4 helper functions.
 render_timing = true       # Start late battle draws when ready and keep display swaps on VBlank.
 loading_optimization = true  # Optimize cartridge DMA, idle thread yields, and the boot warning countdown.
-fast_section_112 = true     # Open the 1-1-2 map animation archive during 1-1-1.
+map_resource_preload = true  # Preload and reuse the map animation index for in-stage switches.

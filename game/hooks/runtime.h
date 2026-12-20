@@ -26,8 +26,9 @@ bool skip_gameplay_overscan(Memory& memory);
 std::uint32_t overscan_hud_row_offset() noexcept;
 void set_warning_countdown(bool active);
 bool start_late_render(const sh4::Ctx& c, Memory& memory);
-void preload_section_112(sh4::Ctx& c, Memory& memory);
-bool reuse_section_112(sh4::Ctx& c, Memory& memory);
-void cancel_section_112_preload(sh4::Ctx& c, Memory& memory);
+void preload_map_resources(sh4::Ctx& c, Memory& memory);
+bool reuse_map_resources(sh4::Ctx& c, Memory& memory);
+void before_partition_open(sh4::Ctx& c, Memory& memory);
+void remember_map_partition(const sh4::Ctx& c, Memory& memory);
 
 }  // namespace dream::mslug6::patches

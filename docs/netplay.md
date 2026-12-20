@@ -154,7 +154,7 @@ gains on the local output side, outside the synchronized PCM checksum.
 | --- | --- |
 | Local only | Keyboard and gamepad bindings, combinations, UI language, fullscreen, filters, scaling and the four volume controls |
 | Inherit from the host's board copy | Lives, time, continue, violence, Free Play and other saved arcade settings, with the room override for difficulty |
-| Agree before boot and lock | Maximum brightness, overscan removal and the Mission 2 sky fix. Start with loading optimization and 1-1-2 preload enabled on both ends. |
+| Agree before boot and lock | Maximum brightness, overscan removal and the Mission 2 sky fix. Start with loading optimization and map resource preload enabled on both ends. |
 | Disable during play | Cheats, debug and service controls, TEST, quick saves and loads, pause, reset, unlimited speed and renderer changes that restart the board |
 
 Enforce restrictions in both menu actions and hotkeys. Opening Tab should

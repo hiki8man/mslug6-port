@@ -27,7 +27,7 @@ set(_sources
   patches/maximum_brightness.cpp
   patches/remove_overscan_bars.cpp
   patches/stage_2_boss_sky.cpp
-  patches/section_112.cpp
+  patches/map_preload.cpp
 )
 if(TARGET dream::render_window)
   list(APPEND _sources render/sprite_draws.cpp)
@@ -46,7 +46,8 @@ aw_add_game(
 
 if(DREAM_BUILD_TESTS)
   add_executable(mslug6_native_tests tests/test_native.cpp tests/test_cheats.cpp
-    tests/test_render_timing.cpp patches/render_timing.cpp ${_cheats}
+    tests/test_render_timing.cpp patches/render_timing.cpp
+    tests/test_map_preload.cpp patches/map_preload.cpp ${_cheats}
     "${DREAM_ROOT}/framework/runtime/tests/test_main.cpp")
   target_include_directories(mslug6_native_tests SYSTEM PRIVATE "${DREAM_ROOT}/third_party/doctest")
   target_link_libraries(mslug6_native_tests PRIVATE mslug6_native dream::patches)

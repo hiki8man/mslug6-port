@@ -29,7 +29,7 @@ std::unique_ptr<boot::Patch> make_remove_overscan_bars_patch();
 std::unique_ptr<boot::Patch> make_debug_menu_patch();
 std::unique_ptr<boot::Patch> make_render_timing_patch();
 std::unique_ptr<boot::Patch> make_loading_optimization_patch();
-std::unique_ptr<boot::Patch> make_section_112_patch();
+std::unique_ptr<boot::Patch> make_map_preload_patch();
 
 // Factory order is also the menu order. Each boot gets fresh patch instances.
 inline constexpr std::array kFactories{
@@ -39,7 +39,7 @@ inline constexpr std::array kFactories{
     make_debug_menu_patch,
     make_render_timing_patch,
     make_loading_optimization_patch,
-    make_section_112_patch,
+    make_map_preload_patch,
     cheats::make_time,
     cheats::for_player<cheats::make_invincible, 0>,
     cheats::for_player<cheats::make_invincible, 1>,

@@ -153,7 +153,7 @@ the game's own storage and apply timing.
 | `remove_overscan_bars` | `true` | Locks the window to 480p and removes the gameplay masks. Mirrors the edges of the character select, MISSION ALL OVER, staff roll, GAME OVER and ranking backgrounds into the top and bottom 16 rows. The staff roll keeps its original text area while the scrolling blueprints and GAME OVER scanlines fill the screen. Moves credits and difficulty down one tile and the two VS title prompts up one tile. |
 | `render_timing` | `true` | Starts late battle draws on TA completion while keeping the normal VBlank display swap. |
 | `loading_optimization` | `true` | Controls cartridge DMA, idle yields, and the boot warning return optimization together. The Simplified Chinese menu label is 加载优化. |
-| `fast_section_112` | `true` | Independently opens the 1-1-2 map animation archive during 1-1-1 and reuses its partition at the transition. |
+| `map_resource_preload` | `true` | Prepares the map animation archive index and reuses it at scripted switches. Takes effect on restart. |
 
 [Render timing optimization](../game/patches/render_timing.cpp) applies to two-VBlank
 updates during gameplay and the battle demo. If the TA list becomes ready after the
@@ -177,22 +177,37 @@ The [loading optimization](../game/patches/loading_optimization.cpp) controls th
 Turning off `loading_optimization` disables all three paths. With the patch enabled,
 `--accurate-load` restores hardware-rate cartridge DMA and disables the idle skip. The warning
 return optimization still applies because it preserves guest timing. The flag also disables
-the independent 1-1-2 preload for that run. The loading patches do not change the audio playback rate.
+the independent map resource preload for that run. The loading patches do not change the audio playback rate.
 
 For older configuration files, an explicit `loading_optimization` value takes precedence.
 If it is absent, any `false` among `fast_cart_dma`, `idle_skip`, and `warning_idle_return` disables
 the combined patch. Otherwise the combined patch stays enabled. Saving the menu configuration
-writes the new key. The existing `fast_section_112` setting carries over unchanged.
+writes the new key. Map resource preload inherits `fast_section_112` unless
+`map_resource_preload` is explicitly set.
 
 To check the warning path, launch with the environment variable `DREAM_MSLUG6_WARNING_TRACE`
 set. Subtract the start VBlank from the end VBlank. The result should be 600 with the patch
 enabled or disabled. The trace reports deferred idle returns when the patch is active.
 The startup log also reports whether fast or hardware-rate cartridge DMA is in use.
 
-To check the independent preload, turn off `loading_optimization`, leave `fast_section_112`
-enabled, and launch with `DREAM_MSLUG6_112_TRACE` set. In 1-1-1, `archive ready` confirms that
-the preload finished. At the transition, `preloaded partition reused` confirms that 1-1-2
-used it.
+### Map resource preload
+
+While a stage script waits for scrolling (`0x19`) before clearing and switching the map
+animation (`0x14/ffff`, `0x14/id`), the patch uses the idle archive reader to prepare the
+1,088-byte `MS6_MAPANM.afs` index. This sequence occurs before 1-1-2 and in 3-03 and 3-04.
+The patch also remembers successful game opens for immediate switches such as 3-06 and 5-06.
+
+Only a scripted animation switch can reuse the index. If Mission 5 has used the same slot
+for `MS6_MAPWRI.afs`, the patch can restore the saved index once that file is closed.
+A busy reader, an unknown partition or a changed animation index leaves the open to the game.
+Stage initialization, reads of the actual animation data, DMA timing and audio keep their
+usual behavior. A shorter wait can change where a recorded input lands, so use the same
+build and patch settings for recording and replay.
+
+Set `DREAM_MSLUG6_MAP_TRACE` (or the older `DREAM_MSLUG6_112_TRACE`) to log the VBlank
+and script address. `index ready` confirms a completed read and `index resident` means
+the table was already in place. Look for `index reused` at the switch, optionally preceded
+by `index restored`. `native open` records a fallback.
 
 ## Where this build stands
 
