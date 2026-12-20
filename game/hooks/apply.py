@@ -5,6 +5,7 @@ import cheats
 import hud
 import map_preload
 import maximum_brightness
+import render_timing
 import sprite_draws
 import warning_idle
 
@@ -16,6 +17,6 @@ def apply(source: str) -> str:
     source = source.replace(abi, abi + '#include "game/hooks/runtime.h"\n'
                             '#include "game/hooks/cheats.h"\n')
     for transform in (warning_idle.guard_idle_calls, hud.apply, arcade_settings.apply, cheats.apply,
-                      map_preload.apply, sprite_draws.apply, maximum_brightness.apply):
+                      map_preload.apply, render_timing.apply, sprite_draws.apply, maximum_brightness.apply):
         source = transform(source)
     return source

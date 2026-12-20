@@ -44,6 +44,7 @@ constexpr i18n::BuiltinRow kTranslations[] = {
      "第二關 Boss 天空修正"},
     {"patch.remove_overscan_bars", "Remove Black Borders", "去除黑边", "去除黑邊"},
     {"patch.debug_menu", "Debug Menu", "调试菜单", "除錯選單"},
+    {"patch.render_timing", "Render Timing Optimization", "绘制时序优化", "繪製時序最佳化"},
     {"patch.loading_optimization", "Loading Optimization", "加载优化", "載入最佳化"},
     {"patch.fast_section_112", "1-1-2 Map Preload", "1-1-2 地图预加载", "1-1-2 地圖預載"},
 };

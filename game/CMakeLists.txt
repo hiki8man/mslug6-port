@@ -23,6 +23,7 @@ set(_sources
   settings/arcade_settings.cpp
   patches/debug_menu.cpp
   patches/loading_optimization.cpp
+  patches/render_timing.cpp
   patches/maximum_brightness.cpp
   patches/remove_overscan_bars.cpp
   patches/stage_2_boss_sky.cpp
@@ -40,11 +41,12 @@ aw_add_game(
   HLE_NAMESPACE dream::mslug6::native
   HOOK hooks/apply.py
   HOOK_DEPS hooks/arcade_settings.py hooks/cheats.py hooks/hud.py hooks/map_preload.py
-            hooks/maximum_brightness.py hooks/sprite_draws.py hooks/warning_idle.py
+            hooks/maximum_brightness.py hooks/render_timing.py hooks/sprite_draws.py hooks/warning_idle.py
 )
 
 if(DREAM_BUILD_TESTS)
-  add_executable(mslug6_native_tests tests/test_native.cpp tests/test_cheats.cpp ${_cheats}
+  add_executable(mslug6_native_tests tests/test_native.cpp tests/test_cheats.cpp
+    tests/test_render_timing.cpp patches/render_timing.cpp ${_cheats}
     "${DREAM_ROOT}/framework/runtime/tests/test_main.cpp")
   target_include_directories(mslug6_native_tests SYSTEM PRIVATE "${DREAM_ROOT}/third_party/doctest")
   target_link_libraries(mslug6_native_tests PRIVATE mslug6_native dream::patches)

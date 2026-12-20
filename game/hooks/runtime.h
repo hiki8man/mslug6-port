@@ -25,6 +25,7 @@ std::uint32_t rush_gauge_colour(std::uint32_t colour) noexcept;
 bool skip_gameplay_overscan(Memory& memory);
 std::uint32_t overscan_hud_row_offset() noexcept;
 void set_warning_countdown(bool active);
+bool start_late_render(const sh4::Ctx& c, Memory& memory);
 void preload_section_112(sh4::Ctx& c, Memory& memory);
 bool reuse_section_112(sh4::Ctx& c, Memory& memory);
 void cancel_section_112_preload(sh4::Ctx& c, Memory& memory);
