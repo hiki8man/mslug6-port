@@ -5,7 +5,6 @@
 #include <memory>
 #include <span>
 #include <string>
-#include <vector>
 
 #include "netplay/adapter.h"
 #include "netplay/history.h"
@@ -52,7 +51,6 @@ struct Boot {
     unsigned difficulty = 0;
     bool blood = true;
     Adapter adapter{};
-    std::vector<std::uint8_t> board;
     OutputSink* sink = nullptr;
 };
 

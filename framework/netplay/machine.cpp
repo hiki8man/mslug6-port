@@ -190,8 +190,6 @@ void Machine::start(const Boot& args) {
         p.game.set_native(true);
     if (!p.machine.init(p.options, cfg, p.patches, p.game, p.board, std::nullopt, 0))
         throw std::runtime_error("board initialization failed");
-    if (!args.board.empty() && !p.board->seed_session(args.board))
-        throw std::runtime_error("invalid session NVRAM");
     if (p.adapter.set_rules)
         p.adapter.set_rules(args.difficulty, args.blood);
     p.input_log = std::move(p.machine.replayed);

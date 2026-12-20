@@ -25,11 +25,11 @@ endif()
 dream_target_defaults(dream_netplay_headless)
 
 if(DREAM_BUILD_TESTS)
-  add_executable(dream_netplay_tests tests/history.cpp tests/write_tracking.cpp
+  add_executable(dream_netplay_tests tests/history.cpp tests/write_tracking.cpp tests/lobby.cpp
     tests/playback_gap.cpp
     "${DREAM_ROOT}/framework/runtime/tests/test_main.cpp")
   target_include_directories(dream_netplay_tests SYSTEM PRIVATE "${DREAM_ROOT}/third_party/doctest")
-  target_link_libraries(dream_netplay_tests PRIVATE dream_netplay)
+  target_link_libraries(dream_netplay_tests PRIVATE dream_netplay_headless)
   if(TARGET dream::render_window)
     target_sources(dream_netplay_tests PRIVATE tests/window_input.cpp tests/window_video.cpp)
     target_link_libraries(dream_netplay_tests PRIVATE dream_video_queue)

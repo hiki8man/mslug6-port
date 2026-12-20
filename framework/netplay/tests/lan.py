@@ -20,6 +20,8 @@ def main():
     parser.add_argument("--d1", type=int, default=2)
     parser.add_argument("--d2", type=int, default=2)
     parser.add_argument("--ra", type=int, default=1)
+    parser.add_argument("--difficulty", type=int, choices=range(1, 9), default=5)
+    parser.add_argument("--blood", type=int, choices=(0, 1), help="override the host's blood setting")
     parser.add_argument("--audio", action="store_true")
     parser.add_argument("--window", action="store_true")
     parser.add_argument("--replay-input", type=Path)
@@ -37,11 +39,21 @@ def main():
     if args.window:
         common.append("--window")
     root = Path(__file__).resolve().parents[3]
-    with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
-        before, jobs, results = {}, [], []
+    # Byte-identical profiles point at different personal board files. Both
+    # peers must cold boot from a blank board and leave those files untouched.
+    profile = (root / "game/game.toml").read_text(encoding="utf-8")
+    profile = re.sub(r'^(path|cart|symbols) = "', r'\1 = "../../game/', profile, flags=re.M)
+    profile, count = re.subn(r'^flash = ".*"$', 'flash = "aw_flash.bin"', profile, flags=re.M)
+    assert count == 1
+    with tempfile.TemporaryDirectory(dir=root) as temp, ExitStack() as stack:
+        before, jobs, results, applied = {}, [], [], []
+        blood = 1 if args.blood is None else args.blood
         try:
             for guest in (False, True):
-                board = Path(temp) / ("guest" if guest else "host")
+                work = Path(temp) / ("guest" if guest else "host")
+                work.mkdir()
+                (work / "game.toml").write_text(profile, encoding="utf-8")
+                board = work / "aw_flash.bin"
                 for sram in (False, True):
                     data = bytearray([0 if sram else 255]) * 131072
                     data[-1] = 9 if guest else 7
@@ -50,25 +62,38 @@ def main():
                     before[path] = data, path.stat().st_mtime_ns
                 log = stack.enter_context(tempfile.TemporaryFile())
                 extra = (["--join", "127.0.0.1", "--volume", "45"] if guest else
-                         ["--host", "127.0.0.1", "--difficulty", "5", "--load-wait-ms", str(args.wait_ms)])
+                         ["--host", "127.0.0.1", "--difficulty", str(args.difficulty),
+                          "--load-wait-ms", str(args.wait_ms)])
                 if not guest and args.host_lag_ms is not None:
                     extra += ["--lag-ms", str(args.host_lag_ms)]
-                cmd = common + extra + ["--nvram", str(board)]
+                if not guest and args.blood is not None:
+                    extra += ["--blood", str(args.blood)]
+                cmd = common + extra + ["--config", "game.toml"]
                 env = dict(os.environ, SDL_AUDIO_DRIVER="dummy", SDL_AUDIODRIVER="dummy",
                            DREAM_LAN_HIDDEN="1")
-                jobs.append((subprocess.Popen(cmd, cwd=root, stdout=log, stderr=subprocess.STDOUT, env=env), log))
+                jobs.append((subprocess.Popen(cmd, cwd=work, stdout=log, stderr=subprocess.STDOUT, env=env), log))
             for child, log in jobs:
                 code = child.wait(timeout=180)
                 log.seek(0)
                 text = log.read().decode(errors="replace")
                 print("exit", code, flush=True)
                 for line in text.splitlines():
-                    if line.startswith(("LAN ", "load trigger=", "barrier=", "PASS ", "netplay:", "AV ")):
+                    if line.startswith(("LAN ", "mslug6 LAN rules:", "load trigger=", "barrier=",
+                                        "PASS ", "netplay:", "AV ")):
                         print(line, flush=True)
                 if code or "PASS " not in text:
                     print(text[-1100:])
                 if code == 0:
                     assert "PASS seat=" in text
+                    ready = next(line for line in text.splitlines() if line.startswith("LAN ready "))
+                    assert f"difficulty={args.difficulty}" in ready.split(), ready
+                    assert "nvram=fresh" in ready.split(), ready
+                    assert f"blood={blood}" in ready.split(), ready
+                    rules = [line for line in text.splitlines() if line.startswith("mslug6 LAN rules:")]
+                    expected = (f"mslug6 LAN rules: region=OTHER language=ENGLISH difficulty={args.difficulty} "
+                                f"blood={'on' if blood else 'off'} credits=on level=on")
+                    assert all(line == expected for line in rules), rules
+                    applied.append(bool(rules))
                     if args.window:
                         titles = [line for line in text.splitlines() if line.startswith("LAN title ")]
                         delay = args.d2 if "PASS seat=2 " in text else args.d1
@@ -86,7 +111,14 @@ def main():
         for child, _ in jobs:
             assert child.returncode == 0
         a, b = results
-        assert a["difficulty"] == b["difficulty"] == "5"
+        # Very short cold boots may finish before the game decodes its records.
+        # Both peers must reach that hook together, including during replays.
+        assert applied[0] == applied[1], applied
+        if args.start >= 1600:
+            assert applied[0], "missing live game settings check"
+        elif not applied[0]:
+            print("No game settings hook observed; checked the handshake only")
+        assert a["difficulty"] == b["difficulty"] == str(args.difficulty)
         assert a["confirmed"] == b["confirmed"] == str(args.steps)
         for key in ("inputs", "TA", "PCM", "state", "nvram", "barriers", "lockstep"):
             assert a[key] == b[key], key

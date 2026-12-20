@@ -110,8 +110,7 @@ std::uint64_t digest(Machine& m) {
 void pair_test(Machine& m, const UploadProbe& probe, unsigned first, unsigned steps,
                const RoomOptions& pair, const Parameters& params, bool pulse, Room* room) {
     const int seat = static_cast<int>(pair.seat) - 1;
-    UdpPair link(pair.port, seat, pair.lag, room ? pair.peer : "127.0.0.1",
-                 room ? room->session() : 0);
+    UdpPair link(pair.port, seat, pair.lag, room);
     Session session;
     require(gekko_create(&session.raw, GekkoGameSession), "Gekko creation failed");
     auto* g = session.raw;
@@ -252,6 +251,7 @@ void pair_test(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
                 if (loading && pair.wait_ms) {
                     const auto until = Clock::now() + std::chrono::milliseconds(pair.wait_ms);
                     while (Clock::now() < until) {
+                        room->poll();
                         pump();
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     }
@@ -360,7 +360,7 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
     bool check = false, pulse = false;
     RoomOptions pair;
     bool first_set = false, steps_set = false, loopback = false;
-    bool explicit_level = false;
+    bool explicit_level = false, explicit_blood = false;
     bool set_delay[2]{}, set_ra = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view key(argv[i]);
@@ -397,7 +397,8 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
                 "--config game/game.toml --replay-input FILE --start VBLANK --steps N "
                 "--d1 0..8 --d2 0..8 --ra 0..3 --pulse --verify "
                 "--loopback 1|2 --port BASE --lag-ms 0..250\n"
-                "--host PEER_IP | --join PEER_IP --ready [--nvram FLASH] [--difficulty 1..8] "
+                "--host PEER_IP | --join PEER_IP --ready [--difficulty 1..8] "
+                "[--blood 0|1] "
                 "[--fixed-clock] [--realtime] [--window | --audio] [--volume 0..100] "
                 "[--load-wait-ms 0..10000]");
             return 0;
@@ -415,8 +416,13 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
         } else if (key == "--difficulty") {
             pair.difficulty = number(argv[i]);
             explicit_level = true;
+        } else if (key == "--blood") {
+            const auto blood = number(argv[i]);
+            require(blood <= 1, "--blood expects 0 or 1");
+            pair.blood = blood != 0;
+            explicit_blood = true;
         } else if (key == "--nvram")
-            pair.nvram = argv[i];
+            throw std::invalid_argument("--nvram is no longer supported in netplay");
         else if (key == "--volume")
             pair.volume = number(argv[i]);
         else if (key == "--load-wait-ms")
@@ -455,6 +461,7 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
         return 0;
     if (!pair.peer.empty()) {
         require(!explicit_level || pair.seat == 1, "only the host sets difficulty");
+        require(!explicit_blood || pair.seat == 1, "only the host sets blood");
         for (unsigned i = 0; i < 2; ++i)
             if (!set_delay[i])
                 params.delay[i] = 2;
@@ -490,7 +497,7 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
         }
         return run(nullptr);
     }
-    require(!pair.audio && !pair.window && !pair.ready && !explicit_level && pair.nvram.empty() &&
+    require(!pair.audio && !pair.window && !pair.ready && !explicit_level && !explicit_blood &&
                 !pair.wait_ms,
             "LAN options require --host or --join");
     Machine machine(profile);

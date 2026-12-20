@@ -1,16 +1,19 @@
 #pragma once
+#include <span>
+
 #include "netplay/driver.h"
 
 namespace dream::netplay {
 struct RoomOptions {
-    std::string peer, nvram;
-    unsigned seat = 0, port = 39061, lag = 0, difficulty = 4;
+    std::string peer;
+    unsigned seat = 0, port = 10086, lag = 0, difficulty = 4;
     bool ready = false, window = false, audio = false, realtime = false;
     unsigned wait_ms = 0, volume = 100;
     bool fixed_clock = false;
+    bool blood = true;
 };
 
-// Trusted LAN only. Control traffic stays separate from Gekko input datagrams.
+// Direct UDP between trusted peers. The lobby and Gekko share the same socket.
 class Room {
 public:
     explicit Room(const RoomOptions&);
@@ -18,12 +21,17 @@ public:
     void negotiate(Boot&, Parameters&, unsigned steps);
     void poll();
     void finish_poll();
+    // False means retry later. Poll and control exchanges queue incoming inputs.
+    bool send_input(std::span<const char> data);
+    unsigned take_input(std::span<char> dest);
     std::uint64_t session() const;
     int align_load(int marker, Load kind, int simulated, const std::function<void()>& pump);
     void barrier(unsigned kind, int frame, std::uint64_t state, std::uint64_t inputs,
                  const Output& output, const std::function<void()>& pump);
 
 private:
+    friend class Lobby;
+    Room(const RoomOptions&, bool lobby);
     struct Link;
     std::unique_ptr<Link> link_;
 };

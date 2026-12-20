@@ -1,18 +1,17 @@
 #pragma once
 
-#include <cstdint>
 #include <memory>
-#include <string>
 
 #include <gekkonet.h>
 
 namespace dream::netplay {
 
-// A connected UDP pair, restricted to loopback unless a peer is explicitly supplied.
+class Room;
+
+// Use the connected room socket, or a dedicated loopback pair for diagnostics.
 class UdpPair {
 public:
-    UdpPair(unsigned base_port, int seat, unsigned lag_ms, const std::string& peer = "127.0.0.1",
-            std::uint64_t session = 0);
+    UdpPair(unsigned base_port, int seat, unsigned lag_ms, Room* room = nullptr);
     ~UdpPair();
     GekkoNetAdapter adapter;
     GekkoNetAddress address;

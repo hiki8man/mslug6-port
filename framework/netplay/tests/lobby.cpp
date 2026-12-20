@@ -1,0 +1,345 @@
+#include "netplay/lobby.h"
+
+#include <array>
+#include <chrono>
+#include <future>
+#include <random>
+#include <thread>
+
+#include "doctest.h"
+
+namespace dream::netplay {
+namespace {
+
+using namespace std::chrono_literals;
+
+template <typename Poll>
+bool until(Poll poll) {
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    do {
+        if (poll())
+            return true;
+        std::this_thread::sleep_for(1ms);
+    } while (std::chrono::steady_clock::now() < deadline);
+    return false;
+}
+
+TEST_CASE("LAN host falls back from a busy port and releases its match socket on exit") {
+    RoomOptions one;
+    CHECK(one.port == 10086);
+    one.seat = 1;
+    Lobby occupied(one, {}, "");
+    // The default port may already be in use outside this test.
+    one.port = occupied.state().port;
+    REQUIRE(one.port != 0);
+    {
+        Lobby host(one, {}, "");
+        REQUIRE(host.state().port != 0);
+        REQUIRE(host.state().port != one.port);
+        auto two = one;
+        two.seat = 2;
+        two.peer = "127.0.0.1";
+        two.port = host.state().port;
+        Lobby guest(two, {}, "");
+        REQUIRE(until([&] {
+            occupied.poll();
+            host.poll(12);
+            guest.poll(12);
+            return host.state().connected && guest.state().connected;
+        }));
+        CHECK_FALSE(occupied.state().connected);
+        CHECK(guest.state().port == two.port);
+        host.ready(true);
+        guest.ready(true);
+        std::unique_ptr<Room> a, b;
+        REQUIRE(until([&] {
+            if (!a)
+                a = host.poll();
+            if (!b)
+                b = guest.poll();
+            return a && b;
+        }));
+        CHECK(a->session() == b->session());
+        b.reset();
+        CHECK_THROWS_WITH(until([&] {
+                              a->poll();
+                              return false;
+                          }),
+                          "peer left");
+        one.port = two.port;
+    }
+    Lobby reopened(one, {}, "");
+    CHECK(reopened.state().port == one.port);
+    CHECK_FALSE(reopened.state().connected);
+}
+
+TEST_CASE("P2P lobby reviews host settings before promoting its socket") {
+    RoomOptions one;
+    one.seat = 1;
+    one.port = 20000 + std::random_device{}() % 18000;
+    auto two = one;
+    two.seat = 2;
+    two.peer = "127.0.0.1";
+    Parameters d1{{3, 0}, 3}, d2{{0, 0}, 0};
+    Lobby host(one, d1, "");
+    two.port = host.state().port;
+    host.ready(true);
+    CHECK_FALSE(host.state().local_ready);
+    CHECK_FALSE(host.state().rtt_ms.has_value());
+    auto guest = std::make_unique<Lobby>(two, d2, "");
+    CHECK_FALSE(guest->state().rtt_ms.has_value());
+    auto review = [&] {
+        REQUIRE_FALSE(host.poll());
+        REQUIRE_FALSE(guest->poll());
+    };
+    REQUIRE(until([&] {
+        review();
+        return host.state().connected && guest->state().connected;
+    }));
+    for (const auto* s : {&host.state(), &guest->state()}) {
+        CHECK(s->delay == 3);
+        CHECK(s->ra == 3);
+        CHECK(s->difficulty == 4);
+        CHECK(s->blood);
+    }
+
+    SUBCASE("exit before ready leaves the remote lobby") {
+        guest.reset();
+        CHECK_THROWS_WITH(until([&] { return !!host.poll(); }), "peer left");
+    }
+
+    SUBCASE("both peers measure RTT, expire old samples and resume without changing readiness") {
+        guest->ready(true);
+        auto measured = [&] {
+            review();
+            return host.state().peer_ready && host.state().rtt_ms && guest->state().rtt_ms;
+        };
+        REQUIRE(until(measured));
+        // Neither side can echo a new probe while the two pollers are idle.
+        // Any response queued before the stall must be too old to count.
+        std::this_thread::sleep_for(1600ms);
+        review();
+        CHECK_FALSE(host.state().rtt_ms.has_value());
+        CHECK_FALSE(guest->state().rtt_ms.has_value());
+        CHECK(host.state().peer_ready);
+        CHECK(guest->state().local_ready);
+        // A full round trip needs at least one more turn of these two
+        // sequential pollers, even on a zero-latency loopback link.
+        REQUIRE(until([&] {
+            std::this_thread::sleep_for(20ms);
+            return measured();
+        }));
+        CHECK(*host.state().rtt_ms >= 15u);
+        CHECK(*guest->state().rtt_ms >= 15u);
+        CHECK_FALSE(host.state().local_ready);
+        CHECK_FALSE(guest->state().peer_ready);
+    }
+
+    SUBCASE("only the host edits rules and every rule change cancels guest readiness") {
+        guest->set_rules(6, false, 0, 0);
+        CHECK(guest->state().difficulty == 4);
+        CHECK(guest->state().blood);
+        CHECK(guest->state().delay == 3);
+        CHECK(guest->state().ra == 3);
+        CHECK_THROWS_WITH(host.set_rules(4, true, 9, 0), "invalid P2P settings");
+        CHECK_THROWS_WITH(host.set_rules(4, true, 8, 4), "invalid P2P settings");
+        auto change = [&](unsigned level, bool blood, unsigned delay, unsigned ra) {
+            guest->ready(true);
+            REQUIRE(until([&] {
+                review();
+                return host.state().peer_ready;
+            }));
+            const auto& s = host.state();
+            host.set_rules(s.difficulty, s.blood, s.delay, s.ra);
+            CHECK(s.peer_ready);
+            host.set_rules(level, blood, delay, ra);
+            CHECK_FALSE(s.peer_ready);
+            REQUIRE(until([&] {
+                review();
+                return !guest->state().local_ready;
+            }));
+            for (const auto* player : {&s, &guest->state()}) {
+                CHECK(player->difficulty == level);
+                CHECK(player->blood == blood);
+                CHECK(player->delay == delay);
+                CHECK(player->ra == (ra > delay ? delay : ra));
+            }
+        };
+        change(4, true, 8, 3);
+        change(4, true, 8, 2);
+        change(5, true, 8, 2);
+        change(5, false, 8, 2);
+        change(5, false, 0, 2);
+    }
+
+    SUBCASE("ready needs the exact revision and cancellation supersedes an in-flight start") {
+        guest->ready(true);
+        REQUIRE(until([&] {
+            review();
+            return host.state().peer_ready;
+        }));
+        host.set_rules(4, true, 5, 3);
+        host.set_rules(4, true, 3, 3);
+        CHECK_FALSE(host.state().peer_ready);
+        REQUIRE(until([&] {
+            review();
+            return !guest->state().local_ready;
+        }));
+
+        host.set_rules(7, false, 5, 2);
+        host.ready(true);
+        host.set_rules(8, true, 1, 1);
+        REQUIRE(until([&] {
+            review();
+            return guest->state().peer_ready;
+        }));
+        CHECK(guest->state().difficulty == 7);
+        CHECK_FALSE(guest->state().blood);
+        CHECK(guest->state().delay == 5);
+        CHECK(guest->state().ra == 2);
+
+        // Deliver the guest's Ready to the host, then cancel before processing
+        // the host's reply. The old in-flight Start must not launch the guest.
+        guest->ready(true);
+        REQUIRE_FALSE(guest->poll());
+        REQUIRE(until([&] {
+            REQUIRE_FALSE(host.poll());
+            return host.state().peer_ready;
+        }));
+        guest->ready(false);
+        REQUIRE(until([&] {
+            review();
+            return !host.state().peer_ready;
+        }));
+
+        guest->ready(true);
+        std::unique_ptr<Room> a, b;
+        REQUIRE(until([&] {
+            if (!a)
+                a = host.poll();
+            if (!b)
+                b = guest->poll();
+            return a && b;
+        }));
+        REQUIRE(a->session() == b->session());
+        Boot first, second;
+        first.config.clear();
+        second.config.clear();
+        // Both callers still have their original, different defaults. The
+        // negotiated values must come from the last review on both peers.
+        auto join = std::async(std::launch::async, [&] { b->negotiate(second, d2, 60); });
+        a->negotiate(first, d1, 60);
+        join.get();
+        CHECK(first.difficulty == 7);
+        CHECK(second.difficulty == 7);
+        CHECK_FALSE(first.blood);
+        CHECK_FALSE(second.blood);
+        CHECK(first.rtc == second.rtc);
+        for (const auto* timing : {&d1, &d2}) {
+            CHECK(timing->delay[0] == 5);
+            CHECK(timing->delay[1] == 5);
+            CHECK(timing->runahead == 2);
+            CHECK(timing->effective_ra() == 2);
+        }
+
+        // A control exchange must preserve input that arrived on the same socket.
+        constexpr std::array<char, 4> input{'a', '\0', 'b', 'c'};
+        REQUIRE(a->send_input(input));
+        auto sync = std::async(std::launch::async, [&] { b->barrier(0, -1, 42, 0, {}, {}); });
+        a->barrier(0, -1, 42, 0, {}, {});
+        sync.get();
+        std::array<char, 4> received{};
+        REQUIRE(until([&] {
+            b->poll();
+            return b->take_input(received) == input.size();
+        }));
+        CHECK(received == input);
+        CHECK(b->take_input(received) == 0);
+
+        REQUIRE(b->send_input(input));
+        received.fill(0);
+        REQUIRE(until([&] {
+            a->poll();
+            return a->take_input(received) == input.size();
+        }));
+        CHECK(received == input);
+        CHECK(a->take_input(received) == 0);
+    }
+}
+
+TEST_CASE("LAN lobby rejects incompatible pacing, then accepts a new guest on the same port") {
+    RoomOptions one;
+    one.seat = 1;
+    one.port = 20000 + std::random_device{}() % 18000;
+    auto two = one;
+    two.seat = 2;
+    two.peer = "127.0.0.1";
+    Lobby host(one, {}, "");
+    two.port = host.state().port;
+    two.realtime = true;
+    {
+        Lobby mismatch(two, {}, "");
+        CHECK_THROWS_WITH(until([&] {
+                              host.poll();
+                              return !!mismatch.poll();
+                          }),
+                          "build or session mismatch");
+        CHECK_FALSE(host.state().connected);
+    }
+    two.realtime = false;
+    Lobby guest(two, {}, "");
+    REQUIRE(until([&] {
+        host.poll();
+        guest.poll();
+        return host.state().connected && guest.state().connected;
+    }));
+    CHECK_FALSE(host.state().peer_ready);
+    CHECK_FALSE(guest.state().local_ready);
+}
+
+TEST_CASE("direct LAN rematches use a new session and validate before applying host rules") {
+    RoomOptions one;
+    one.seat = 1;
+    one.port = 20000 + std::random_device{}() % 18000;
+    one.peer = "127.0.0.1";
+    one.ready = true;
+    one.fixed_clock = true;
+    auto two = one;
+    two.seat = 2;
+    two.difficulty = 8;
+    two.blood = false;
+    std::uint64_t previous = 0;
+    for (const bool compatible : {false, true}) {
+        Room host(one), guest(two);
+        Boot first, second;
+        first.config.clear();
+        second.config.clear();
+        second.rtc = 123;
+        Parameters d1{{4, 0}, 3}, d2{{0, 2}, 1};
+        auto join = std::async(std::launch::async,
+                               [&] { guest.negotiate(second, d2, compatible ? 60 : 61); });
+        if (!compatible) {
+            CHECK_THROWS_WITH(host.negotiate(first, d1, 60), "build or session mismatch");
+            CHECK_THROWS_WITH(join.get(), "build or session mismatch");
+            CHECK(second.rtc == 123);
+            CHECK(second.difficulty == 0);
+        } else {
+            host.negotiate(first, d1, 60);
+            join.get();
+            CHECK(second.rtc == first.rtc);
+            CHECK(second.difficulty == one.difficulty);
+            CHECK(second.blood == one.blood);
+            for (const auto* timing : {&d1, &d2}) {
+                CHECK(timing->delay[0] == 4);
+                CHECK(timing->delay[1] == 2);
+                CHECK(timing->runahead == 1);
+            }
+        }
+        CHECK(host.session() == guest.session());
+        CHECK(host.session() != previous);
+        previous = host.session();
+    }
+}
+
+}  // namespace
+}  // namespace dream::netplay
