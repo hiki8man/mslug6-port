@@ -1,0 +1,247 @@
+#include "netplay/playback.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+#include <vector>
+
+#include "dream/audio/sink.h"
+#include "dream/runtime/aica/aica.h"
+#include "dream/runtime/aica/write_listener.h"
+#include "dream/runtime/checkpoint.h"
+
+#include "netplay/history.h"
+
+namespace dream::netplay {
+namespace {
+using namespace std::chrono_literals;
+using Page = std::array<std::uint8_t, mem::DcMemory::kAudioPage>;
+constexpr unsigned wave_size = mem::DcMemory::kAramSize;
+using Waves = std::array<std::shared_ptr<const Page>, wave_size / sizeof(Page)>;
+
+struct Command {
+    unsigned sample, offset, value, size;
+};
+struct Packet {
+    int frame = -1;
+    unsigned length = 0;
+    std::vector<Command> writes;
+    Waves waves;
+};
+
+void apply(aica::Mixer& mixer, std::uint8_t* regs, const Command& w) {
+    const auto offset = w.offset;
+    if (offset >= 0x4000 && offset < 0x4580) {
+        mixer.dsp_state_write(offset, w.value, w.size);
+        return;
+    }
+    if (w.size == 1)
+        regs[offset] = static_cast<std::uint8_t>(w.value);
+    else {
+        const auto value = static_cast<std::uint16_t>(w.value);
+        std::memcpy(regs + (offset & ~1u), &value, sizeof(value));
+    }
+    if (offset < 0x2000)
+        mixer.channel_reg_written(offset >> 7, offset & 127, w.size);
+    else if ((offset & ~3u) == 0x2804)
+        mixer.ring_buffer_written();
+    else if (offset >= 0x3400 && offset < 0x3c00)
+        mixer.dsp_program_written();
+}
+}  // namespace
+
+struct Playback::Impl final : aica::WriteListener {
+    // Producer. Unconfirmed packets are replaced on rewind. Every page has
+    // an immutable owner so the audio thread never reads guest memory.
+    aica::Aica* guest = nullptr;
+    std::array<Packet, History::depth + 2> pending;
+    Packet* collecting = nullptr;
+    Waves latest{};
+    int next = 0;
+    std::mutex lock;
+    std::deque<Packet> ready;
+    std::atomic<bool> failed{false};
+    // Consumer. The only state copied from the guest mixer is the initial
+    // checkpoint. No rewind or extra host samples go back to the game.
+    std::array<std::uint8_t, 0x8000> regs{};
+    std::vector<std::uint8_t> wave = std::vector<std::uint8_t>(wave_size);
+    Waves playing{};
+    aica::Mixer mixer{regs.data(), wave.data()};
+    unsigned gain;
+    std::uint64_t extended = 0, commands = 0, audible = 0, played = 0;
+    audio::Sink device;
+    std::jthread worker;
+
+    explicit Impl(unsigned volume) : gain(volume) {}
+    void written(unsigned offset, unsigned value, unsigned size) override {
+        // Ignore timer, interrupt and monitor traffic. Slot writes include
+        // the original KYONEX bit before the guest mixer consumes it.
+        if (offset < 0x2810 || (offset >= 0x3000 && offset < 0x4580))
+            collecting->writes.push_back({collecting->length, offset, value, size});
+    }
+    void snapshot() {
+        auto* src = guest->aram();
+        const auto dirty = guest->take_audio_pages();
+        for (std::size_t i = 0; i < latest.size(); ++i, src += sizeof(Page)) {
+            auto& ref = latest[i];
+            if (ref && !dirty[i])
+                continue;
+            if (!ref || std::memcmp(src, ref->data(), sizeof(Page))) {
+                auto page = std::make_shared<Page>();
+                std::memcpy(page->data(), src, sizeof(Page));
+                ref = std::move(page);
+            }
+        }
+    }
+    void update(const Waves& waves) {
+        for (size_t i = 0; i < waves.size(); ++i) {
+            if (playing[i] == waves[i])
+                continue;
+            playing[i] = waves[i];
+            std::memcpy(wave.data() + i * sizeof(Page), playing[i]->data(), sizeof(Page));
+        }
+    }
+    void mix(unsigned count) {
+        for (unsigned i = 0; i < count; ++i) {
+            std::int16_t l = 0, r = 0;
+            mixer.sample(l, r);
+            const auto v = static_cast<int>(gain);
+            l = static_cast<std::int16_t>(l * v / 100);
+            r = static_cast<std::int16_t>(r * v / 100);
+            if (l || r)
+                ++audible;
+            device.push(l, r);
+        }
+    }
+    void play(std::stop_token stop) {
+        bool started = false;
+        while (!stop.stop_requested()) {
+            const auto queued = device.queued_samples();
+            if (queued >= 2304) {
+                std::this_thread::sleep_for(1ms);
+                continue;
+            }
+            Packet packet;
+            {
+                std::lock_guard guard(lock);
+                if (!ready.empty()) {
+                    packet = std::move(ready.front());
+                    ready.pop_front();
+                }
+            }
+            if (packet.frame >= 0) {
+                update(packet.waves);
+                unsigned pos = 0;
+                for (auto& w : packet.writes) {
+                    mix(w.sample - pos);
+                    pos = w.sample;
+                    apply(mixer, regs.data(), w);
+                    ++commands;
+                }
+                mix(packet.length - pos);
+                ++played;
+            } else if (started && queued < 1024) {
+                // Keep already-started channels running during a network gap.
+                // No synthetic key-on, key-off, fade or time stretch.
+                mix(256);
+                extended += 256;
+            } else {
+                std::this_thread::sleep_for(1ms);
+                continue;
+            }
+            device.flush();
+            if (!started && device.queued_samples() >= 2048) {
+                device.monitor_underflow(true);
+                device.set_paused(false);
+                started = true;
+            }
+        }
+        device.monitor_underflow(false);
+    }
+};
+
+Playback::Playback(unsigned volume) : impl_(std::make_unique<Impl>(volume)) {}
+Playback::~Playback() {
+    auto& p = *impl_;
+    if (p.worker.joinable()) {
+        p.worker.request_stop();
+        p.worker.join();
+        std::fprintf(stderr,
+                     "AV volume=%u confirmed_audio=%d played=%llu writes=%llu audible=%llu "
+                     "extended=%llu underflows=%llu dropped=%llu\n",
+                     p.gain, p.next, p.played, p.commands, p.audible, p.extended,
+                     p.device.underflow_requests(), p.device.dropped);
+    }
+}
+void Playback::attach(aica::Aica& guest) {
+    auto& p = *impl_;
+    p.guest = &guest;
+    for (unsigned i = 0; i < p.regs.size(); i += 2) {
+        const auto v = static_cast<std::uint16_t>(guest.reg16(i));
+        std::memcpy(p.regs.data() + i, &v, sizeof(v));
+    }
+    p.snapshot();
+    p.update(p.latest);
+    Checkpoint save;
+    guest.mixer.capture(save);
+    Checkpoint restore(save.image());
+    p.mixer.capture(restore);
+    restore.restore();
+    if (!p.device.open())
+        throw std::runtime_error(p.device.error());
+    p.device.set_paused(true);
+    p.worker = std::jthread([&p](std::stop_token stop) {
+        try {
+            p.play(stop);
+        } catch (...) {
+            p.failed = true;
+        }
+    });
+}
+void Playback::begin(int frame) {
+    auto& p = *impl_;
+    auto& pending = p.pending[frame % p.pending.size()];
+    if (frame < p.next || (pending.frame >= p.next && pending.frame != frame))
+        throw std::logic_error("audio history exhausted");
+    pending.frame = frame;
+    pending.length = 0;
+    pending.writes.clear();
+    p.collecting = &pending;
+    aica::WriteListener::current = &p;
+}
+void Playback::tick() {
+    if (impl_->collecting)
+        ++impl_->collecting->length;
+}
+void Playback::end() {
+    auto& p = *impl_;
+    aica::WriteListener::current = nullptr;
+    if (!p.collecting)
+        return;
+    p.snapshot();
+    p.collecting->waves = p.latest;
+    p.collecting = nullptr;
+}
+void Playback::confirm(int frame) {
+    auto& p = *impl_;
+    auto& pending = p.pending[frame % p.pending.size()];
+    if (frame != p.next || pending.frame != frame)
+        throw std::logic_error("out-of-order confirmed audio");
+    ++p.next;
+    std::lock_guard guard(p.lock);
+    if (p.ready.size() >= 32)
+        throw std::runtime_error("audio playback stalled");
+    p.ready.push_back(std::move(pending));
+}
+void Playback::check() const {
+    if (impl_->failed)
+        throw std::runtime_error("audio worker failed");
+}
+}  // namespace dream::netplay

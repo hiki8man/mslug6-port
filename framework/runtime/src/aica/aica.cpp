@@ -3,6 +3,9 @@
 #include "dream/runtime/aica/aica.h"
 
 #include "dream/runtime/checkpoint.h"
+#ifdef DREAM_AICA_LISTENER
+#include "dream/runtime/aica/write_listener.h"
+#endif
 
 namespace dream::aica {
 
@@ -72,6 +75,10 @@ void Aica::store(std::uint32_t offset, std::uint32_t value, unsigned size) {
 
 void Aica::reg_write(std::uint32_t offset, std::uint32_t value, unsigned size) {
     offset &= 0x7FFFu;
+#ifdef DREAM_AICA_LISTENER
+    if (WriteListener::current)
+        WriteListener::current->written(offset, value, size);
+#endif
     const std::uint32_t slot = offset & ~3u;
     if (offset < 0x2000u) {  // 64 channels x 0x80 bytes
         ++channel_writes;

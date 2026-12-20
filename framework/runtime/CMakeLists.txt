@@ -1,6 +1,9 @@
 # dream_runtime: the host-side Dreamcast. Memory, scheduler, HLE and hardware cores land here in
 # Phase 2 (WP2.1 to WP2.7): the floating-point environment layer from ADR 16, the SH-4 ABI and FPU
 # helpers emitted code calls, and the address space (mem/).
+if(DREAM_NETPLAY AND DREAM_RENDERER)
+  set_property(SOURCE src/aica/aica.cpp APPEND PROPERTY COMPILE_DEFINITIONS DREAM_AICA_LISTENER)
+endif()
 add_library(dream_runtime STATIC
   src/fenv.cpp
   src/sh4/abi_bare.cpp
