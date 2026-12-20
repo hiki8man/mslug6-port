@@ -21,7 +21,7 @@ enum class SocdMode : std::uint8_t {
 // Each player must own an independent instance so P1 and P2 never cross-contaminate state.
 class SocdCleaner {
 public:
-    explicit SocdCleaner(SocdMode mode = SocdMode::Gsc2007) noexcept : mode_(mode) {}
+    explicit SocdCleaner(SocdMode mode = SocdMode::LastInput) noexcept : mode_(mode) {}
 
     void set_mode(SocdMode mode) noexcept { mode_ = mode; }
     SocdMode mode() const noexcept { return mode_; }
@@ -39,7 +39,7 @@ public:
     void clean(dream::maple::ControllerState& pad) noexcept;
 
 private:
-    SocdMode mode_ = SocdMode::Gsc2007;
+    SocdMode mode_;
     std::uint16_t prev_lr_ = 0;
     std::uint16_t prev_ud_ = 0;
     std::uint16_t previous_ = 0;

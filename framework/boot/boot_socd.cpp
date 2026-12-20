@@ -40,16 +40,17 @@ std::uint16_t SocdCleaner::clean_held(std::uint16_t held) noexcept {
             break;
         }
         case SocdMode::LastInput: {
-            if ((cur & kLr) == kLr)
-                held &= static_cast<std::uint16_t>(~prev_lr_);
-            else if (cur & kLr)
-                prev_lr_ = static_cast<std::uint16_t>(cur & kLr);
-
-            if ((cur & kUd) == kUd)
-                held &= static_cast<std::uint16_t>(~prev_ud_);
-            else if (cur & kUd)
-                prev_ud_ = static_cast<std::uint16_t>(cur & kUd);
-
+            // Remember the older direction while both remain down. If both
+            // first appear in one sample, there is no winner until one lifts.
+            const auto resolve = [&held](std::uint16_t axis, std::uint16_t& older) {
+                const auto pressed = static_cast<std::uint16_t>(held & axis);
+                if (pressed == axis)
+                    held &= static_cast<std::uint16_t>(~(older ? older : axis));
+                else
+                    older = pressed;
+            };
+            resolve(kLr, prev_lr_);
+            resolve(kUd, prev_ud_);
             previous_ = held;
             break;
         }

@@ -64,6 +64,37 @@ TEST_CASE("socd: P1 and P2 instances are completely isolated") {
     CHECK(held_of(pad1) == kRight);
 }
 
+TEST_CASE("socd: default gives the newer direction immediate priority on each axis") {
+    SocdCleaner p1, p2;
+    REQUIRE(p1.mode() == SocdMode::LastInput);
+    constexpr auto all = kLeft | kRight | kUp | kDown;
+    auto pad = make_pad(kLeft | kUp);
+    p1.clean(pad);
+    CHECK(held_of(pad) == (kLeft | kUp));
+    CHECK(p2.clean_held(kRight | kDown) == (kRight | kDown));
+    pad = make_pad(all | kA);
+    p1.clean(pad);
+    CHECK(held_of(pad) == (kRight | kDown | kA));
+    CHECK(p2.clean_held(all) == (kLeft | kUp));
+    CHECK(p1.clean_held(all) == (kRight | kDown));
+    CHECK(p1.clean_held(kLeft | kUp | kDown) == (kLeft | kDown));
+    CHECK(p1.clean_held(kLeft | kUp) == (kLeft | kUp));
+    CHECK(p1.clean_held(kRight | kDown) == (kRight | kDown));
+}
+
+TEST_CASE("socd: tied presses from rest stay neutral until one direction wins") {
+    SocdCleaner socd;
+    constexpr auto both = kLeft | kRight;
+    CHECK(socd.clean_held(both | kA) == kA);
+    CHECK(socd.clean_held(both) == 0);
+    CHECK(socd.clean_held(kRight) == kRight);
+    CHECK(socd.clean_held(0) == 0);
+    CHECK(socd.clean_held(both) == 0);
+    CHECK(socd.clean_held(kUp) == kUp);
+    socd.reset();
+    CHECK(socd.clean_held(kUp | kDown) == 0);
+}
+
 TEST_CASE("socd: Neutral, LastInput, and UpPriority modes") {
     {
         SocdCleaner socd(SocdMode::Neutral);

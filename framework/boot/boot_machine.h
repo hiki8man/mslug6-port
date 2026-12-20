@@ -83,8 +83,8 @@ struct BootMachine {
     std::uint64_t recorded = 0;
     Pad last_recorded{};
 
-    SocdCleaner socd_p1{SocdMode::Gsc2007};
-    SocdCleaner socd_p2{SocdMode::Gsc2007};
+    SocdCleaner socd_p1;
+    SocdCleaner socd_p2;
 
     bool reached_ta = false;
 
