@@ -167,7 +167,11 @@ void WindowRun::service_slot(std::uint32_t& next_pc) {
         }
         if (!window_state.paused.load())
             break;
-        render::sleep_precise_ns(2'000'000);
+        window_state.guest_paused = true;
+        while (window_state.paused.load() && !window_state.close_requested.load() &&
+               !video.slot_requested())
+            render::sleep_precise_ns(2'000'000);
+        window_state.guest_paused = false;
     }
 #ifdef DREAM_WITH_AUDIO
     machine.sink.set_paused(false);
@@ -192,8 +196,10 @@ void WindowRun::vblank() {
 #ifdef DREAM_WITH_AUDIO
         machine.sink.set_paused(true);
 #endif
+        window_state.guest_paused = true;
         while (window_state.paused.load() && !window_state.close_requested.load())
             dream::render::sleep_precise_ns(5'000'000);
+        window_state.guest_paused = false;
 #ifdef DREAM_WITH_AUDIO
         machine.sink.set_paused(false);
 #endif

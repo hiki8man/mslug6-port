@@ -1,8 +1,11 @@
 // One boot, followed by a fresh boot on guest reset or a renderer change.
 // Exit codes: 0 for a requested stop, 1 for a runtime fault, 2 for a setup error.
 #include <cstdio>
+#include <exception>
+#include <filesystem>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include "dream/runtime/sh4/abi.h"
 
@@ -37,6 +40,18 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
             return 2;
     }
 
+#ifdef DREAM_WITH_RENDERER
+    // A developer build can be launched directly from build*/game as well as
+    // from the checkout. A portable copy still uses the cartridge prompt.
+    if (argc == 1 && game.open_lobby) {
+        const auto dir = std::filesystem::absolute(argv[0]).parent_path();
+        const auto source = dir.parent_path().parent_path() / "game" / "game.toml";
+        if (dir.filename() == "game" && std::filesystem::is_regular_file(source)) {
+            opt.config = source.string();
+            opt.window_mode = true;
+        }
+    }
+#endif
     BootProfile profile;
     switch (load_boot_profile(argv[0], game, opt, profile)) {
         case ParseResult::Ok:
@@ -139,5 +154,22 @@ int dream::boot::run_game(int argc, char** argv, const GameProfile& game) {
         const int rc = run_board(argc, argv, game, session);
         if (!session.restart || rc != 0)
             return rc;
+#ifdef DREAM_WITH_RENDERER
+        if (session.start_match) {
+            auto play = std::exchange(session.start_match, {});
+            // The board destructor saves personal NVRAM. The room always uses
+            // a fresh, non-persistent board and has no access to offline slots.
+            session.atomiswave.reset();
+            if (game.enable_sprite_tags)
+                game.enable_sprite_tags(false);
+            try {
+                if (!play(session.window, argv[0], game))
+                    return 0;
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "P2P: %s\n", e.what());
+                render::Window::show_error("P2P", e.what());
+            }
+        }
+#endif
     }
 }

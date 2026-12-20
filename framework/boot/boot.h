@@ -2,11 +2,15 @@
 
 #include <cstdint>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "dream/runtime/audio_levels.h"
 
 #include "boot/arcade_settings.h"
+#ifdef DREAM_WITH_RENDERER
+#include "boot/lobby.h"
+#endif
 #include "patches/patches.h"
 
 namespace dream {
@@ -36,6 +40,9 @@ struct GameProfile {
     std::vector<std::uint32_t> (*capture_sprite_tags)(std::span<const std::uint32_t>) = nullptr;
     void (*capture_state)(Checkpoint&) = nullptr;
     AudioSources (*audio_sources)(Memory&) = nullptr;
+#ifdef DREAM_WITH_RENDERER
+    LobbyExit (*open_lobby)(Live&, const std::string&, StartMatch&) = nullptr;
+#endif
 #ifdef DREAM_DEV_INTERPRETER
     std::uint32_t (*scene_id)(Memory&) = nullptr;
 #endif

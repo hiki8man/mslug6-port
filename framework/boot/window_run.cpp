@@ -37,6 +37,7 @@ bool WindowRun::open(const BootProfile& profile) {
     }
     const auto make_live = [&] {
         live = std::make_unique<Live>(session.window);
+        live->imgui.set_lobby_available(game.open_lobby != nullptr);
         live->imgui.set_game_menu(game.title, patches.menu_entries());
         if (arcade)
             live->imgui.set_arcade_settings(arcade->entries());
@@ -113,10 +114,16 @@ void WindowRun::run(GuestRun& guest, std::uint32_t entry) {
         if (window_state.paused.load(std::memory_order_relaxed) || video.slot_requested())
             service_slot(next_pc);
     };
-    const auto result = run_window(*live, video, *store, patches, arcade.get(), window_state, [&] {
-        guest.execute(machine, opt, entry);
-        return guest.soft_reset;
-    });
+    const auto result = run_window(
+        *live, video, *store, patches, arcade.get(), window_state,
+        [&] {
+            guest.execute(machine, opt, entry);
+            return guest.soft_reset;
+        },
+        [&] {
+            return game.open_lobby ? game.open_lobby(*live, opt.config, session.start_match)
+                                   : LobbyExit::Resume;
+        });
     guest.on_dispatch = {};
     store->finish();
     for (;;) {
@@ -127,7 +134,10 @@ void WindowRun::run(GuestRun& guest, std::uint32_t entry) {
             std::fprintf(stderr, "state: write failed for %s %u\n",
                          completed.number ? "slot" : "selection", completed.number);
     }
-    if (result == WindowExit::Restart || result == WindowExit::RestartRenderer) {
+    if (result == WindowExit::Lobby) {
+        guest.soft_reset = true;
+        guest.stop = "starting P2P match";
+    } else if (result == WindowExit::Restart || result == WindowExit::RestartRenderer) {
         guest.soft_reset = true;
         restart_renderer = result == WindowExit::RestartRenderer;
         guest.stop = restart_renderer ? "renderer switch" : "menu restart";

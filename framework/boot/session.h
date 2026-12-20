@@ -3,10 +3,13 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 
 #include "aw/aw_machine.h"
 #ifdef DREAM_WITH_RENDERER
 #include "dream/render/window.h"
+
+#include "boot/lobby.h"
 #endif
 
 namespace dream::boot {
@@ -21,6 +24,7 @@ struct BootSession {
     bool restart = false;
 #ifdef DREAM_WITH_RENDERER
     dream::render::Window window;
+    StartMatch start_match;
     std::optional<bool> show_fps;
     std::optional<dream::render::Backend> renderer_override;
     bool renderer_options_loaded = false;

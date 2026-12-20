@@ -61,7 +61,8 @@ void report_times(const char* label, std::vector<double>& samples) {
 
 WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& patches,
                       ArcadeSettings* arcade, WindowRunState& state,
-                      const std::function<bool()>& run_guest) {
+                      const std::function<bool()>& run_guest,
+                      const std::function<LobbyExit()>& open_lobby) {
     using render::ArcadeAction;
     using render::Control;
     enum Action : unsigned {
@@ -71,7 +72,8 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
         Resume = 8,
         Restart = 16,
         Quit = 32,
-        RestartRenderer = 64
+        RestartRenderer = 64,
+        Lobby = 128
     };
     std::atomic<unsigned> actions{0};
     std::atomic<bool> guest_done{false};
@@ -81,6 +83,7 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
     bool rearm_escape = false;
     bool restart = false;
     bool restart_renderer = false;
+    bool lobby = false;
 
     struct EventBridge {
         Live& live;
@@ -91,13 +94,16 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
     // A soft reset can end the previous run while its binding dialog is waiting.
     live.window.cancel_capture();
     live.window.set_escape_quits(true);
-    live.window.set_event_callback(
-        [](const void* ev, void* user) {
-            const auto& bridge = *static_cast<EventBridge*>(user);
-            if (bridge.menu_open.load())
-                bridge.live.imgui.enqueue_sdl_event(ev);
-        },
-        &event_bridge);
+    const auto attach_events = [&] {
+        live.window.set_event_callback(
+            [](const void* ev, void* user) {
+                const auto& bridge = *static_cast<EventBridge*>(user);
+                if (bridge.menu_open.load())
+                    bridge.live.imgui.enqueue_sdl_event(ev);
+            },
+            &event_bridge);
+    };
+    attach_events();
 
     const auto request_close = [&] {
         state.close_requested = true;
@@ -137,6 +143,8 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
             pending |= Restart;
         if (act.restart_renderer)
             pending |= RestartRenderer;
+        if (act.open_lobby)
+            pending |= Lobby;
         if (act.quit)
             pending |= Quit;
         if (pending)
@@ -229,12 +237,16 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
         return status;
     };
 
-    std::thread graphics, emulation;
-    try {
+    std::thread emulation;
+    std::jthread graphics;
+    std::atomic<bool> graphics_idle{true};
+    const auto start_graphics = [&] {
         if (!on_window_thread) {
-            graphics = std::thread([&] {
+            graphics_idle = false;
+            graphics = std::jthread([&](std::stop_token stop) {
                 try {
-                    while (process_video(state.paused.load() ? 16 : 50) != Status::Closed) {
+                    while (!stop.stop_requested() &&
+                           process_video(state.paused.load() ? 16 : 50) != Status::Closed) {
                     }
                 } catch (const std::exception& error) {
                     std::fprintf(stderr, "graphics thread: %s\n", error.what());
@@ -244,8 +256,12 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
                     video_failed = true;
                     request_close();
                 }
+                graphics_idle = true;
             });
         }
+    };
+    try {
+        start_graphics();
         state.pacing_start = std::chrono::steady_clock::now();
         emulation = std::thread([&] {
             video.close(run_guest());
@@ -259,6 +275,46 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
                 restart_renderer = (pending & RestartRenderer) != 0;
                 request_close();
                 break;
+            }
+            if (pending & Lobby) {
+                // Drain synchronous guest work before handing the same renderer
+                // and ImGui context to the modal lobby on the event thread.
+                const bool was_paused = state.paused.exchange(true);
+                const auto wait_for = [&](const std::atomic<bool>& done) {
+                    while (!done.load()) {
+                        if (guest_done || state.close_requested || !live.window.poll(false))
+                            return false;
+                        if (on_window_thread)
+                            process_video(0);
+                        render::sleep_precise_ns(1'000'000);
+                    }
+                    return !guest_done && !state.close_requested;
+                };
+                if (!wait_for(state.guest_paused)) {
+                    request_close();
+                    break;
+                }
+                if (graphics.joinable()) {
+                    graphics.request_stop();
+                    if (!wait_for(graphics_idle)) {
+                        request_close();
+                        break;
+                    }
+                    graphics.join();
+                }
+                actions.store(0);
+                const auto choice = open_lobby();
+                if (choice != LobbyExit::Resume) {
+                    lobby = choice == LobbyExit::Start;
+                    request_close();
+                    break;
+                }
+                attach_events();
+                set_menu_open(false);
+                live.fps_mark = {};
+                state.paused = was_paused;
+                start_graphics();
+                continue;
             }
             if (pending & Resume)
                 set_menu_open(false);
@@ -373,6 +429,8 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
     report_times("present", present_times);
     if (video_failed.load())
         return WindowExit::Failed;
+    if (lobby)
+        return WindowExit::Lobby;
     if (restart_renderer)
         return WindowExit::RestartRenderer;
     if (restart)
