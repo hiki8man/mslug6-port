@@ -98,7 +98,7 @@ std::shared_ptr<const VideoPages> VideoSnapshots::capture(dream::mem::DcMemory& 
     return pages_;
 }
 
-bool VideoQueue::enqueue(VideoRender draw) {
+bool VideoQueue::enqueue(VideoRender draw, DrawPolicy policy) {
     std::lock_guard lock(mutex_);
     if (closed_)
         return false;
@@ -108,10 +108,11 @@ bool VideoQueue::enqueue(VideoRender draw) {
             const auto* older = std::get_if<VideoRender>(&*i);
             if (!older || older->done)
                 break;
-            if (older->address == draw.address) {
-                jobs_.erase(i);
+            if (policy == DrawPolicy::Latest || older->address == draw.address) {
+                i = jobs_.erase(i);
                 ++skipped_renders;
-                break;
+                if (policy == DrawPolicy::PerTarget)
+                    break;
             }
         }
     }

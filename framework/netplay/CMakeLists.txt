@@ -29,7 +29,7 @@ if(DREAM_BUILD_TESTS)
   target_include_directories(dream_netplay_tests SYSTEM PRIVATE "${DREAM_ROOT}/third_party/doctest")
   target_link_libraries(dream_netplay_tests PRIVATE dream_netplay)
   if(TARGET dream::render_window)
-    target_sources(dream_netplay_tests PRIVATE tests/window_input.cpp)
+    target_sources(dream_netplay_tests PRIVATE tests/window_input.cpp tests/window_video.cpp)
     target_link_libraries(dream_netplay_tests PRIVATE dream_video_queue)
     if(WIN32 AND TARGET SDL3::SDL3-shared)
       add_custom_command(TARGET dream_netplay_tests POST_BUILD

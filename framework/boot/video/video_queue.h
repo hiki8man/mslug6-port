@@ -108,7 +108,9 @@ public:
     enum Request : unsigned { ToggleFps = 1, Screenshot = 2, Capture = 4 };
     enum class TakeStatus { Work, Timeout, Closed };
 
-    bool enqueue(VideoRender draw);
+    // Latest is for a draw that will be presented immediately, with no separate scan-out.
+    enum class DrawPolicy { PerTarget, Latest };
+    bool enqueue(VideoRender draw, DrawPolicy policy = DrawPolicy::PerTarget);
     void scan_out(VideoState display);
     TakeStatus take_or_timeout(VideoWork& work, int timeout_ms);
     void notify();

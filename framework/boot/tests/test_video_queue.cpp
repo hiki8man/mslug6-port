@@ -55,6 +55,23 @@ void check_draw(VideoQueue& queue, std::uint32_t address, std::uint64_t frame) {
     CHECK(render->state.frame == frame);
 }
 
+TEST_CASE("video: immediate presentation keeps the latest target without crossing a barrier") {
+    VideoQueue queue;
+    auto sync = draw(1, 2);
+    sync.done = std::make_shared<std::promise<bool>>();
+    REQUIRE(queue.enqueue(draw(0, 1)));
+    REQUIRE(queue.enqueue(std::move(sync)));
+    REQUIRE(queue.enqueue(draw(0, 3)));
+    REQUIRE(queue.enqueue(draw(1, 4)));
+    REQUIRE(queue.enqueue(draw(2, 5), VideoQueue::DrawPolicy::Latest));
+    CHECK(queue.skipped_renders == 2);
+    check_draw(queue, 0, 1);
+    check_draw(queue, 1, 2);
+    check_draw(queue, 2, 5);
+    VideoWork job;
+    CHECK(queue.take_or_timeout(job, 0) == Status::Timeout);
+}
+
 TEST_CASE("video: the newest scan-out keeps its place ahead of later draws") {
     VideoQueue queue;
     REQUIRE(queue.enqueue(draw(0, 1)));
