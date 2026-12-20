@@ -269,6 +269,7 @@ TEST_CASE_FIXTURE(MenuTest, "LAN settings stay local and match menus have no boa
         "[video]\ncrop_448p = false\nstretch = true\n[audio]\nvoice = 55\n";
     std::ofstream(name, std::ios::binary) << original;
     ui.set_match_mode();
+    ui.set_audio_groups_available(true);
     ui.set_lobby_available(true);  // Match mode must suppress even a registered launcher.
     ui.set_sprite_filters_available(false);
     ui.set_game_menu("LAN", {{"example", "Example", "Example", MenuOption::toggle(true)}});
@@ -340,6 +341,7 @@ TEST_CASE_FIXTURE(MenuTest, "stretch changes live, persists and stays independen
     CHECK_FALSE(ui.presentation().crop_448p);
 
     ImGuiOverlay restarted;
+    restarted.set_audio_groups_available(true);
     restarted.set_config_path(name);
     CHECK(restarted.presentation().stretch);
     CHECK(restarted.presentation().crop_448p);
@@ -357,6 +359,7 @@ TEST_CASE_FIXTURE(MenuTest, "stretch changes live, persists and stays independen
 
 TEST_CASE_FIXTURE(MenuTest,
                   "audio levels apply independently, clamp, reset and survive a restart") {
+    ui.set_audio_groups_available(true);
     const auto name = "menu-audio-" +
                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
                       ".toml";
@@ -383,6 +386,7 @@ TEST_CASE_FIXTURE(MenuTest,
     key(ImGuiKey_LeftArrow);
     back();
     ImGuiOverlay restarted;
+    restarted.set_audio_groups_available(true);
     restarted.set_config_path(name);
     const auto saved = restarted.audio_levels();
     CHECK(restarted.presentation().crop_448p);
@@ -545,6 +549,52 @@ TEST_CASE_FIXTURE(MenuTest, "explicit arcade options preserve the operator reque
     CHECK(result.arcade_setting->value == 1);
     CHECK_FALSE(result.live_patch);
     CHECK_FALSE(restart_notice());
+}
+
+TEST_CASE_FIXTURE(MenuTest, "an adapter without groups or sprites retains inactive preferences") {
+    const auto name = "menu-capabilities-" +
+                      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                      ".toml";
+    std::ofstream(name) << "[video]\nfilter = \"linear_softening\"\n"
+                           "[audio]\nmaster = 90\nmusic = 25\neffects = 0\nvoice = 75\n";
+    ui.set_sprite_filters_available(false);
+    ui.set_config_path(name);
+    CHECK(ui.video_filter() == VideoFilter::Original);
+    CHECK(ui.audio_levels() == AudioLevels{90});
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::Video);
+    if constexpr (kBackends.size() > 1)
+        key(ImGuiKey_DownArrow);
+    key(ImGuiKey_RightArrow);
+    CHECK(ui.presentation().crop_448p);
+    CHECK_FALSE(result.video_filter);
+    back();
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::Audio);
+    key(ImGuiKey_LeftArrow);
+    CHECK(ui.audio_levels() == AudioLevels{85});
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::Main);
+    ImGuiOverlay restarted;
+    restarted.set_sprite_filters_available(true);
+    restarted.set_audio_groups_available(true);
+    restarted.set_config_path(name);
+    CHECK(restarted.video_filter() == VideoFilter::LinearSoftening);
+    const AudioLevels saved{85, 25, 0, 75};
+    CHECK(restarted.audio_levels() == saved);
+    std::filesystem::remove(name);
+}
+
+TEST_CASE_FIXTURE(MenuTest, "a cheat alone exposes no empty arcade or patch page") {
+    ui.set_game_menu(
+        "Test", {{"time", "Time", "", MenuOption::toggle(false), true, {}, PatchPage::Cheats}});
+    frames();
+    open_more();
+    key(ImGuiKey_Enter);
+    CHECK(page() == Page::Cheats);
 }
 
 TEST_CASE_FIXTURE(MenuTest, "cheats have a separate persistent live page with independent rows") {

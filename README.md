@@ -17,6 +17,7 @@ You can play the game from start to finish. The port remains under active develo
 - **[Input Settings](docs/atomiswave.md#inputs)** supports a shared keyboard and separate controllers. You can reconnect a controller during play without losing its bindings.
 - **Window shortcuts** include fullscreen (`F11` or `Alt+Enter`), pause (`~`), the frame-rate and speed counter (`F10`), screenshots (`F12`) and diagnostic frame captures (`Ctrl+F11`).
 - **[Save states](docs/save-state.md)** provide nine slots. Select one under `Tab → Save States`. Press `F7` to overwrite the current slot or `F8` to load it. The selection survives a restart. Keep x86 and x64 saves separate.
+- **[P2P play](docs/netplay.md)** is available in the optional Windows x64 Direct3D 11 build with `DREAM_NETPLAY=ON`. Open `Tab → P2P Play` to host or join a match.
 - **`config.toml`** stores interface language, video and sound settings, input bindings, and patch preferences. The menu can import legacy `patches.toml` and `bindings.txt` from the same directory when `config.toml` is missing.
 - **Runtime patches**
   - **Force Maximum Brightness** (`maximum_brightness`) applies the game's maximum-brightness setting, including startup logos, the opening animation, and the Rush gauge.
@@ -55,6 +56,8 @@ framework/
 ├── aw/              Atomiswave board, flash, cartridge bus and arcade controls
 ├── rom/             Portable dump verification and first-launch preparation
 ├── runtime/         SH-4 execution, AICA, PVR, memory and other devices
+├── native/          Shared native routines registered by the game adapter
+├── netplay/         Optional UDP sessions, input prediction and rollback
 ├── audio/           SDL3 audio output
 ├── input/           SDL device discovery, hotplug, action mapping and binding capture
 ├── render/          Shared SDL window, graphics devices, presentation and UI

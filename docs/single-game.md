@@ -124,6 +124,13 @@ the entry points to a complete instruction inside it.
 - `game/main.cpp` passes `game::profile()` to `dream::boot::run_game`. Start with
   `dream::project::kProfile` in `game/game.cpp` and attach callbacks for this title's
   patch factories, native switch, arcade settings or sprite tags as needed.
+- The Tab menu always provides master volume. Register `audio_sources` to add
+  separate audio groups. Sprite filters require both `enable_sprite_tags` and
+  `capture_sprite_tags` and a compatible renderer. Patch and cheat menus appear
+  independently when the adapter supplies entries for them.
+- Keep reusable routines in [`framework/native/`](native-helpers.md). MS6 binds
+  guest addresses in `game/native/overrides.def` and supplies game-specific
+  arguments in `game/native/bindings.cpp`. Other games can omit these bindings.
 - `game/game.toml` defines the program, discovery hints, optional symbol file and
   relocations. Keep guest addresses, workarounds and assets specific to the title out
   of the shared launcher. Recheck the memory map and chip layout for each board variant.
