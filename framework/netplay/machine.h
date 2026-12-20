@@ -3,12 +3,18 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
+#include <vector>
 
+#include "netplay/adapter.h"
 #include "netplay/history.h"
 
 namespace dream {
 class System;
+namespace aica {
+class Aica;
+}
 namespace boot {
 struct GameProfile;
 }
@@ -16,13 +22,22 @@ struct GameProfile;
 
 namespace dream::netplay {
 
-// Positive buttons, plus a separate coin wire per cabinet seat.
-using Inputs = std::array<std::uint32_t, 2>;
-constexpr std::uint32_t coin = 1u << 16;
-struct Output {
-    std::uint64_t ta = 0, pcm = 0;
-    std::uint32_t draws = 0, samples = 0;
-    bool operator==(const Output&) const = default;
+// Presentation lives outside rollback state. All callbacks run on the simulation thread.
+struct OutputSink {
+    virtual ~OutputSink() = default;
+    virtual void draw(std::span<const std::uint32_t>, const std::uint32_t*,
+                      const std::uint8_t*) = 0;
+    virtual void begin(int frame, bool preview) = 0;
+    virtual void end() = 0;
+    // Opt in only when an unconfirmed step's output can be kept without replay.
+    virtual bool can_reuse(const Output&) const { return false; }
+    virtual void reused(int) {}
+    virtual void publish(bool preview) = 0;
+    virtual void confirm(int frame) = 0;
+    virtual void attach(aica::Aica& aica) = 0;
+    virtual void sample() = 0;
+    virtual std::uint32_t input() = 0;
+    virtual void pump() = 0;
 };
 
 struct Boot {
@@ -30,6 +45,10 @@ struct Boot {
     std::string replay;
     std::uint64_t rtc = 1770000000;
     unsigned first = 2400;
+    unsigned difficulty = 0;
+    Adapter adapter{};
+    std::vector<std::uint8_t> board;
+    OutputSink* sink = nullptr;
 };
 
 class Machine {
@@ -39,9 +58,13 @@ public:
     void start(const char* executable, const Boot&);
     System& system();
     Inputs recorded(unsigned vblank) const;
-    Output advance(int frame, Inputs);
-    Checkpoint::Image capture(Checkpoint::Scope scope = Checkpoint::Scope::Devices);
+    Output advance(int frame, Inputs, bool preview = false);
+    OutputSink* sink() const;
+    bool has_recording() const;
+    Checkpoint::Image capture(Checkpoint::Scope scope = Checkpoint::Scope::Devices,
+                              StepInfo* step = nullptr);
     void restore(Checkpoint::Image, Checkpoint::Scope scope = Checkpoint::Scope::Devices);
+    void restore_reused(int frame, Inputs keys, const ReusedStep&);
 
 private:
     struct Impl;

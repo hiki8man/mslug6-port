@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 
@@ -110,6 +111,108 @@ TEST_CASE("six-step history, previews, branch replacement and confirmed floor") 
     h.trim();
     CHECK_THROWS_AS(h.rewind(ids[0]), std::logic_error);
     CHECK(*h.rewind(new_id) == *stamp(10));
+}
+
+TEST_CASE("disconnect keeps only the confirmed branch") {
+    mem::DcMemory m;
+    History h(m);
+    h.reset(-1, stamp(0));
+    for (unsigned char i = 1; i <= 7; ++i) {
+        h.begin();
+        m.write8(0x8c001000, i);
+        h.commit(stamp(i));
+    }
+    CHECK_THROWS_AS(h.abandon_after(-1), std::logic_error);
+    CHECK(*h.abandon_after(0) == *stamp(1));
+    CHECK(h.current().frame == 0);
+    CHECK(m.read8(0x8c001000) == 1);
+    CHECK_THROWS_AS(h.abandon_after(1), std::logic_error);
+}
+
+Checkpoint::Image pads(const StepInfo& step) {
+    auto data = std::make_shared<Checkpoint::Buffer>(32769, 0x5a);
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto button = static_cast<std::uint16_t>(~step.keys[i]);
+        std::memcpy(data->data() + step.buttons[i], &button, sizeof(button));
+    }
+    return data;
+}
+
+TEST_CASE("unread correction only replaces affected pad pages and reissues the child's ticket") {
+    mem::DcMemory m;
+    for (const std::size_t first : {128u, 16380u}) {
+        History h(m);
+        StepInfo step{
+            {maple::kLeft, maple::kA}, {123, 456, 1, 735}, {true, true}, {first, first + 8}};
+        const auto original = pads(step);
+        const auto parent = h.reset(-1, original);
+        h.begin();
+        const auto old = h.commit(original, step);
+        const auto retained = h.retained_bytes();
+        h.begin();
+        m.write32(0x8c000100, 1234);
+        const auto abandoned = h.commit(original, step);
+        step.keys = {maple::kRight, maple::kB};
+        const auto result = h.reuse(parent, step.keys);
+        REQUIRE(result.has_value());
+        CHECK(result->output == step.output);
+        CHECK(*result->devices == *pads(step));
+        CHECK(m.read32(0x8c000100) == 0);
+        CHECK(h.current().frame == old.frame);
+        CHECK(h.current().serial != old.serial);
+        CHECK(h.retained_bytes() == retained + (first == 128 ? 16384 : 32768));
+        CHECK_THROWS_AS(h.rewind(old), std::logic_error);
+        CHECK_THROWS_AS(h.reuse(old, step.keys), std::logic_error);
+        CHECK_THROWS_AS(h.rewind(abandoned), std::logic_error);
+        // Another correction at the same origin must see the new button values.
+        step.keys[0] = maple::kUp;
+        const auto repeated = h.reuse(parent, step.keys);
+        REQUIRE(repeated.has_value());
+        CHECK(*repeated->devices == *pads(step));
+        CHECK(*h.rewind(parent) == *original);
+    }
+}
+
+TEST_CASE("first-step reuse checks consumption per seat and rejects special keys or load fences") {
+    mem::DcMemory m;
+    History h(m);
+    StepInfo step{{}, {}, {true, false}, {128, 136}};
+    const auto original = pads(step);
+    const auto parent = h.reset(-1, original);
+    CHECK_FALSE(h.reuse(parent, {maple::kA, 0}).has_value());
+    h.begin();
+    const auto child = h.commit(original, step);
+    CHECK_FALSE(h.reuse(parent, {}).has_value());
+    CHECK_FALSE(h.reuse(parent, {0, maple::kC}).has_value());
+    for (auto key : {coin, unsigned(maple::kStart), 1u << 14, 1u << 15, 1u << 24,
+                     unsigned(maple::kUp | maple::kDown), unsigned(maple::kLeft | maple::kRight)})
+        CHECK_FALSE(h.reuse(parent, {key, 0}).has_value());
+    for (auto gate : {Load::Begin, Load::Title, Load::End}) {
+        step.output.load = gate;
+        h.begin();
+        h.commit(original, step);
+        CHECK_FALSE(h.reuse(parent, {maple::kA, 0}).has_value());
+        CHECK_FALSE(h.reuse(child, {maple::kA, 0}).has_value());
+        h.rewind(child);
+    }
+    CHECK(h.reuse(parent, {maple::kA, 0}).has_value());
+}
+
+TEST_CASE("invalid or stale pad layout falls back without touching either seat") {
+    mem::DcMemory m;
+    History h(m);
+    StepInfo step{{}, {}, {true, true}, {128, 136}};
+    const auto original = pads(step);
+    const auto parent = h.reset(-1, original);
+    for (auto offset : {0u, 128u, 129u, 138u, 16383u, 32768u, 90000u}) {
+        step.buttons[1] = offset;
+        h.begin();
+        const auto child = h.commit(original, step);
+        CHECK_FALSE(h.reuse(parent, {maple::kA, maple::kB}).has_value());
+        CHECK(h.current() == child);
+        CHECK(*h.rewind(child) == *original);
+        h.rewind(parent);
+    }
 }
 
 TEST_CASE("runahead cannot exceed either player's input delay") {

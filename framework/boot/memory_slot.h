@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 
 #include "dream/runtime/checkpoint.h"
@@ -22,12 +23,15 @@ public:
                std::uint32_t next_pc, Checkpoint::Image source = {},
                Checkpoint::Scope scope = Checkpoint::Scope::Full);
     Checkpoint::Image image() const { return state_.image(); }
+    // Offsets in a freshly captured Devices image. Never part of the byte stream.
+    std::array<std::size_t, 2> button_offsets() const { return button_offsets_; }
     static std::uint64_t identity(const GameProfile& game);
     void restore(std::uint32_t& next_pc) const;
 
 private:
     Checkpoint state_;
     std::uint32_t next_pc_;
+    std::array<std::size_t, 2> button_offsets_{};
 };
 
 }  // namespace dream::boot

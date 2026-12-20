@@ -1,6 +1,7 @@
 #include "netplay/driver.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 
@@ -26,12 +27,19 @@ Driver::Driver(Machine& machine, UploadProbe probe, Observer observer)
     : machine_(machine),
       history_(machine.system().memory, std::move(probe)),
       observe_(std::move(observer)) {
+    const auto* disabled = std::getenv("DREAM_NETPLAY_DISABLE_REUSE");
+    allow_reuse_ = !disabled || *disabled != '1';
     history_.reset(-1, machine_.capture());
 }
 void Driver::confirm(int f) {
     if (f < confirmed_ || f > frame())
         throw std::logic_error("invalid confirmation frontier");
     confirmed_ = f;
+}
+
+void Driver::abandon() {
+    if (frame() != confirmed_)
+        machine_.restore(history_.abandon_after(confirmed_));
 }
 
 void Driver::boundary(GekkoSession& session) {
@@ -42,7 +50,7 @@ void Driver::boundary(GekkoSession& session) {
 }
 
 void Driver::process(GekkoGameEvent* const* events, int count) {
-    bool preview = false;
+    bool preview = false, blocked = false, forward = false;
     int ahead = 0;
     for (int i = 0; i < count; ++i) {
         const auto& event = *events[i];
@@ -72,9 +80,28 @@ void Driver::process(GekkoGameEvent* const* events, int count) {
                 if (load.speculative) {
                     if (id != history_.current())
                         throw std::logic_error("stale runahead state");
-                } else {
-                    machine_.restore(history_.rewind(id));
+                    break;
                 }
+                // Only consume a paired rollback LOAD + first ADVANCE. The
+                // following SAVE still publishes a fresh ticket to Gekko.
+                if (allow_reuse_ && !lockstep_ && !blocked && id.frame < frame() && i + 1 < count &&
+                    events[i + 1]->type == GekkoAdvanceEvent) {
+                    const auto& next = events[i + 1]->data.adv;
+                    if (next.rolling_back && !next.speculative && next.frame == id.frame + 1 &&
+                        next.input_len == sizeof(Inputs)) {
+                        Inputs keys{};
+                        std::memcpy(keys.data(), next.inputs, sizeof(keys));
+                        if (auto saved = history_.reuse(id, keys)) {
+                            machine_.restore_reused(next.frame, keys, *saved);
+                            ++reused_;
+                            ++i;
+                            if (observe_)
+                                observe_({next.frame, keys, saved->output, true});
+                            break;
+                        }
+                    }
+                }
+                machine_.restore(history_.rewind(id));
                 break;
             }
             case GekkoAdvanceEvent: {
@@ -87,12 +114,25 @@ void Driver::process(GekkoGameEvent* const* events, int count) {
                 if (preview) {
                     if (++ahead > 3)
                         throw std::logic_error("runahead limit exceeded");
-                    machine_.advance(adv.frame, keys);
-                    ++previews_;
+                    if (!blocked) {
+                        blocked = machine_.advance(adv.frame, keys, true).load != Load::None;
+                        ++previews_;
+                    }
                 } else {
-                    history_.begin();
+                    if (lockstep_ && adv.rolling_back)
+                        throw std::logic_error("rollback during synchronized load");
+                    if (!lockstep_)
+                        history_.begin();
                     const auto output = machine_.advance(adv.frame, keys);
-                    history_.commit(machine_.capture());
+                    if (lockstep_)
+                        history_.reset(adv.frame, machine_.capture());
+                    else {
+                        StepInfo info;
+                        auto devices = machine_.capture(Checkpoint::Scope::Devices, &info);
+                        history_.commit(std::move(devices), info);
+                    }
+                    blocked |= output.load != Load::None;
+                    forward |= !adv.rolling_back;
                     if (observe_)
                         observe_({adv.frame, keys, output, adv.rolling_back});
                 }
@@ -104,6 +144,10 @@ void Driver::process(GekkoGameEvent* const* events, int count) {
     }
     if (preview)
         machine_.restore(history_.discard());
+    // A held poll can replay several corrected frames. Publish only with
+    // the next forward step or the explicit flush at a confirmed fence.
+    if (forward && machine_.sink())
+        machine_.sink()->publish(preview && !blocked);
 }
 
 }  // namespace dream::netplay

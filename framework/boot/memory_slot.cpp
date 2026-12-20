@@ -54,6 +54,15 @@ MemorySlot::MemorySlot(BootMachine& m, aw::Machine& board, Patches& patches,
     for (auto* file : {&m.g1, &m.pvrdma, &m.dma_triggers, &m.bsc, &m.ubc, &m.cpg, &m.rtc})
         file->capture(state_);
     m.maple.capture(state_);
+    if (scope == Checkpoint::Scope::Devices && !state_.reading()) {
+        // keep() appends both complete ControllerState values in order. Earlier
+        // variable-size fields can move them between steps, even within one run.
+        using Pad = BootMachine::Pad;
+        static_assert(std::is_standard_layout_v<Pad> &&
+                      std::is_same_v<decltype(Pad::buttons), std::uint16_t>);
+        const auto first = state_.image()->size() + offsetof(Pad, buttons);
+        button_offsets_ = {first, first + sizeof(Pad)};
+    }
     state_.keep(m.pad_ptr->state, m.pad_b_ptr->state, m.replay_next);
     m.aica.capture(state_);
     m.aica_rtc->capture(state_);

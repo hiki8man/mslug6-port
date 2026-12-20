@@ -47,6 +47,49 @@ struct Devices {
         return data;
     }
 
+    bool correct_buttons(const StepInfo& step, Inputs corrected) {
+        // Only the original digital panel inputs verified through GetCondition.
+        // Coin, start, system switches and additional buttons always execute.
+        constexpr Word allowed = maple::kA | maple::kB | maple::kC | maple::kUp | maple::kDown |
+                                 maple::kLeft | maple::kRight;
+        constexpr Word lr = maple::kLeft | maple::kRight;
+        constexpr Word ud = maple::kUp | maple::kDown;
+        const auto& offsets = step.buttons;
+        using Buttons = std::uint16_t;
+        if (corrected == step.keys || offsets[0] >= offsets[1] ||
+            offsets[1] - offsets[0] < sizeof(Buttons))
+            return false;
+
+        // Validate both old latches before replacing either shared page.
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto old = step.keys[i], next = corrected[i];
+            if (((old | next) & ~allowed) || (old != next && !step.unread[i]) ||
+                (next & lr) == lr || (next & ud) == ud)
+                return false;
+            const auto off = offsets[i];
+            if (off >= size || sizeof(Buttons) > size - off || off % page > page - sizeof(Buttons))
+                return false;
+            Buttons stored;
+            std::memcpy(&stored, pages[off / page]->data() + off % page, sizeof(stored));
+            if (stored != static_cast<Buttons>(~old))
+                return false;
+        }
+
+        std::shared_ptr<Checkpoint::Buffer> copy;
+        for (unsigned i = 0; i < 2; ++i) {
+            if (step.keys[i] == corrected[i])
+                continue;
+            const auto off = offsets[i];
+            auto& dst = pages[off / page];
+            if (copy != dst) {
+                copy = std::make_shared<Checkpoint::Buffer>(*dst);
+                dst = copy;
+            }
+            const auto value = static_cast<Buttons>(~corrected[i]);
+            std::memcpy(copy->data() + off % page, &value, sizeof(value));
+        }
+        return true;
+    }
 };
 
 template <unsigned N>
@@ -64,6 +107,7 @@ struct Entry {
     // Undo data for the transition *into* this state.
     std::vector<Block<chunk>> raw;
     std::vector<Reference> references;
+    StepInfo step{};
 };
 }  // namespace
 
@@ -197,12 +241,15 @@ void History::begin() {
     Impl::active = impl_.get();
     impl_->memory.set_history_ram_flags(impl_->saved_ram.data());
 }
-Ticket History::commit(Checkpoint::Image devices) {
+Ticket History::commit(Checkpoint::Image devices, const StepInfo& step) {
     auto& h = *impl_;
     if (Impl::active != &h || !devices)
         throw std::logic_error("invalid rollback commit");
-    Entry next{
-        {++h.serial, current().frame + 1}, Devices(devices, &h.entries.back().devices), {}, {}};
+    Entry next{{++h.serial, current().frame + 1},
+               Devices(devices, &h.entries.back().devices),
+               {},
+               {},
+               step};
     h.finish(&next);
     h.entries.push_back(std::move(next));
     if (h.entries.size() > depth + 1) {
@@ -236,6 +283,34 @@ Checkpoint::Image History::rewind(Ticket target) {
         h.entries.pop_back();
     }
     return devices;
+}
+std::optional<ReusedStep> History::reuse(Ticket parent, Inputs corrected) {
+    auto& h = *impl_;
+    const auto found = std::find_if(h.entries.begin(), h.entries.end(),
+                                    [parent](const Entry& e) { return e.ticket == parent; });
+    if (Impl::active || found == h.entries.end())
+        throw std::logic_error("stale rollback handle");
+    auto child = found + 1;
+    if (child == h.entries.end() ||
+        std::any_of(child, h.entries.end(),
+                    [](const Entry& e) {
+                        return !e.step.buttons[0] || e.step.output.load != Load::None;
+                    }) ||
+        !child->devices.correct_buttons(child->step, corrected))
+        return std::nullopt;
+
+    // The first step's RAM undo data and unconfirmed audio are still exact.
+    // Undo only later steps, and invalidate tickets to the abandoned child.
+    child->step.keys = corrected;
+    child->ticket.serial = ++h.serial;
+    const auto output = child->step.output;
+    return ReusedStep{rewind(child->ticket), output};
+}
+Checkpoint::Image History::abandon_after(int confirmed) {
+    for (const auto& step : impl_->entries)
+        if (step.ticket.frame == confirmed)
+            return rewind(step.ticket);
+    throw std::logic_error("confirmed state no longer retained");
 }
 std::size_t History::references() const {
     std::size_t count = 0;
