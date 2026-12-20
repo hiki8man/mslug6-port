@@ -2,10 +2,11 @@
 if(DREAM_RENDERER AND (DREAM_NETPLAY OR (DREAM_WINDOWS_THUNK AND (DREAM_VULKAN_DX11 OR DREAM_XP_WINDOW))))
   find_package(SDL3 CONFIG REQUIRED GLOBAL)
 else()
-  find_package(SDL3 QUIET CONFIG)
+  find_package(SDL3 QUIET CONFIG GLOBAL)
 endif()
 
 add_subdirectory(runtime)
+add_subdirectory(native)
 if(DREAM_RENDERER AND SDL3_FOUND)
   add_subdirectory(input)
 endif()
