@@ -38,11 +38,22 @@ number. Rapid saves to the same slot can replace a waiting job. Saves to other
 slots stay queued. Normal exit, restart and renderer changes drain the queue.
 Wait for **Slot N saved to disk** before copying the file or terminating the process.
 
-The guest and renderer cache one matching machine and frame pair. Loading a
-different slot checks for a newer queued or in-flight snapshot before reading
-its disk file. Disk loads decompress synchronously. Opening the menu only needs
-file metadata. If writing fails, that slot's new snapshot stays in memory for
-this boot. An older successfully written file can still be loaded after restart.
+The offline window asks the worker to read, validate and decompress the current
+slot at startup and whenever the selection changes. Queued saves take priority.
+Rapid changes replace the pending read with the latest selection. Opening the
+menu only needs file metadata.
+
+The worker keeps up to two decoded machine and frame pairs within a combined
+96 MiB budget. The active restore state and pending writes have separate
+lifetimes and can share those buffers. The file cache checks size and modification
+time before reuse. Saving invalidates the old entry immediately. A newer save
+takes priority over any disk read already in progress.
+
+F8 reuses the active pair, picks up a pending save or waits for a matching read
+in progress. A cache miss still costs a full disk read and decompression. Files
+too large for the cache can be loaded on demand. If writing fails, the new
+snapshot stays in memory for this boot. An older successfully written file can
+still be loaded after restart.
 
 A save contains game data and is private to the player. Keep it out of Git and
 release packages. Use local files you trust. CRC32 detects accidental corruption
@@ -67,6 +78,17 @@ and does not authenticate a file.
 - Restore the guest-visible SRAM and flash. The battery image used by the normal
   NVRAM save path retains newer settings across a load. Subsequent board writes
   continue to update the persistent copy.
+
+### Restoring picture and sound
+
+When loading during play, the window presents the checked RGBA image while
+the guest restores the machine. Loading during pause keeps the paused display
+until play resumes. The first new draw replaces the saved picture.
+
+After a successful offline load, the SDL stream stays paused while the restored
+AICA produces three fresh blocks of 512 stereo frames, about 35 ms at 44.1 kHz.
+Playback then resumes at normal speed. Saving, ordinary pause and rollback
+netplay keep their existing audio behavior.
 
 ### File format and compatibility
 
@@ -111,6 +133,25 @@ host audio device. These local first-mission figures include that image.
 
 Capture timing excludes background compression and writing. Bigger internal
 resolutions and different filters can add to both file size and capture time.
+
+### Windowed load latency
+
+A separate x64 Direct3D 11 first-mission test measured the interval from the
+load request to the first presentation of the saved picture in the application.
+The figures exclude monitor latency. Each row compares eight baseline loads
+with sixteen loads using the new path.
+
+| Case | Previous median | New median | New median to finish restoring the machine |
+| --- | ---: | ---: | ---: |
+| Reload the active slot | 13.54 ms | 2.57 ms | 6.41 ms |
+| Alternate two saved slots | 119.28 ms | 2.65 ms | 6.11 ms |
+
+After a restart, the selected slot took 2.92 ms to display after prefetch.
+A first request for an uncached slot took 110.48 ms. These are individual
+measurements on the same machine. Across 36 loads, the initial audio samples
+matched the baseline and SDL reported zero underflow requests in the first
+eight VBlanks after each load. The test used SDL's dummy audio driver and
+did not measure a physical device.
 
 ## Future discussion – referencing immutable resources
 

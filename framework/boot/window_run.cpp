@@ -107,6 +107,7 @@ bool WindowRun::open(const BootProfile& profile) {
         live->window.set_arcade_input(live->imgui.take_arcade_input());
     }
 
+    store->prefetch_current();
     attach();
     return true;
 }

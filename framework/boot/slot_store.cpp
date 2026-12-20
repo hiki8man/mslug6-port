@@ -21,6 +21,7 @@ constexpr std::array<std::uint8_t, 8> kMagic{'A', 'W', 'S', 'T', 'A', 'T', 'E', 
 constexpr std::uint32_t kVersion = 1;
 constexpr std::uint32_t kMachineLimit = 64u << 20;
 constexpr std::uint32_t kVideoLimit = 128u << 20;
+constexpr std::size_t kCacheBudget = 96u << 20;
 
 void put(Header& header, unsigned offset, std::uint32_t value) {
     for (unsigned i = 0; i < 4; ++i)
@@ -110,7 +111,8 @@ bool valid_sizes(std::uint32_t raw, std::uint32_t packed, std::uint32_t limit) {
     return raw && raw <= limit && packed && packed <= mz_compressBound(raw);
 }
 
-SlotResult read_image(const fs::path& path, std::uint64_t identity, SlotImage& image) {
+SlotResult read_image(const fs::path& path, std::uint64_t identity, SlotImage& image,
+                      bool prefetch) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in)
         return !fs::exists(path) ? SlotResult::Empty : SlotResult::Failed;
@@ -130,6 +132,10 @@ SlotResult read_image(const fs::path& path, std::uint64_t identity, SlotImage& i
         !valid_sizes(video_size, video_packed, kVideoLimit) ||
         length != static_cast<std::streamoff>(header.size() + machine_packed + video_packed))
         return SlotResult::Failed;
+    // A valid but very large frame can still be loaded on demand. Don't
+    // allocate and inflate it twice when it cannot fit in the cache.
+    if (prefetch && machine_size + video_size > kCacheBudget)
+        return SlotResult::None;
     SlotBytes machine(machine_packed), video(video_packed);
     if (!in.read(reinterpret_cast<char*>(machine.data()), machine_packed) ||
         !in.read(reinterpret_cast<char*>(video.data()), video_packed) ||
@@ -186,9 +192,18 @@ bool SlotStore::select(unsigned number) {
         return false;
     current_ = number;
     selection_pending_ = true;
+    prefetch_ = number;
     selection_failed_ = false;
     ready_.notify_one();
     return true;
+}
+
+void SlotStore::prefetch_current() {
+    std::lock_guard lock(mutex_);
+    if (start_writer()) {
+        prefetch_ = current_;
+        ready_.notify_one();
+    }
 }
 
 SlotInfo SlotStore::info(unsigned number) {
@@ -221,6 +236,13 @@ bool SlotStore::save(unsigned number, SlotImage image) {
         queue_.push_back(number);
         entry.queued = true;
     }
+    ++entry.generation;
+    if (prefetch_ == number)
+        prefetch_ = 0;
+    for (auto& cached : cache_) {
+        if (cached.number == number)
+            cached = {};
+    }
     entry.image = std::move(image);
     entry.failed = false;
     entry.result = SlotResult::None;
@@ -247,28 +269,43 @@ void SlotStore::run() {
         bool selecting;
         {
             std::unique_lock lock(mutex_);
-            ready_.wait(lock, [&] { return closing_ || selection_pending_ || !queue_.empty(); });
+            ready_.wait(lock, [&] {
+                return closing_ || selection_pending_ || !queue_.empty() || prefetch_;
+            });
             selecting = std::exchange(selection_pending_, false);
             if (selecting) {
                 number = current_;
-            } else {
-                if (queue_.empty())
-                    return;
+            } else if (!queue_.empty()) {
                 number = queue_.front();
                 queue_.pop_front();
                 auto& entry = slots_[number - 1];
                 entry.queued = false;
                 image = entry.image;
+            } else {
+                // Never delay a queued save or start a speculative read at exit.
+                if (closing_)
+                    return;
+                reading_ = std::exchange(prefetch_, 0u);
+                lock.unlock();
+                read(reading_, image, true);
+                lock.lock();
+                reading_ = 0;
+                ready_.notify_all();
+                continue;
             }
         }
         bool saved = false;
+        Stamp written;
         try {
             if (selecting) {
                 saved = write_atomic(directory_ / "current", [number](std::ofstream& out) {
                     out.put(static_cast<char>('0' + number));
                 });
             } else {
-                saved = write_image(path(number), identity_, image);
+                const auto file = path(number);
+                saved = write_image(file, identity_, image);
+                if (saved)
+                    written = stamp(file);
             }
         } catch (const std::exception&) {
             // Report errors through poll(). Keep the last good file intact.
@@ -280,8 +317,10 @@ void SlotStore::run() {
             auto& entry = slots_[number - 1];
             // A newer snapshot may have arrived while this one was being compressed.
             if (!entry.queued) {
-                if (saved)
+                if (saved) {
+                    remember(number, written, image);
                     entry.image = {};
+                }
                 entry.failed = !saved;
                 entry.result = saved ? SlotResult::Saved : SlotResult::Failed;
             }
@@ -289,30 +328,100 @@ void SlotStore::run() {
     }
 }
 
-SlotResult SlotStore::load(unsigned number, SlotImage& image) {
-    if (!valid_slot(number))
-        return SlotResult::Failed;
-    {
+SlotStore::Stamp SlotStore::stamp(const fs::path& file) {
+    std::error_code ec;
+    const auto modified = fs::last_write_time(file, ec);
+    if (ec)
+        return {};
+    const auto size = fs::file_size(file, ec);
+    return ec ? Stamp{} : Stamp{modified, size};
+}
+
+// Called under mutex_. The active slot often shares both buffers with the cache.
+void SlotStore::remember(unsigned number, Stamp version, const SlotImage& image) {
+    const auto bytes = [](const SlotImage& item) {
+        return item.machine ? item.machine->size() + item.video->size() : std::size_t{0};
+    };
+    if (!version.size || bytes(image) > kCacheBudget || closing_)
+        return;
+    if (cache_[0].number != number && cache_[0].number)
+        cache_[1] = std::move(cache_[0]);
+    cache_[0] = {number, version, image};
+    if (cache_[1].number == number || bytes(cache_[1].image) > kCacheBudget - bytes(image))
+        cache_[1] = {};
+}
+
+SlotResult SlotStore::read(unsigned number, SlotImage& image, bool prefetch) {
+    try {
+        const auto file = path(number);
+        auto& entry = slots_[number - 1];
+        std::uint64_t generation;
+        {
+            std::unique_lock lock(mutex_);
+            if (!prefetch) {
+                // Join an active read, or claim a queued one immediately.
+                ready_.wait(lock, [&] { return reading_ != number || entry.image.machine; });
+                if (prefetch_ == number)
+                    prefetch_ = 0;
+            }
+            if (entry.image.machine) {
+                image = entry.image;
+                return SlotResult::Saved;
+            }
+            generation = entry.generation;
+        }
+
+        const auto before = stamp(file);
+        {
+            std::lock_guard lock(mutex_);
+            for (auto& cached : cache_) {
+                if (cached.number != number)
+                    continue;
+                if (cached.stamp != before) {
+                    cached = {};
+                    break;
+                }
+                image = cached.image;
+                if (&cached != &cache_[0])
+                    std::swap(cached, cache_[0]);
+                return SlotResult::Saved;
+            }
+        }
+        SlotImage decoded;
+        const auto result = read_image(file, identity_, decoded, prefetch);
+        const auto after = stamp(file);
         std::lock_guard lock(mutex_);
-        const auto& pending = slots_[number - 1].image;
-        if (pending.machine) {
-            image = pending;
+        if (generation != entry.generation) {
+            // A save overtook the disk read. Never republish the old bytes.
+            if (!entry.image.machine)
+                return SlotResult::Failed;
+            image = entry.image;
             return SlotResult::Saved;
         }
-    }
-    try {
-        return read_image(path(number), identity_, image);
+        if (result != SlotResult::Saved)
+            return result;
+        if (before != after)
+            return SlotResult::Failed;
+        if (!prefetch || current_ == number)
+            remember(number, after, decoded);
+        image = std::move(decoded);
+        return SlotResult::Saved;
     } catch (const std::exception&) {
         return SlotResult::Failed;
     }
+}
+
+SlotResult SlotStore::load(unsigned number, SlotImage& image) {
+    return valid_slot(number) ? read(number, image, false) : SlotResult::Failed;
 }
 
 void SlotStore::finish() {
     {
         std::lock_guard lock(mutex_);
         closing_ = true;
+        cache_ = {};
     }
-    ready_.notify_one();
+    ready_.notify_all();
     if (writer_.joinable())
         writer_.join();
 }

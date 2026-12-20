@@ -51,6 +51,9 @@ public:
 
     unsigned current() const { return current_.load(); }
     bool select(unsigned number);
+    // Warm the initial selection once the window opens. Later selections
+    // replace any outstanding request on the same background worker.
+    void prefetch_current();
     SlotInfo info(unsigned number);
     bool save(unsigned number, SlotImage image);
     SlotCompletion poll();
@@ -61,11 +64,31 @@ private:
     std::filesystem::path path(unsigned number) const;
     bool start_writer();
     void run();
+    SlotResult read(unsigned number, SlotImage& image, bool prefetch);
+
+    struct Stamp {
+        std::filesystem::file_time_type modified{};
+        std::uintmax_t size = 0;
+        bool operator==(const Stamp&) const = default;
+    };
+    struct Cached {
+        unsigned number = 0;
+        Stamp stamp;
+        SlotImage image;
+    };
+    static Stamp stamp(const std::filesystem::path& file);
+    void remember(unsigned number, Stamp stamp, const SlotImage& image);
+    // Only validated immutable bytes are shared. Restore actions and GPU
+    // resources stay on their respective threads.
+    std::array<Cached, 2> cache_{};
+    unsigned prefetch_ = 0;
+    unsigned reading_ = 0;
 
     struct Entry {
         // Shared with an in-flight write. Keep the newest image readable until
         // it reaches disk, including when the drive cannot accept a write.
         SlotImage image;
+        std::uint64_t generation = 0;
         bool queued = false;
         bool failed = false;
         SlotResult result = SlotResult::None;

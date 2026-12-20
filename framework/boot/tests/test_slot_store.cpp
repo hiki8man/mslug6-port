@@ -3,6 +3,7 @@
 #include <fstream>
 #include <span>
 #include <string>
+#include <thread>
 
 #include "boot/slot_store.h"
 #include "doctest.h"
@@ -125,6 +126,67 @@ TEST_CASE(
         std::ofstream(dir / "current", std::ios::binary) << invalid;
         CHECK(SlotStore(dir, kIdentity).current() == 1);
     }
+}
+
+TEST_CASE("state slots: two recently read pairs are reused and a third evicts the oldest") {
+    TestSlot file;
+    const auto dir = file.path.parent_path();
+    {
+        SlotStore writer(dir, kIdentity);
+        for (unsigned i = 1; i <= 3; ++i)
+            REQUIRE(writer.save(i, make_image(static_cast<std::uint8_t>(i))));
+    }
+    SlotStore store(dir, kIdentity);
+    store.prefetch_current();
+    SlotImage one, two, loaded;
+    REQUIRE(store.load(1, one) == SlotResult::Saved);
+    REQUIRE(store.load(2, two) == SlotResult::Saved);
+    REQUIRE(store.load(1, loaded) == SlotResult::Saved);
+    CHECK(loaded.machine == one.machine);
+    CHECK(loaded.video == one.video);
+    REQUIRE(store.load(3, loaded) == SlotResult::Saved);
+    REQUIRE(store.load(1, loaded) == SlotResult::Saved);
+    CHECK(loaded.machine == one.machine);
+    REQUIRE(store.load(2, loaded) == SlotResult::Saved);
+    CHECK(loaded.machine != two.machine);
+    CHECK(*loaded.machine == *two.machine);
+    CHECK(*loaded.video == *two.video);
+}
+
+TEST_CASE("state slots: a new save wins over prefetch and a changed disk file is rechecked") {
+    TestSlot file;
+    const auto dir = file.path.parent_path();
+    {
+        SlotStore writer(dir, kIdentity);
+        REQUIRE(writer.save(1, make_image(10)));
+    }
+    SlotStore store(dir, kIdentity);
+    store.prefetch_current();
+    const auto newer = make_image(11);
+    REQUIRE(store.save(1, newer));
+    SlotImage image;
+    REQUIRE(store.load(1, image) == SlotResult::Saved);
+    CHECK(image.machine == newer.machine);
+    CHECK(image.video == newer.video);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (store.info(1).kind == SlotInfo::Saving && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    REQUIRE(store.info(1).kind == SlotInfo::Disk);
+    REQUIRE(store.load(1, image) == SlotResult::Saved);
+    CHECK(image.machine == newer.machine);
+    const auto modified = fs::last_write_time(file.path);
+    {
+        SlotStore external(dir, kIdentity);
+        REQUIRE(external.save(1, make_image(12)));
+    }
+    fs::last_write_time(file.path, modified + std::chrono::seconds(5));
+    REQUIRE(store.load(1, image) == SlotResult::Saved);
+    CHECK(image.machine->front() == 12);
+    fs::resize_file(file.path, 32);
+    CHECK(store.load(1, image) == SlotResult::Failed);
+    CHECK(image.machine->front() == 12);
+    REQUIRE(fs::remove(file.path));
+    CHECK(store.load(1, image) == SlotResult::Empty);
 }
 
 TEST_CASE("state file: wrong version, wrong game and invalid lengths never replace the output") {
