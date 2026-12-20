@@ -6,7 +6,7 @@ target_include_directories(dream_gekko SYSTEM PUBLIC "${_gekko}/include"
 target_compile_definitions(dream_gekko PUBLIC GEKKONET_STATIC GEKKONET_NO_ASIO PRIVATE NOMINMAX)
 target_compile_options(dream_gekko PRIVATE /Zc:__cplusplus /utf-8)
 
-add_library(dream_netplay STATIC history.cpp machine.cpp driver.cpp)
+add_library(dream_netplay STATIC history.cpp machine.cpp driver.cpp compatibility.cpp)
 target_link_libraries(dream_netplay PUBLIC dream::boot dream::translator dream_gekko)
 if(TARGET dream_audio)
   target_link_libraries(dream_netplay PUBLIC dream::audio)

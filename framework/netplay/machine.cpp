@@ -28,6 +28,7 @@ SessionProfile::SessionProfile(const char* executable, const boot::GameProfile& 
     }
     if (result != boot::ParseResult::Ok)
         throw std::runtime_error("could not load game profile");
+    verify_session_data(game, profile.config, adapter.compatibility);
     // The window may read local controls and presentation preferences. The
     // simulated board never inherits personal NVRAM or local patch options.
     profile.config.atomiswave->flash_path.reset();

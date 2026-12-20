@@ -101,6 +101,15 @@ function(aw_add_game)
   set(_target "${AW_GAME_ID}_boot")
   if(DREAM_NETPLAY)
     # The offline entry with a P2P menu and the direct driver use one translation.
+    # Bind the adapter to the actual input of the translator. Never identify
+    # a build by the PE file, which includes linker timestamps and debug paths.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_payload}")
+    execute_process(
+      COMMAND "${Python3_EXECUTABLE}" -B -c
+        "import pathlib,sys,zlib; print(zlib.crc32(pathlib.Path(sys.argv[1]).read_bytes()))"
+        "${_payload}"
+      OUTPUT_VARIABLE _payload_crc OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    target_compile_definitions(aw_game_support PRIVATE AW_NETPLAY_PAYLOAD_CRC32=${_payload_crc}u)
     add_library(aw_translated OBJECT ${_units})
     target_link_libraries(aw_translated PRIVATE aw_game_support)
     dream_target_defaults(aw_translated)

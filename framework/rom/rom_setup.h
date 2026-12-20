@@ -22,6 +22,11 @@ struct Cartridge {
     std::string_view payload_filename;
 };
 
+// Check existing files without extracting, repairing or writing any user data.
+bool verify_prepared(const std::filesystem::path& cart_dir, const Cartridge& cart,
+                     const std::filesystem::path& payload, std::uint32_t payload_crc,
+                     std::string& error);
+
 // Prepare loose chips or a ZIP in <executable>/data for the linked cartridge.
 // The caller supplies the game configuration and receives the runtime data directory.
 bool prepare(const char* argv0, const Cartridge& cart, std::filesystem::path& data_dir);

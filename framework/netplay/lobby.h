@@ -19,7 +19,7 @@ struct LobbyState {
 // Once poll returns a room, its existing socket belongs to the match.
 class Lobby {
 public:
-    Lobby(const RoomOptions&, const Parameters&, const std::string& config);
+    Lobby(const RoomOptions&, const Parameters&, Compatibility);
     ~Lobby();
     const LobbyState& state() const;
     void set_rules(unsigned difficulty, bool blood, unsigned delay, unsigned ra);

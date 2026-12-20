@@ -459,6 +459,18 @@ bool valid_cartridge(const Cartridge& cart) {
 
 }  // namespace
 
+bool verify_prepared(const fs::path& cart_dir, const Cartridge& cart, const fs::path& payload,
+                     std::uint32_t payload_crc, std::string& error) {
+    std::uint32_t crc = 0;
+    std::uint64_t size = 0;
+    if (!valid_cartridge(cart) || !compute_file_crc32(payload, crc, size) ||
+        size != cart.payload_size || crc != payload_crc) {
+        error = "prepared program does not match the translated cartridge";
+        return false;
+    }
+    return verify_cart_chips(cart_dir, cart, error);
+}
+
 bool prepare(const char* argv0, const Cartridge& cart, std::filesystem::path& data_dir) {
     if (!valid_cartridge(cart)) {
         std::fprintf(stderr, "invalid cartridge description\n");

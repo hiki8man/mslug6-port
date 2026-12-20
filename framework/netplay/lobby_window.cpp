@@ -41,6 +41,14 @@ std::string explain(std::string_view what) {
                       : "请输入 IPv4 地址，端口范围为 1024–65535。";
         if (what == "cannot open UDP port")
             return tw ? "無法開啟 UDP 連接埠。" : "无法打开 UDP 端口。";
+        if (what == "netplay protocol mismatch")
+            return tw ? "雙方聯機協議版本不同。" : "双方联机协议版本不同。";
+        if (what == "simulation core or mode mismatch")
+            return tw ? "雙方模擬核心或執行模式不同。" : "双方模拟核心或运行模式不同。";
+        if (what == "game revision or cartridge mismatch")
+            return tw ? "雙方遊戲版本或卡帶資料不同。" : "双方游戏版本或卡带数据不同。";
+        if (what == "netplay rules or patches mismatch")
+            return tw ? "雙方聯機規則或補丁不同。" : "双方联机规则或补丁不同。";
         if (what == "build or session mismatch")
             return tw ? "雙方版本或設定不一致。" : "双方版本或设置不一致。";
     }
@@ -128,7 +136,7 @@ std::unique_ptr<Room> wait_for_room(boot::Live& live, LobbyView& view, const Boo
                     if (!view.host)
                         join_address(options, view.address);
                     p = {{view.delay, view.delay}, view.runahead};
-                    lobby = std::make_unique<Lobby>(options, p, start.config);
+                    lobby = std::make_unique<Lobby>(options, p, start.adapter.compatibility);
                     options.port = lobby->state().port;
                     view.page = LobbyPage::Room;
                     break;

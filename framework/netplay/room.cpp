@@ -4,8 +4,6 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
-#include <filesystem>
-#include <fstream>
 #include <random>
 #include <stdexcept>
 #include <thread>
@@ -44,14 +42,15 @@ struct Header {
     std::uint32_t tag, seq, code, from, to;
 };
 struct Hello {
-    std::uint64_t build, config, rtc;
+    Compatibility compatibility;
+    std::uint64_t rtc;
     std::uint32_t first, steps, level, delay, ra, rb, seat, paced;
     std::uint32_t blood, revision;
 };
 struct Offer {
     Header header;
     std::uint32_t seen;
-    std::uint64_t build, config;
+    Compatibility compatibility;
     std::uint32_t delay, ra, level, blood, ready, revision, rb, paced;
 };
 struct Point {
@@ -59,8 +58,8 @@ struct Point {
     std::int32_t frame;
     std::uint32_t kind;
 };
-static_assert(sizeof(Header) == 20 && sizeof(Hello) == 64 && sizeof(Point) == 40);
-static_assert(sizeof(Offer) == 72);
+static_assert(sizeof(Header) == 20 && sizeof(Hello) == 88 && sizeof(Point) == 40);
+static_assert(sizeof(Compatibility) == 40 && sizeof(Offer) == 96);
 void check(bool ok, const char* reason) {
     if (!ok)
         throw std::runtime_error(reason);
@@ -68,35 +67,6 @@ void check(bool ok, const char* reason) {
 unsigned room_ra(unsigned delay, unsigned ra) {
     check(delay <= 8 && ra <= 3, "invalid P2P settings");
     return std::min(delay, ra);
-}
-std::uint64_t sum(Bytes data, std::uint64_t h = 14695981039346656037ull) {
-    for (auto v : data) h = (h ^ v) * 1099511628211ull;
-    return h;
-}
-std::uint64_t file_id(const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::binary);
-    std::array<std::uint8_t, 16384> buf;
-    auto h = sum({});
-    while (file) {
-        file.read(reinterpret_cast<char*>(buf.data()), buf.size());
-        h = sum(Bytes(buf).first(static_cast<size_t>(file.gcount())), h);
-    }
-    check(file.eof() && !file.bad(), "cannot identify build or configuration");
-    return h;
-}
-std::uint64_t executable_id() {
-    std::wstring name(32768, 0);
-    auto n = GetModuleFileNameW(nullptr, name.data(), static_cast<DWORD>(name.size()));
-    check(n && n < name.size(), "cannot identify executable");
-    name.resize(n);
-    return file_id(name);
-}
-std::uint64_t build_id() {
-    static const auto id = executable_id();
-    return id;
-}
-std::uint64_t config_id(const std::string& path) {
-    return path.empty() ? build_id() : file_id(path);
 }
 }  // namespace
 
@@ -107,7 +77,7 @@ struct Room::Link {
     std::uint32_t local = std::random_device{}() | 1u, remote = 0, seq = 1;
     // Nonzero only for a room promoted from an interactive review.
     std::uint32_t revision = 0;
-    std::uint64_t reviewed_config = 0;
+    Compatibility reviewed_id{};
     Parameters reviewed{};
     bool left = false, timer = false;
     explicit Link(const RoomOptions& opt) : settings(opt) {
@@ -308,9 +278,9 @@ struct Lobby::Impl {
     std::uint32_t sent_ping = 0, last_pong = 0;
     Clock::time_point next_ping{}, sampled{};
 
-    Impl(const RoomOptions& o, const Parameters& params, const std::string& config)
+    Impl(const RoomOptions& o, const Parameters& params, Compatibility id)
         : room(new Room(o, true)), link(*room->link_), host(o.seat == 1) {
-        link.reviewed_config = config_id(config);
+        link.reviewed_id = id;
         link.revision = host ? 1 : 0;
         state.port = link.settings.port;
         if (host) {
@@ -353,8 +323,7 @@ struct Lobby::Impl {
     Offer offer(Code code, std::uint32_t to) const {
         return {{magic, serial, code, link.local, to},
                 seen,
-                build_id(),
-                link.reviewed_config,
+                link.reviewed_id,
                 state.delay,
                 state.ra,
                 state.difficulty,
@@ -381,8 +350,8 @@ struct Lobby::Impl {
         }
         if (h.to != link.local)
             return false;
-        check(p.build == build_id() && p.config == link.reviewed_config && p.rb == History::depth &&
-                  p.paced == static_cast<std::uint32_t>(link.settings.realtime),
+        require_compatible(link.reviewed_id, p.compatibility);
+        check(p.rb == History::depth && p.paced == static_cast<std::uint32_t>(link.settings.realtime),
               "build or session mismatch");
         check(p.delay <= 8 && p.ra <= 3 && p.ra <= p.delay && p.level >= 1 && p.level <= 8 &&
                   p.blood <= 1 && p.ready <= 1 && p.revision,
@@ -477,8 +446,8 @@ struct Lobby::Impl {
     }
 };
 
-Lobby::Lobby(const RoomOptions& o, const Parameters& p, const std::string& config)
-    : impl_(std::make_unique<Impl>(o, p, config)) {}
+Lobby::Lobby(const RoomOptions& o, const Parameters& p, Compatibility id)
+    : impl_(std::make_unique<Impl>(o, p, id)) {}
 Lobby::~Lobby() = default;
 const LobbyState& Lobby::state() const {
     return impl_->state;
@@ -583,8 +552,7 @@ void Room::negotiate(Boot& boot, Parameters& p, unsigned steps) {
         if (boot.sink)
             boot.sink->pump();
     };
-    const Hello mine{build_id(),
-                     config_id(boot.config),
+    const Hello mine{boot.adapter.compatibility,
                      o.fixed_clock ? boot.rtc : static_cast<std::uint64_t>(std::time(nullptr)),
                      boot.first,
                      steps,
@@ -597,16 +565,16 @@ void Room::negotiate(Boot& boot, Parameters& p, unsigned steps) {
                      o.blood,
                      l.revision};
     const auto peer = l.swap(mine, pump);
-    check(mine.build == peer.build && mine.config == peer.config && mine.first == peer.first &&
-              mine.steps == peer.steps && mine.rb == peer.rb && peer.seat == 3 - o.seat &&
-              mine.paced == peer.paced && mine.revision == peer.revision,
+    require_compatible(mine.compatibility, peer.compatibility);
+    check(mine.first == peer.first && mine.steps == peer.steps && mine.rb == peer.rb &&
+              peer.seat == 3 - o.seat && mine.paced == peer.paced && mine.revision == peer.revision,
           "build or session mismatch");
     const auto& owner = host ? mine : peer;
     check(
         owner.level >= 1 && owner.level <= 8 && owner.blood <= 1 && peer.ra <= 3 && peer.delay <= 8,
         "invalid peer settings");
     if (l.revision) {
-        check(mine.config == l.reviewed_config && mine.level == peer.level &&
+        check(mine.compatibility == l.reviewed_id && mine.level == peer.level &&
                   mine.blood == peer.blood && mine.delay == peer.delay && mine.ra == peer.ra,
               "settings changed after ready");
     } else {

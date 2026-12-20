@@ -111,11 +111,11 @@ to force replay for comparison. The session summary reports `reused`.
 
 ## Play from the lobby
 
-Each player prepares their own matching game data locally. Use identical
-copies of `mslug6_boot.exe` and the same game configuration on both PCs.
-The handshake compares both files, so mixing `mslug6_boot.exe` and
-`mslug6_lan.exe` fails this check. Personal controller, sound and display
-settings can differ.
+Each player prepares matching game data locally. Both players can compile
+their own copy of the same release. Install paths, TOML formatting, and
+personal controller, sound and display settings can differ. Use window
+builds on both PCs. Older builds that compare executable bytes need to
+be updated on both sides.
 
 1. Open **Tab → P2P Play**. The game pauses and keeps the current
    single-player picture visible behind the lobby.
@@ -173,9 +173,35 @@ no automatic NAT hole punching or relay. Use trusted peers. The protocol
 uses session identifiers, checksums and control retries over plain UDP
 without encryption or peer authentication.
 
+## Compatibility checks
+
+The lobby and direct IP sessions use the same compatibility record. The
+handshake compares protocol, simulation core, game and rules revisions,
+renderer/interpreter modes, translated program CRC32, cartridge identity
+and the ordered list of enabled session patches. Cartridge identity covers
+the game ID, entry and load/link addresses, region, payload layout, board
+key and each chip's offset, size and expected CRC. Local paths, comments,
+build timestamps and executable bytes do not enter the record.
+
+CMake records the CRC32 of the translation input when configuring the game.
+At session startup each peer checks the local program and cartridge chips
+against its build, without writing to personal board files. The cold-boot
+state comparison remains mandatory. These checks detect accidental
+incompatibilities. They do not authenticate either peer.
+
+When making incompatible changes, increment the relevant revision on the
+first build that requires the change.
+
+| Revision | When to increment |
+| --- | --- |
+| `Compatibility::protocol` | UDP messages or GekkoNet wire behavior changes |
+| `Compatibility::core` | CPU, device, timing or checkpoint semantics change |
+| `game_revision` in `game/netplay/load.cpp` | Game translation or native overrides change simulation behavior |
+| `rules_revision` in the same file | Board defaults, room rules or patch behavior change without changing patch names |
+
 ## Scripted direct IP sessions
 
-Use two copies of the same executable, configuration and prepared data.
+Use compatible builds and matching prepared game data.
 From the repository root, substitute the other PC's address on each side.
 The host plays 1P, the guest plays 2P. Both must pass `--ready` and
 agree on the start step, duration and pacing. These commands bypass the
@@ -279,6 +305,7 @@ and long waits by ear on real hardware.
 python -B framework/netplay/tests/lan.py build-net/game/mslug6_lan.exe --lag-ms 0 --ra 0
 python -B framework/netplay/tests/lan.py build-net/game/mslug6_lan.exe --lag-ms 24 --ra 2
 python -B framework/netplay/tests/lan.py build-netwin/game/mslug6_lan.exe --window --wait-ms 850 --lag-ms 43 --difficulty 8 --blood 0
+python -B framework/netplay/tests/lan.py build-a/game/mslug6_lan.exe --guest-executable build-b/game/mslug6_lan.exe --window --pulse --lag-ms 43 --require-rollback
 ```
 
 Pass the same `--replay-input FILE` to each check to exercise credit, start
@@ -288,8 +315,11 @@ unchanged. It checks the live region, language, HUD flags and host rules
 on both peers. It uses 127.0.0.1 and a fixed RTC. The
 window check uses hidden windows and SDL's dummy audio driver. It compares
 confirmed sound write counts and checks for queue underruns and drops.
-It cannot assess audible quality. Compare full state only within the same
-build. The window build includes sprite metadata in its checkpoints.
+It cannot assess audible quality. Use `--guest-executable` to test an
+independent build with a different local path and TOML layout. Add
+`--require-rollback` to require prediction corrections on both peers.
+Window builds include sprite metadata in their checkpoints, so both peers
+must use the same build mode.
 
 ## What the prototype established
 
@@ -330,8 +360,8 @@ extra visual delay as `(D − RA) × 16.7 ms`. This excludes game response,
 network stalls and display latency. RA leaves the input schedule and the
 six rollback slots intact. Sound follows confirmed events.
 
-1. **Connect.** Compare the protocol, executable and configuration identifiers,
-   pacing and RB. The initial state comparison after cold boot also checks
+1. **Connect.** Compare the compatibility record, pacing and RB.
+   The initial state comparison after cold boot also checks
    the result of preparing the board locally.
 2. **Review.** Show the host port, RTT, seats, readiness and room rules.
    The address appears only in the guest's join editor. Each host edit to

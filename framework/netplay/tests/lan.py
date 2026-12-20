@@ -11,6 +11,10 @@ from contextlib import ExitStack
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("executable", type=Path)
+    parser.add_argument("--guest-executable", type=Path,
+                        help="use a second independent build for seat 2")
+    parser.add_argument("--require-rollback", action="store_true",
+                        help="require both peers to correct at least one predicted step")
     parser.add_argument("--port", type=int, default=39800)
     parser.add_argument("--host-lag-ms", type=int)
     parser.add_argument("--lag-ms", type=int, default=24)
@@ -27,7 +31,7 @@ def main():
     parser.add_argument("--replay-input", type=Path)
     parser.add_argument("--pulse", action="store_true")
     args = parser.parse_args()
-    common = [str(args.executable.resolve()), "--ready", "--fixed-clock", "--start", str(args.start),
+    common = ["--ready", "--fixed-clock", "--start", str(args.start),
               "--steps", str(args.steps), "--ra", str(args.ra), "--port", str(args.port),
               "--lag-ms", str(args.lag_ms), "--d1", str(args.d1), "--d2", str(args.d2)]
     if args.replay_input:
@@ -39,8 +43,8 @@ def main():
     if args.window:
         common.append("--window")
     root = Path(__file__).resolve().parents[3]
-    # Byte-identical profiles point at different personal board files. Both
-    # peers must cold boot from a blank board and leave those files untouched.
+    # Local paths and TOML formatting must not affect compatibility. Both peers
+    # must cold boot from a blank board and leave their own files untouched.
     profile = (root / "game/game.toml").read_text(encoding="utf-8")
     profile = re.sub(r'^(path|cart|symbols) = "', r'\1 = "../../game/', profile, flags=re.M)
     profile, count = re.subn(r'^flash = ".*"$', 'flash = "aw_flash.bin"', profile, flags=re.M)
@@ -52,8 +56,12 @@ def main():
             for guest in (False, True):
                 work = Path(temp) / ("guest" if guest else "host")
                 work.mkdir()
-                (work / "game.toml").write_text(profile, encoding="utf-8")
-                board = work / "aw_flash.bin"
+                filename = "guest_flash.bin" if guest else "aw_flash.bin"
+                local_profile = profile.replace("aw_flash.bin", filename)
+                if guest:
+                    local_profile = "# Seat 2\n" + local_profile.replace("../../game/", "../.././game/")
+                (work / "game.toml").write_text(local_profile, encoding="utf-8")
+                board = work / filename
                 for sram in (False, True):
                     data = bytearray([0 if sram else 255]) * 131072
                     data[-1] = 9 if guest else 7
@@ -68,7 +76,8 @@ def main():
                     extra += ["--lag-ms", str(args.host_lag_ms)]
                 if not guest and args.blood is not None:
                     extra += ["--blood", str(args.blood)]
-                cmd = common + extra + ["--config", "game.toml"]
+                exe = args.guest_executable if guest and args.guest_executable else args.executable
+                cmd = [str(exe.resolve()), *common, *extra, "--config", "game.toml"]
                 env = dict(os.environ, SDL_AUDIO_DRIVER="dummy", SDL_AUDIODRIVER="dummy",
                            DREAM_LAN_HIDDEN="1")
                 jobs.append((subprocess.Popen(cmd, cwd=work, stdout=log, stderr=subprocess.STDOUT, env=env), log))
@@ -122,12 +131,18 @@ def main():
         assert a["confirmed"] == b["confirmed"] == str(args.steps)
         for key in ("inputs", "TA", "PCM", "state", "nvram", "barriers", "lockstep"):
             assert a[key] == b[key], key
+        if args.require_rollback:
+            for peer in (a, b):
+                assert int(peer["rollbacks"]) > 0 and 0 < int(peer["depth"]) <= 6, peer
         if args.audio or args.window:
             for peer in (a, b):
                 assert peer["confirmed_audio"] == peer["played"] == str(args.steps)
                 assert peer["underflows"] == peer["dropped"] == "0"
                 if args.window:
-                    assert 0 < int(peer["shown"]) <= int(peer["published"]) <= args.steps + 1
+                    # Each load boundary and the final drain can flush one
+                    # corrected picture in addition to normal forward steps.
+                    limit = args.steps + int(peer["barriers"]) + 1
+                    assert 0 < int(peer["shown"]) <= int(peer["published"]) <= limit
                     assert int(peer["shown"]) + int(peer["replaced"]) == int(peer["published"])
                     assert peer["decoded"] == "0"  # Present the selected GPU buffer directly.
             assert a["writes"] == b["writes"]

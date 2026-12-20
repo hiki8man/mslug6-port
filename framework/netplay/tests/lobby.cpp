@@ -6,12 +6,62 @@
 #include <random>
 #include <thread>
 
+#include "boot/boot.h"
+#include "rom/rom_setup.h"
+
 #include "doctest.h"
 
 namespace dream::netplay {
 namespace {
 
 using namespace std::chrono_literals;
+
+constexpr Compatibility test_id{2, 1, 1, 1, 0x12345678, 1, 456, 789};
+
+TEST_CASE("compatibility ignores paths and formatting but preserves game and patch identity") {
+    rom::ChipSpec chips[] = {{{"chip", 0, 4096}, 1234}};
+    const rom::Cartridge cart{chips, 1, 8, 256, "game.bin"};
+    boot::GameProfile game{};
+    game.id = "example";
+    game.cartridge = &cart;
+    game.embedded_config = "[game]\nid='example'\ntitle='Test'\nregion='JP'\n"
+                           "[binary]\npath='test.bin'\nload_address=0x8C010000\nentry=0x8C010000\n"
+                           "[atomiswave]\ncart='local/cart'\n";
+    static constexpr std::string_view patches[] = {"a", "bc"};
+    auto identify = [&] { return linked_compatibility(game, 1, 1, 42, patches); };
+    const auto id = identify();
+    game.embedded_config = "# second installation\n[game]\nid = 'example'\ntitle='Title'\n"
+                           "region = 'JP'\n[binary]\npath='other.bin'\nentry=0x8c010000\n"
+                           "load_address=0x8c010000\n[atomiswave]\ncart='data/cart'\n";
+    CHECK(identify() == id);
+    constexpr std::string_view other[] = {"ab", "c"};
+    CHECK(linked_compatibility(game, 1, 1, 42, other).patches != id.patches);
+    ++chips[0].expected_crc;
+    CHECK(identify().cartridge != id.cartridge);
+    --chips[0].expected_crc;
+    game.embedded_config = "[game]\nid='example'\ntitle='Test'\nregion='US'\n"
+                           "[binary]\npath='test.bin'\nload_address=0x8C010000\nentry=0x8C010000\n"
+                           "[atomiswave]\ncart='local/cart'\n";
+    CHECK(identify().cartridge != id.cartridge);
+}
+
+TEST_CASE("netplay checks every compatibility field independently") {
+    CHECK_NOTHROW(require_compatible(test_id, test_id));
+    CHECK_THROWS_WITH(require_compatible({}, {}), "game revision or cartridge mismatch");
+    auto reject = [](auto field, const char* reason) {
+        auto peer = test_id;
+        ++(peer.*field);
+        CHECK_THROWS_WITH(require_compatible(test_id, peer), reason);
+    };
+    reject(&Compatibility::protocol, "netplay protocol mismatch");
+    reject(&Compatibility::core, "simulation core or mode mismatch");
+    reject(&Compatibility::mode, "simulation core or mode mismatch");
+    reject(&Compatibility::game, "game revision or cartridge mismatch");
+    reject(&Compatibility::program_crc, "game revision or cartridge mismatch");
+    reject(&Compatibility::cartridge, "game revision or cartridge mismatch");
+    reject(&Compatibility::rules, "netplay rules or patches mismatch");
+    reject(&Compatibility::patches, "netplay rules or patches mismatch");
+}
 
 template <typename Poll>
 bool until(Poll poll) {
@@ -28,19 +78,19 @@ TEST_CASE("LAN host falls back from a busy port and releases its match socket on
     RoomOptions one;
     CHECK(one.port == 10086);
     one.seat = 1;
-    Lobby occupied(one, {}, "");
+    Lobby occupied(one, {}, test_id);
     // The default port may already be in use outside this test.
     one.port = occupied.state().port;
     REQUIRE(one.port != 0);
     {
-        Lobby host(one, {}, "");
+        Lobby host(one, {}, test_id);
         REQUIRE(host.state().port != 0);
         REQUIRE(host.state().port != one.port);
         auto two = one;
         two.seat = 2;
         two.peer = "127.0.0.1";
         two.port = host.state().port;
-        Lobby guest(two, {}, "");
+        Lobby guest(two, {}, test_id);
         REQUIRE(until([&] {
             occupied.poll();
             host.poll(12);
@@ -68,7 +118,7 @@ TEST_CASE("LAN host falls back from a busy port and releases its match socket on
                           "peer left");
         one.port = two.port;
     }
-    Lobby reopened(one, {}, "");
+    Lobby reopened(one, {}, test_id);
     CHECK(reopened.state().port == one.port);
     CHECK_FALSE(reopened.state().connected);
 }
@@ -81,12 +131,12 @@ TEST_CASE("P2P lobby reviews host settings before promoting its socket") {
     two.seat = 2;
     two.peer = "127.0.0.1";
     Parameters d1{{3, 0}, 3}, d2{{0, 0}, 0};
-    Lobby host(one, d1, "");
+    Lobby host(one, d1, test_id);
     two.port = host.state().port;
     host.ready(true);
     CHECK_FALSE(host.state().local_ready);
     CHECK_FALSE(host.state().rtt_ms.has_value());
-    auto guest = std::make_unique<Lobby>(two, d2, "");
+    auto guest = std::make_unique<Lobby>(two, d2, test_id);
     CHECK_FALSE(guest->state().rtt_ms.has_value());
     auto review = [&] {
         REQUIRE_FALSE(host.poll());
@@ -223,6 +273,7 @@ TEST_CASE("P2P lobby reviews host settings before promoting its socket") {
         }));
         REQUIRE(a->session() == b->session());
         Boot first, second;
+        first.adapter.compatibility = second.adapter.compatibility = test_id;
         first.config.clear();
         second.config.clear();
         // Both callers still have their original, different defaults. The
@@ -267,18 +318,29 @@ TEST_CASE("P2P lobby reviews host settings before promoting its socket") {
     }
 }
 
-TEST_CASE("LAN lobby rejects incompatible pacing, then accepts a new guest on the same port") {
+TEST_CASE("LAN lobby rejects incompatible rules or pacing and reuses the port") {
     RoomOptions one;
     one.seat = 1;
     one.port = 20000 + std::random_device{}() % 18000;
     auto two = one;
     two.seat = 2;
     two.peer = "127.0.0.1";
-    Lobby host(one, {}, "");
+    Lobby host(one, {}, test_id);
     two.port = host.state().port;
+    {
+        auto stale = test_id;
+        ++stale.rules;
+        Lobby mismatch(two, {}, stale);
+        CHECK_THROWS_WITH(until([&] {
+                              host.poll();
+                              return !!mismatch.poll();
+                          }),
+                          "netplay rules or patches mismatch");
+        CHECK_FALSE(host.state().connected);
+    }
     two.realtime = true;
     {
-        Lobby mismatch(two, {}, "");
+        Lobby mismatch(two, {}, test_id);
         CHECK_THROWS_WITH(until([&] {
                               host.poll();
                               return !!mismatch.poll();
@@ -287,7 +349,7 @@ TEST_CASE("LAN lobby rejects incompatible pacing, then accepts a new guest on th
         CHECK_FALSE(host.state().connected);
     }
     two.realtime = false;
-    Lobby guest(two, {}, "");
+    Lobby guest(two, {}, test_id);
     REQUIRE(until([&] {
         host.poll();
         guest.poll();
@@ -309,18 +371,23 @@ TEST_CASE("direct LAN rematches use a new session and validate before applying h
     two.difficulty = 8;
     two.blood = false;
     std::uint64_t previous = 0;
-    for (const bool compatible : {false, true}) {
+    for (const int attempt : {0, 1, 2}) {
         Room host(one), guest(two);
         Boot first, second;
+        first.adapter.compatibility = second.adapter.compatibility = test_id;
+        if (attempt == 0)
+            ++second.adapter.compatibility.program_crc;
         first.config.clear();
         second.config.clear();
         second.rtc = 123;
         Parameters d1{{4, 0}, 3}, d2{{0, 2}, 1};
         auto join = std::async(std::launch::async,
-                               [&] { guest.negotiate(second, d2, compatible ? 60 : 61); });
-        if (!compatible) {
-            CHECK_THROWS_WITH(host.negotiate(first, d1, 60), "build or session mismatch");
-            CHECK_THROWS_WITH(join.get(), "build or session mismatch");
+                               [&] { guest.negotiate(second, d2, attempt == 1 ? 61 : 60); });
+        if (attempt != 2) {
+            const char* reason = attempt == 0 ? "game revision or cartridge mismatch"
+                                              : "build or session mismatch";
+            CHECK_THROWS_WITH(host.negotiate(first, d1, 60), reason);
+            CHECK_THROWS_WITH(join.get(), reason);
             CHECK(second.rtc == 123);
             CHECK(second.difficulty == 0);
         } else {

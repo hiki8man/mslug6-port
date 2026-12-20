@@ -3,6 +3,7 @@
 
 #include "dream/runtime/system.h"
 
+#include "aw_project.h"
 #include "game/hooks/runtime.h"
 #include "game/netplay/profile.h"
 
@@ -106,6 +107,17 @@ dream::netplay::UploadProbe uploads(dream::System& sys) {
 }
 
 dream::netplay::Adapter netplay_adapter() {
-    return {take_load, set_rules, safe_pause, kSessionPatches};
+    // Bump independently for translated program changes and match rule changes.
+    constexpr std::uint32_t game_revision = 1;
+    constexpr std::uint32_t rules_revision = 1;
+#ifdef AW_NETPLAY_PAYLOAD_CRC32
+    constexpr std::uint32_t program_crc = AW_NETPLAY_PAYLOAD_CRC32;
+#else
+    // Source-only CI compiles the adapter without a linkable game.
+    constexpr std::uint32_t program_crc = 0;
+#endif
+    const auto id = dream::netplay::linked_compatibility(
+        dream::project::kProfile, game_revision, rules_revision, program_crc, kSessionPatches);
+    return {take_load, set_rules, safe_pause, kSessionPatches, id};
 }
 }  // namespace game
