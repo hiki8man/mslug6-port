@@ -95,8 +95,20 @@ enum : std::uint32_t { DRV_BUSY = 0, DRV_PAUSE = 1, DRV_STANDBY = 2, DRV_PLAY = 
 
 }  // namespace
 
-Bios::Bios(System& sys) : sys_(sys), flash_(sys.memory.flash()) {
+Bios::Bios(System& sys) : sys_(sys) {
     gd_event_ = sys_.sched.add("gdrom-hle", [this](std::uint64_t, std::uint64_t) { gd_tick(); });
+}
+
+void Bios::use_atomiswave() {
+    sys_.memory.use_atomiswave(
+        [language = lang_, region = region_, broadcast = broadcast_](std::uint8_t* dst) {
+            Flash(dst).format(language, region, broadcast);
+        });
+}
+
+Flash& Bios::flash() {
+    flash_ = Flash(sys_.memory.flash());
+    return flash_;
 }
 
 Bios::~Bios() {
@@ -111,9 +123,10 @@ void Bios::install() {
         sh4::register_functions(kHooks, sizeof kHooks / sizeof kHooks[0]);
         registered = true;
     }
-    if (std::memcmp(sys_.memory.flash() + 0x1A005, "Dreamcast  ", 11) != 0)
-        flash_.format(lang_, region_, broadcast_);
     auto& m = sys_.memory;
+    if ((!m.atomiswave() || m.has_flash()) &&
+        std::memcmp(m.flash() + 0x1A005, "Dreamcast  ", 11) != 0)
+        flash().format(lang_, region_, broadcast_);
     m.write32(kVecSystem, kHookSystem);
     m.write32(kVecFont, kHookFont);
     m.write32(kVecFlash, kHookFlash);
@@ -202,8 +215,18 @@ void Bios::sys_system(sh4::Ctx& c, ::dream::Memory& m) {
     switch (c.r[7]) {
         case 0: {  // SYSINFO_INIT: id (8 bytes at flash 0x1A056) + properties (5 at 0x1A000)
             std::uint8_t data[24] = {};
-            for (unsigned i = 0; i < 8; ++i) data[i] = flash_.read8(0x1A056 + i);
-            for (unsigned i = 0; i < 5; ++i) data[8 + i] = flash_.read8(0x1A000 + i);
+            if (sys_.memory.atomiswave() && !sys_.memory.has_flash()) {
+                // Default console ID and factory digits produced by Flash::format.
+                std::memset(data, 0xFF, 8);
+                data[8] = data[9] = '0';
+                data[10] = static_cast<std::uint8_t>('0' + static_cast<unsigned>(region_));
+                data[11] = static_cast<std::uint8_t>('0' + static_cast<unsigned>(lang_));
+                data[12] = static_cast<std::uint8_t>('0' + static_cast<unsigned>(broadcast_));
+            } else {
+                auto& f = flash();
+                for (unsigned i = 0; i < 8; ++i) data[i] = f.read8(0x1A056 + i);
+                for (unsigned i = 0; i < 5; ++i) data[8 + i] = f.read8(0x1A000 + i);
+            }
             for (unsigned i = 0; i < 24; ++i) m.write8(kSysInfoBlock + i, data[i]);
             c.r[0] = 0;
             break;
@@ -259,14 +282,14 @@ void Bios::sys_flashrom(sh4::Ctx& c, ::dream::Memory& m) {
             break;
         }
         case 1: {  // FLASHROM_READ: r4 offset, r5 dest, r6 size
-            for (std::uint32_t i = 0; i < c.r[6]; ++i)
-                m.write8(c.r[5] + i, flash_.read8(c.r[4] + i));
+            auto& f = flash();
+            for (std::uint32_t i = 0; i < c.r[6]; ++i) m.write8(c.r[5] + i, f.read8(c.r[4] + i));
             c.r[0] = 0;
             break;
         }
         case 2: {  // FLASHROM_WRITE: r4 offset, r5 src, r6 size; returns bytes written
-            for (std::uint32_t i = 0; i < c.r[6]; ++i)
-                flash_.program8(c.r[4] + i, m.read8(c.r[5] + i));
+            auto& f = flash();
+            for (std::uint32_t i = 0; i < c.r[6]; ++i) f.program8(c.r[4] + i, m.read8(c.r[5] + i));
             c.r[0] = c.r[6];
             break;
         }
@@ -275,7 +298,7 @@ void Bios::sys_flashrom(sh4::Ctx& c, ::dream::Memory& m) {
             c.r[0] = 0xFFFFFFFFu;
             for (unsigned p = 0; p < Flash::Count; ++p) {
                 if (Flash::partition(p, off, size) && c.r[4] >= off && c.r[4] < off + size) {
-                    flash_.erase_partition(p);
+                    flash().erase_partition(p);
                     c.r[0] = 0;
                 }
             }

@@ -26,6 +26,20 @@ Virtual address `a`; physical `a & 0x1FFFFFFF`; area = physical bits 28:26.
 | 0xF6000000–0xF7FFFFFF | UTLB address and data arrays | 64 entries, entry n at offset n << 8; used only to translate store-queue flushes |
 | 0xFF000000+ | CCN MMUCR (0xFF000010), QACR0/1 (0xFF000038/3C) and CCR handled here; other modules via `map_p4` | TMU, INTC, DMAC, SCIF arrive with WP2.2/2.6 |
 
+## Atomiswave console memory
+
+An AW boot uses the board's mapped flash and SRAM. Ordinary operation leaves
+the separate Dreamcast 2 MiB BIOS and 128 KiB flash unallocated. SYSINFO
+can return the default locale and machine data without creating a flash
+image. An explicit image, a non-default legacy save or a service that needs
+the underlying storage can activate the corresponding bank.
+
+Rollback checkpoints store a one-byte presence mask followed by the active
+console banks. Restoring a checkpoint also restores which banks are visible.
+An unexpected store to an absent bank fails the next rollback capture.
+Board flash and SRAM retain their own state. Full save slots keep both
+legacy fields, generating default bytes for inactive banks during capture.
+
 ## Store queues
 
 `sq_write32` fills the selected queue; `sq_flush(a)` (emitted for `PREF @Rn` when Rn is in the SQ

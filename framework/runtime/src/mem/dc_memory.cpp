@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <stdexcept>
 #include <type_traits>
 
 #include "dream/runtime/checkpoint.h"
@@ -53,6 +54,64 @@ void Utlb::capture(Checkpoint& slot) {
     slot.remember(g_utlb_last_hit, hit);
 }
 
+void DcMemory::capture_console(Checkpoint& slot) {
+    if (!atomiswave()) {
+        slot.bytes(bios(), kBiosSize);
+        slot.bytes(flash(), kFlashSize);
+        return;
+    }
+
+    const bool full = slot.scope() == Checkpoint::Scope::Full;
+    std::uint8_t active = kConsoleBios | kConsoleFlash;
+    if (!full) {
+        // No exception across the guest stack. Fail at the next history boundary
+        // if a title tried to store into a missing console image.
+        if (unexpected_console_write_)
+            throw std::runtime_error("unexpected write to an unmapped console image on Atomiswave");
+        // A first FLASHROM call may materialize the console flash during play.
+        // Rewinding past it must hide the bank again, even on repeated restores.
+        active = slot.value(console_images_);
+        slot.require((active & ~(kConsoleBios | kConsoleFlash)) == 0);
+        slot.on_restore([this, active] { console_images_ &= active; });
+    }
+
+    // Full disk slots keep the exact legacy layout. Missing banks are generated
+    // only in the output image. A non-default legacy field enables its backing
+    // on restore, with any existing pointers kept stable.
+    if (active & kConsoleBios) {
+        slot.generated_bytes(
+            kBiosSize,
+            [this](std::uint8_t* dst) {
+                if (has_bios())
+                    std::memcpy(dst, bios_.get(), kBiosSize);
+            },
+            [this, full](const std::uint8_t* src) {
+                if (!full || has_bios() ||
+                    std::any_of(src, src + kBiosSize, [](auto b) { return b != 0; }))
+                    std::memcpy(bios(), src, kBiosSize);
+            });
+    }
+    if (active & kConsoleFlash) {
+        slot.generated_bytes(
+            kFlashSize,
+            [this](std::uint8_t* dst) {
+                if (has_flash())
+                    std::memcpy(dst, flash_.get(), kFlashSize);
+                else
+                    format_flash_(dst);
+            },
+            [this, full](const std::uint8_t* src) {
+                if (full && !has_flash()) {
+                    auto blank = std::make_unique<std::uint8_t[]>(kFlashSize);
+                    format_flash_(blank.get());
+                    if (std::memcmp(blank.get(), src, kFlashSize) == 0)
+                        return;
+                }
+                std::memcpy(flash(), src, kFlashSize);
+            });
+    }
+}
+
 void DcMemory::capture(Checkpoint& slot) {
     // Restore in place. The SH-4 fast path, sound chips and BIOS hold addresses in these banks.
     if (slot.scope() == Checkpoint::Scope::Full) {
@@ -60,8 +119,7 @@ void DcMemory::capture(Checkpoint& slot) {
         slot.bytes(vram_.get(), kVramSize);
         slot.bytes(aram_.get(), kAramSize);
     }
-    slot.bytes(bios_.get(), kBiosSize);
-    slot.bytes(flash_.get(), kFlashSize);
+    capture_console(slot);
     slot.bytes(ocram_.get(), kOcramSize);
     slot.bytes(sq_, sizeof sq_);
     slot.bytes(qacr_, sizeof qacr_);
@@ -192,14 +250,38 @@ DcMemory::DcMemory()
     : ram_(new std::uint8_t[kRamSize]()),
       vram_(new std::uint8_t[kVramSize]()),
       aram_(new std::uint8_t[kAramSize]()),
-      bios_(new std::uint8_t[kBiosSize]()),
-      flash_(new std::uint8_t[kFlashSize]()),
       ocram_(new std::uint8_t[kOcramSize]()) {
     const char* watch = std::getenv("DREAM_MEM_WATCH");
     if (!watch || !*watch) {
         fast_ram_read_ = ram_.get();
         fast_ram_write_ = ram_.get();
     }
+}
+
+void DcMemory::use_atomiswave(std::function<void(std::uint8_t*)> format_flash) {
+    format_flash_ = std::move(format_flash);
+}
+
+std::uint8_t* DcMemory::bios() {
+    if (!has_bios()) {
+        if (!bios_)
+            bios_ = std::make_unique<std::uint8_t[]>(kBiosSize);
+        else
+            std::memset(bios_.get(), 0, kBiosSize);
+        console_images_ |= kConsoleBios;
+    }
+    return bios_.get();
+}
+
+std::uint8_t* DcMemory::flash() {
+    if (!has_flash()) {
+        if (!flash_)
+            flash_ = std::make_unique<std::uint8_t[]>(kFlashSize);
+        if (atomiswave())
+            format_flash_(flash_.get());
+        console_images_ |= kConsoleFlash;
+    }
+    return flash_.get();
 }
 
 void DcMemory::map_mmio(std::uint32_t lo, std::uint32_t hi, MmioHandler* h) {
@@ -279,14 +361,19 @@ DcMemory::Target DcMemory::resolve(std::uint32_t a, unsigned size, bool write) {
                     return t;
                 }
             }
+            if (off < 0x00400000u && atomiswave() &&
+                !(off < kBiosSize ? has_bios() : has_flash())) {
+                unexpected_console_write_ |= write;
+                break;  // go through the ordinary unmapped access log
+            }
             if (off < 0x00200000u) {
                 t.kind = Target::kBytes;
-                t.bytes = bios_.get() + off;
+                t.bytes = bios() + off;
                 return t;
             }
             if (off < 0x00400000u) {
                 t.kind = Target::kBytes;
-                t.bytes = flash_.get() + (off & (kFlashSize - 1));
+                t.bytes = flash() + (off & (kFlashSize - 1));
                 return t;
             }
             if (off >= 0x00800000u && off < 0x01000000u) {

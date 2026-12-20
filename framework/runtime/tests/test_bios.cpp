@@ -1,5 +1,6 @@
 #include <cstring>
 
+#include "dream/runtime/checkpoint.h"
 #include "dream/runtime/hle/bios.h"
 #include "dream/runtime/sh4/abi.h"
 #include "dream/runtime/sh4/ops.h"
@@ -8,6 +9,106 @@
 
 using namespace dream;
 using hle::Bios;
+
+TEST_CASE("bios: Atomiswave SYSINFO and disk fields match the legacy console defaults") {
+    System aw;
+    Bios bios(aw);
+    bios.set_locale(hle::Language::German, hle::Region::Europe, hle::Broadcast::Pal);
+    bios.use_atomiswave();
+    bios.setup_boot(0x8C010000);
+    auto& m = aw.memory;
+    CHECK_FALSE(m.has_bios());
+    CHECK_FALSE(m.has_flash());
+    std::uint8_t expected[24]{};
+    std::memset(expected, 0xFF, 8);
+    std::memcpy(expected + 8, "00221", 5);
+    for (unsigned i = 0; i < sizeof(expected); ++i)
+        CHECK(m.read8(Bios::kSysInfoBlock + i) == expected[i]);
+
+    Checkpoint saved;
+    m.capture(saved);
+    CHECK_FALSE(m.has_bios());
+    CHECK_FALSE(m.has_flash());
+    {
+        // A console-mode capture uses the original in-place byte fields.
+        System legacy;
+        Bios old(legacy);
+        old.set_locale(hle::Language::German, hle::Region::Europe, hle::Broadcast::Pal);
+        old.setup_boot(0x8C010000);
+        Checkpoint previous;
+        legacy.memory.capture(previous);
+        CHECK(*saved.image() == *previous.image());
+        Checkpoint loaded(previous.image());
+        m.capture(loaded);
+        loaded.restore();
+        CHECK_FALSE(m.has_bios());
+        CHECK_FALSE(m.has_flash());
+    }
+
+    // Non-default fields in existing full slots must survive a fresh AW boot.
+    auto image = std::make_shared<Checkpoint::Buffer>(*saved.image());
+    constexpr auto start =
+        mem::DcMemory::kRamSize + mem::DcMemory::kVramSize + mem::DcMemory::kAramSize;
+    image->at(start + 0x100020) = 0x75;
+    image->at(start + mem::DcMemory::kBiosSize + 0x1A056) = 0x4B;
+    Checkpoint input(image);
+    m.capture(input);
+    CHECK_FALSE(m.has_bios());
+    CHECK_FALSE(m.has_flash());
+    input.restore();
+    CHECK(m.has_bios());
+    CHECK(m.has_flash());
+    auto* rom = m.bios();
+    auto* flash = m.flash();
+    for (int i = 0; i < 2; ++i) {
+        input.restore();
+        CHECK(rom == m.bios());
+        CHECK(flash == m.flash());
+        CHECK(m.read8(0xA0100020u) == 0x75);
+        aw.ctx.r[7] = 0;
+        bios.sys_system(aw.ctx, m);
+        CHECK(m.read8(Bios::kSysInfoBlock) == 0x4B);
+        rom[0x100020] = 0;
+        flash[0x1A056] = 0;
+    }
+}
+
+TEST_CASE("bios: Atomiswave rollback spans first use of console FLASHROM services") {
+    System aw;
+    Bios bios(aw);
+    bios.use_atomiswave();
+    bios.setup_boot(0x8C010000);
+    auto& m = aw.memory;
+    Checkpoint before({}, 0, Checkpoint::Scope::Devices);
+    m.capture(before);
+    auto& c = aw.ctx;
+    c.r[4] = 0x18000;
+    c.r[5] = 0x8C100100;
+    c.r[6] = 1;
+    c.r[7] = 2;
+    m.write8(c.r[5], 0x5A);
+    bios.sys_flashrom(c, m);
+    CHECK(c.r[0] == 1);
+    CHECK(m.has_flash());
+    CHECK_FALSE(m.has_bios());
+    Checkpoint after({}, 0, Checkpoint::Scope::Devices);
+    m.capture(after);
+    CHECK(after.image()->size() == before.image()->size() + mem::DcMemory::kFlashSize);
+    auto* flash = m.flash();
+    c.r[7] = 1;
+    for (int i = 0; i < 2; ++i) {
+        before.restore();
+        CHECK_FALSE(m.has_flash());
+        bios.sys_flashrom(c, m);
+        CHECK(m.read8(c.r[5]) == 0xFF);
+        before.restore();
+        after.restore();
+        CHECK(m.has_flash());
+        CHECK(flash == m.flash());
+        bios.sys_flashrom(c, m);
+        CHECK(m.read8(c.r[5]) == 0x5A);
+    }
+}
 
 TEST_CASE("flash: the factory partition records region, language and broadcast in both copies") {
     // Pinned against Flycast's fixUpDCFlash() (core/hw/flashrom/nvmem.cpp), which writes

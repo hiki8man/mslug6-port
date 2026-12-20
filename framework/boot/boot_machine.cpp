@@ -105,6 +105,10 @@ bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConf
     }
 
     bios.attach_disc(disc.get());
+    const auto region = dream::hle::region_from_name(cfg.region);
+    bios.set_locale(dream::hle::Language::English, region, dream::hle::broadcast_for(region));
+    if (cfg.atomiswave)
+        bios.use_atomiswave();
     if (!opt.bios_image.empty()) {
         std::ifstream f(opt.bios_image, std::ios::binary);
         std::vector<char> raw((std::istreambuf_iterator<char>(f)),
@@ -131,8 +135,6 @@ bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConf
         std::printf("flash: loaded %s\n", opt.flash_image.c_str());
     }
 
-    const auto region = dream::hle::region_from_name(cfg.region);
-    bios.set_locale(dream::hle::Language::English, region, dream::hle::broadcast_for(region));
     sys.install();
     bios.setup_boot(cfg.entry);
     ipbin.assign(sys.memory.ram() + 0x8000, sys.memory.ram() + 0x10000);

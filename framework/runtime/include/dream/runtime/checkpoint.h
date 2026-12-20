@@ -57,6 +57,23 @@ public:
         });
     }
 
+    // A fixed-size field with no permanent backing store. Generate it directly in
+    // the output stream and defer applying input until the entire image is valid.
+    template <typename Emit, typename Apply>
+    void generated_bytes(std::size_t count, Emit emit, Apply apply) {
+        const auto offset = cursor_;
+        if (output_) {
+            output_->resize(offset + count);
+            emit(output_->data() + offset);
+            cursor_ += count;
+        } else {
+            transfer(nullptr, count);
+        }
+        on_restore([offset, image = image_.get(), apply = std::move(apply)] {
+            apply(image->data() + offset);
+        });
+    }
+
     // For metadata and temporary values. No restore action references the input.
     template <typename T>
     T value(T current) {

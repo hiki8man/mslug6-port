@@ -140,8 +140,14 @@ public:
     std::uint8_t* ram() noexcept { return ram_.get(); }
     std::uint8_t* vram() noexcept { return vram_.get(); }
     std::uint8_t* aram() noexcept { return aram_.get(); }
-    std::uint8_t* bios() noexcept { return bios_.get(); }
-    std::uint8_t* flash() noexcept { return flash_.get(); }
+    // Console images are allocated on demand. On Atomiswave the cabinet Flash and
+    // SRAM are separate MMIO devices, so neither fallback is mapped by default.
+    void use_atomiswave(std::function<void(std::uint8_t*)> format_flash);
+    bool atomiswave() const noexcept { return bool(format_flash_); }
+    bool has_bios() const noexcept { return (console_images_ & kConsoleBios) != 0; }
+    bool has_flash() const noexcept { return (console_images_ & kConsoleFlash) != 0; }
+    std::uint8_t* bios();
+    std::uint8_t* flash();
     FaultLog& faults() noexcept { return faults_; }
     // Called before every device (MMIO) access: the runtime advances the virtual clock to the
     // guest's cycle count here, so a timer or drive status read sees the present rather than the
@@ -278,6 +284,11 @@ private:
     MmioHandler* find(const std::vector<Range>& t, std::uint32_t a) const noexcept;
 
     std::unique_ptr<std::uint8_t[]> ram_, vram_, aram_, bios_, flash_, ocram_;
+    std::function<void(std::uint8_t*)> format_flash_;
+    bool unexpected_console_write_ = false;
+    static constexpr std::uint8_t kConsoleBios = 1, kConsoleFlash = 2;
+    std::uint8_t console_images_ = 0;
+    void capture_console(Checkpoint& slot);
     std::vector<Range> phys_mmio_, p4_mmio_;
     std::uint32_t qacr_[2]{};
     std::uint32_t ccn_[16]{};  // PTEH..QACR1 word registers at 0xFF000000 + 4n (CCR, TRA, EXPEVT,

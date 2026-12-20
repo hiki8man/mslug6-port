@@ -51,6 +51,8 @@ public:
         broadcast_ = broadcast;
     }
 
+    // Called after set_locale and before installing the AW board or loading images.
+    void use_atomiswave();
     // Formats the flash (if unformatted) and writes the vector table and handlers.
     void install();
     // Registers and memory as after the real BIOS handed over to 1ST_READ.BIN at boot_addr; loads
@@ -68,7 +70,7 @@ public:
     void sys_gdrom(sh4::Ctx& c, ::dream::Memory& m);
     void sys_misc(sh4::Ctx& c, ::dream::Memory& m);
 
-    Flash& flash() noexcept { return flash_; }
+    Flash& flash();
 
 private:
     Language lang_ = Language::English;
@@ -97,7 +99,7 @@ private:
     void write_sector(::dream::Memory& m, std::uint32_t dest, const std::uint8_t* data);
 
     System& sys_;
-    Flash flash_;
+    Flash flash_{nullptr};
     gdrom::Disc* disc_ = nullptr;
     int gd_event_ = -1;
 };

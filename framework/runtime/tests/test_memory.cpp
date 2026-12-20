@@ -1,5 +1,6 @@
 #include <vector>
 
+#include "dream/runtime/checkpoint.h"
 #include "dream/runtime/mem/dc_memory.h"
 
 #include "doctest.h"
@@ -30,6 +31,35 @@ struct Recorder final : MmioHandler {
     }
 };
 }  // namespace
+
+TEST_CASE("memory: Atomiswave MMIO takes priority and missing console banks reject writes") {
+    DcMemory m;
+    m.use_atomiswave([](std::uint8_t*) {});
+    Recorder flash, sram;
+    m.map_mmio(0, 0x20000, &flash);
+    m.map_mmio(0x200000, 0x220000, &sram);
+    m.write32(0xA0000020u, 0xABCDu);
+    m.write32(0x80200044u, 0xDCBAu);
+    CHECK(m.read32(0x00000020u) == 0xA5000020u);
+    CHECK(m.read32(0x00200044u) == 0xA5000044u);
+    REQUIRE(flash.log.size() == 2);
+    REQUIRE(sram.log.size() == 2);
+    CHECK(flash.log.front().value == 0xABCDu);
+    CHECK(sram.log.front().value == 0xDCBAu);
+    CHECK(m.faults().total() == 0);
+    CHECK(m.read64(0xA0100020u) == 0);
+    CHECK(m.read8(0x00230000u) == 0);
+    CHECK(m.faults().total() == 2);
+    dream::Checkpoint clean({}, 0, dream::Checkpoint::Scope::Devices);
+    m.capture(clean);
+    m.write16(0xA0100020u, 0x1234u);
+    m.write64(0x00230000u, 1);
+    CHECK(m.faults().total() == 4);
+    CHECK_FALSE(m.has_bios());
+    CHECK_FALSE(m.has_flash());
+    dream::Checkpoint bad({}, 0, dream::Checkpoint::Scope::Devices);
+    CHECK_THROWS(m.capture(bad));
+}
 
 TEST_CASE("memory: main RAM is reachable through every alias and mirror") {
     DcMemory m;
