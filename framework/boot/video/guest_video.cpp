@@ -133,7 +133,7 @@ SlotNotice WindowRun::load_slot(unsigned number, std::uint32_t& next_pc) {
         slot = std::move(candidate);
     cached_slot = number;
 #ifdef DREAM_WITH_AUDIO
-    machine.sink.discard();
+    machine.sink.discard_for_load();
 #endif
     slot->restore(next_pc);
     update_audio_levels();

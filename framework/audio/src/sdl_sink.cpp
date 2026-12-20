@@ -51,6 +51,8 @@ void Sink::close() {
         audio_initialized_ = false;
     }
     block_.clear();
+    paused_ = false;
+    priming_ = false;
 }
 
 unsigned Sink::queued_samples() const {
@@ -104,20 +106,37 @@ void Sink::flush() {
                            static_cast<int>(block_.size() * sizeof(std::int16_t)));
     ++blocks;
     block_.clear();
+    if (priming_) {
+        // Three blocks cover two VBlank intervals at 44.1 kHz. Keep the
+        // guest and the SDL stream at normal speed throughout the refill.
+        const auto queued = queued_samples();
+        if (queued >= 3 * kBlockFrames || queued > high_water) {
+            priming_ = false;
+            if (!paused_)
+                SDL_ResumeAudioStreamDevice(stream_);
+        }
+    }
 }
 
 void Sink::discard() {
+    priming_ = false;
     block_.clear();
     if (stream_)
         SDL_ClearAudioStream(stream_);
 }
 
+void Sink::discard_for_load() {
+    discard();
+    priming_ = stream_ && paused_;
+}
+
 void Sink::set_paused(bool paused) {
     if (!stream_)
         return;
+    paused_ = paused;
     if (paused)
         SDL_PauseAudioStreamDevice(stream_);
-    else
+    else if (!priming_)
         SDL_ResumeAudioStreamDevice(stream_);
 }
 

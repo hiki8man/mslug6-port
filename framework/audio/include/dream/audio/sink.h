@@ -38,6 +38,8 @@ public:
     void flush();
     // Drop both a partial mix block and queued audio from the abandoned timeline.
     void discard();
+    // Discard old audio while paused. Resume only after fresh guest samples arrive.
+    void discard_for_load();
     void set_paused(bool paused);
 
     // How many samples the device still has to play. The launcher uses it to tell "the guest is
@@ -60,6 +62,8 @@ private:
 
     SDL_AudioStream* stream_ = nullptr;
     bool audio_initialized_ = false;
+    bool paused_ = false;
+    bool priming_ = false;
     std::vector<std::int16_t> block_;
     std::atomic<std::uint64_t> underflow_requests_{0};
     std::string error_;

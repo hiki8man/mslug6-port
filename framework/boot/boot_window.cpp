@@ -202,7 +202,13 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
                 } catch (const std::bad_alloc&) {
                     // Leave the previous slot intact and report failure.
                 }
+                // The decoded frame belongs to Live. Release the guest first so
+                // it can restore the machine while the saved pixels are presented.
+                const bool preview = frame && job->request == SlotRequest::Load &&
+                                     live.have_frame && !state.paused.load();
                 job->done.set_value(std::move(frame));
+                if (preview)
+                    post_actions(live.redraw(menu_open.load(), false));
             } else if (auto* draw = std::get_if<VideoRender>(&work)) {
                 const bool sample = measure(draw->state.frame);
                 const auto start = sample ? Clock::now() : Clock::time_point{};
