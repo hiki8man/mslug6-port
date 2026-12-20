@@ -145,16 +145,24 @@ cmake --build build-netwin --target mslug6_lan
 ```
 
 `--window` enables DX11, SDL3 playback and real-time pacing. It defaults
-to a one-million-step limit. Use WASD or arrows, J/K/L/U/I/O, 5 for coin
-and 1 for start on either seat. F11 toggles fullscreen and Esc leaves the
-match. `--audio` runs the same playback without opening a window.
+to a one-million-step limit. Both peers use their local **P1** keyboard,
+controller and combo bindings from the same `config.toml` as offline play.
+The host controls seat 1 and the guest controls seat 2. With the default
+P1 keyboard profile, use WASD, J/K/L/U/I/O, 5 for coin and 1 for start.
+F11 or Alt+Enter toggles fullscreen and Esc leaves the match. Local P2,
+Service, Test, pause, quick saves and the Tab menu are inactive in a match.
+`--audio` runs the same playback without opening a window.
 `--volume` changes only local playback (0–100). Without either switch the
 executable also supports the headless checks.
 
-The guest produces complete draw snapshots. The window takes the newest
-available picture without blocking simulation on the GPU. The first version
-uses original DX11 drawing, full VRAM copies and full texture invalidation.
-Room UI, controller assignment, filters and other backends remain pending.
+The LAN executable shares the offline window, input mapper, video queue
+and DX11 renderer. Local crop and stretch preferences apply. The filter
+stays on Original to keep local sprite tagging out of synchronized state.
+The SDL event thread polls independently of rendering and simulation. It
+latches short digital presses until the next input sample and clears pending
+presses on focus loss or controller removal. The session resolves opposing
+directions once per new local input. Room UI and additional backends remain
+pending.
 
 Audio uses an independent AICA mixer. The guest records slot and mixer
 writes at sample offsets and shares unchanged 16 KiB pages of wave memory
@@ -309,12 +317,19 @@ sees a short press.
 
 ### Presentation and audio
 
-The prototype copies the full 8 MiB VRAM image and invalidates the whole DX11
-texture cache for each submitted picture. Reuse the normal video queue and
-dirty tracking only after verifying correct invalidation across a rewind.
-Carry the draw-time registers, palette, sprite tags and background patch data
-with the chosen picture. Never expose a partially restored machine to the
-render thread.
+The first draw captures 8 MiB of VRAM. Each later draw shares unchanged
+4 KiB pages with the preceding snapshot. Every machine tracks its own dirty
+pages. Undoing a preview or rewinding a step marks the restored ranges,
+including VRAM blocks restored from RAM references. Loading a full checkpoint
+invalidates all pages. This cache serves presentation only. The six-step
+rollback history still stores its own deltas.
+
+The simulation stages real and runahead draws separately. A load blocks
+the preview. Corrected inputs can replace a previously shown preview even
+when Gekko sends no rollback event. Each draw keeps its registers, palette,
+cycle count, background patch data and page references. The renderer presents
+the selected GPU target directly and drops older queued pictures under load.
+It changes the scan-out address only in the private copy of the registers.
 
 Keep guest AICA state in rollback. Send confirmed sound events once to local
 playback. Existing music and eligible voices can continue during a network
