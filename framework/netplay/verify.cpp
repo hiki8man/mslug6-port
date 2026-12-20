@@ -15,6 +15,7 @@
 #include "netplay/headless.h"
 #include "netplay/input.h"
 #include "netplay/loopback.h"
+#include "netplay/room.h"
 
 namespace dream::netplay {
 namespace {
@@ -72,12 +73,12 @@ double check_group(Machine& machine, const UploadProbe& probe, const Checkpoint:
     compare(after, machine.capture(full), group.back().frame);
     return std::chrono::duration<double, std::milli>(total).count();
 }
-struct PairOptions {
-    unsigned seat = 0, port = 39061, lag = 0;
-};
 
 // Test both wires even without a private input recording.
-std::uint32_t sample(LocalInput& source, Machine& m, unsigned vf, int seat, bool pulse) {
+std::uint32_t sample(LocalInput& source, Machine& m, unsigned vf, int seat, bool pulse,
+                     OutputSink* sink = nullptr) {
+    if (sink && !pulse && !m.has_recording())
+        return source.sample(static_cast<int>(vf), false, [&] { return sink->input(); });
     return source.sample(static_cast<int>(vf), !pulse, [&] {
         auto keys = m.recorded(vf)[seat];
         if (pulse) {
@@ -105,9 +106,10 @@ std::uint64_t digest(Machine& m) {
 }
 
 void pair_test(Machine& m, const UploadProbe& probe, unsigned first, unsigned steps,
-               const PairOptions& pair, const Parameters& params, bool pulse) {
+               const RoomOptions& pair, const Parameters& params, bool pulse, Room* room) {
     const int seat = static_cast<int>(pair.seat) - 1;
-    Loopback link(pair.port, seat, pair.lag);
+    UdpPair link(pair.port, seat, pair.lag, room ? pair.peer : "127.0.0.1",
+                 room ? room->session() : 0);
     Session session;
     require(gekko_create(&session.raw, GekkoGameSession), "Gekko creation failed");
     auto* g = session.raw;
@@ -119,89 +121,246 @@ void pair_test(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
                                      : gekko_add_actor(g, GekkoRemotePlayer, &link.address);
         require(handle == i, "invalid Gekko seat");
     }
+    const auto ra = static_cast<unsigned char>(params.effective_ra());
     gekko_set_local_delay(g, seat, static_cast<unsigned char>(params.delay[seat]));
-    gekko_set_runahead(g, static_cast<unsigned char>(params.effective_ra()));
-    // There is no pre-frame-zero save event in GameSession.
+    gekko_set_runahead(g, ra);
     gekko_set_input_prediction_window(g, 0);
-    std::vector<Step> timeline(steps);
-    Driver driver(m, probe, [&](const Step& step) { timeline.at(step.frame) = step; });
+    if (pair.realtime)
+        gekko_set_time_sync(g, 2000);
+    // Only the unconfirmed tail may change. Never emit its audio or take a
+    // fence on a forecast. Corrections overwrite both the input and marker.
+    std::array<Step, History::depth + 2> tail{};
+    auto at = [&](int n) -> Step& { return tail[static_cast<unsigned>(n) % tail.size()]; };
+    Driver driver(m, probe, [&](const Step& step) { at(step.frame) = step; });
     LocalInput source;
-    bool started = false;
-    int sampled = -1, confirmed = -1;
+    bool started = false, loading = false, title = false;
+    int sampled = -1, confirmed = -1, consumed = -1;
+    unsigned barriers = 0, locked = 0, slowdowns = 0;
     const int last = static_cast<int>(steps) - 1;
-    auto progress = Clock::now();
-    auto poll = [&] {
+    auto progress = Clock::now(), deadline = progress;
+    double extra = 0;
+    Output sum;
+    std::uint64_t inputs = 0;
+    auto pump = [&] {
+        if (m.sink())
+            m.sink()->pump();
+        gekko_network_poll(g);
+    };
+    auto notices = [&] {
         int count = 0;
-        auto batch = gekko_update_session_held(g, &count);
-        driver.process(batch, count);
-        const auto notices = gekko_session_events(g, &count);
+        const auto list = gekko_session_events(g, &count);
         for (int i = 0; i < count; ++i) {
-            const auto code = notices[i]->type;
-            if (code == GekkoSessionStarted)
+            const auto& notice = *list[i];
+            if (notice.type == GekkoSessionStarted)
                 started = true;
-            require(code != GekkoPlayerDisconnected && code != GekkoDesyncDetected,
+            if (notice.type == GekkoTimeSync && pair.realtime && !loading)
+                extra = notice.data.time_sync.extra_us;
+            require(notice.type != GekkoPlayerDisconnected && notice.type != GekkoDesyncDetected,
                     "Gekko peer lost or desynchronized");
         }
+    };
+    auto poll = [&] {
+        if (room)
+            room->poll();
+        if (m.sink())
+            m.sink()->pump();
+        int count = 0;
+        auto events = gekko_update_session_held(g, &count);
+        driver.process(events, count);
+        notices();
         const auto frontier = gekko_confirmed_frame(g);
         if (frontier > confirmed) {
             progress = Clock::now();
             if (confirmed < 0)
                 gekko_set_input_prediction_window(g, History::depth);
             driver.confirm(frontier);
-            confirmed = frontier;
+            while (confirmed < frontier) {
+                auto& step = at(++confirmed);
+                require(step.frame == confirmed, "lost unconfirmed step");
+                inputs = input_digest(inputs, step.keys);
+                sum.ta = sum.ta * 16777619ull ^ step.output.ta;
+                sum.pcm = sum.pcm * 16777619ull ^ step.output.pcm;
+                if (m.sink())
+                    m.sink()->confirm(confirmed);
+            }
         }
     };
-    while (confirmed < last) {
-        poll();
-        require(Clock::now() - progress < std::chrono::seconds(15), "loopback sync timed out");
-        const int next = driver.frame() + 1;
-        if (started && next <= last) {
-            if (sampled != next) {
-                auto key = sample(source, m, first + next, seat, pulse);
-                gekko_add_local_input(g, seat, &key);
-                sampled = next;
-            }
-            int count = 0;
-            auto batch = gekko_update_session_ready(g, &count, true);
-            driver.process(batch, count);
-            if (driver.frame() == next)
-                continue;
+    int drain_to = -1;
+    auto gate = [&] {
+        if (!room)
+            return -1;
+        for (int i = std::max(consumed + 1, driver.frame() - History::depth); i <= driver.frame();
+             ++i) {
+            const auto marker = at(i).output.load;
+            if (loading ? marker == Load::End : marker == Load::Title || marker == Load::Begin)
+                return i;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    const auto until = Clock::now() + std::chrono::milliseconds(100 + 2 * pair.lag);
-    while (Clock::now() < until) {
-        poll();
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return -1;
+    };
+    const auto began = Clock::now();
+    try {
+        while (confirmed < last || gate() >= 0) {
+            poll();
+            require(Clock::now() - progress < std::chrono::seconds(loading ? 30 : 15),
+                    "input confirmation timeout");
+            const auto trigger = gate();
+            if (trigger >= 0 && drain_to < 0) {
+                // Unconfirmed input can still erase this trigger. A held
+                // poll replays corrections without sampling a new input.
+                if (confirmed < trigger) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    continue;
+                }
+                gekko_set_runahead(g, 0);
+                poll();
+                drain_to = room->align_load(trigger, at(trigger).output.load, driver.frame(), pump);
+                require(drain_to <= last, "load extends beyond session");
+                progress = Clock::now();
+            }
+            if (drain_to >= 0 && confirmed != driver.frame()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                continue;
+            }
+            if (drain_to >= 0 && driver.frame() < drain_to)
+                gekko_set_input_prediction_window(g, 0);
+            if (drain_to >= 0 && confirmed == drain_to) {
+                require(trigger >= 0, "confirmed trigger vanished");
+                driver.boundary(*g);
+                if (loading && pair.wait_ms) {
+                    const auto until = Clock::now() + std::chrono::milliseconds(pair.wait_ms);
+                    while (Clock::now() < until) {
+                        pump();
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
+                }
+                if (m.sink())
+                    m.sink()->publish(false);
+                room->barrier(loading ? 2u : 1u, confirmed, digest(m), inputs, sum, pump);
+                ++barriers;
+                consumed = trigger;
+                drain_to = -1;
+                if (!loading)
+                    title = at(trigger).output.load == Load::Title;
+                loading = !loading;
+                driver.lockstep(loading);
+                gekko_set_input_prediction_window(g, loading || title ? 0 : History::depth);
+                gekko_set_runahead(g, loading ? 0 : ra);
+                extra = 0;
+                progress = deadline = Clock::now();
+                continue;
+            }
+            const int next = driver.frame() + 1;
+            if (started && next <= last && (!pair.realtime || Clock::now() >= deadline)) {
+                if (sampled != next) {
+                    auto key = sample(source, m, first + next, seat, pulse, m.sink());
+                    gekko_add_local_input(g, seat, &key);
+                    sampled = next;
+                }
+                int count = 0;
+                const auto previews = driver.previews();
+                const bool synchronized = loading || drain_to >= 0;
+                auto batch = gekko_update_session_ready(g, &count, !synchronized);
+                driver.process(batch, count);
+                notices();
+                if (driver.frame() == next) {
+                    if (synchronized) {
+                        require(driver.previews() == previews && gekko_confirmed_frame(g) == next,
+                                "prediction during load");
+                        if (loading)
+                            ++locked;
+                    }
+                    if (pair.realtime) {
+                        // Guest clocks never change. Bound catch-up after a stall to one VBlank.
+                        const auto period =
+                            std::chrono::nanoseconds(m.system().spg.frame_cycles() * 5);
+                        if (extra > 0)
+                            ++slowdowns;
+                        deadline = std::max(
+                            deadline + period +
+                                std::chrono::nanoseconds(static_cast<long long>(extra * 1000)),
+                            Clock::now());
+                        extra = 0;
+                    }
+                    continue;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    } catch (...) {
+        // A link failure must not leave a speculative machine for a future caller.
+        // Preserve the original error if the VM itself stopped during advance.
+        try {
+            const auto from = driver.frame();
+            driver.abandon();
+            std::fprintf(stderr, "abandoned frame=%d restored=%d confirmed=%d\n", from,
+                         driver.frame(), confirmed);
+        } catch (const std::exception& error) {
+            std::fprintf(stderr, "discarding stopped machine: %s\n", error.what());
+        }
+        throw;
     }
     gekko_set_runahead(g, 0);
+    poll();
     driver.boundary(*g);
+    const auto elapsed = std::chrono::duration<double>(Clock::now() - began).count();
+    const auto state = digest(m);
+    if (m.sink())
+        m.sink()->publish(false);
+    if (room)
+        room->barrier(3, last, state, inputs, sum, pump);
+    const auto until = Clock::now() + std::chrono::milliseconds(100 + 2 * pair.lag);
+    while (Clock::now() < until) {
+        if (room) {
+            room->finish_poll();
+            gekko_network_poll(g);
+        } else
+            poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     GekkoRollbackStats stats{};
     gekko_rollback_stats(g, &stats);
-    Output sum;
-    std::uint64_t inputs = 0;
-    for (const auto& step : timeline) {
-        inputs = input_digest(inputs, step.keys);
-        sum.ta = sum.ta * 16777619ull ^ step.output.ta;
-        sum.pcm = sum.pcm * 16777619ull ^ step.output.pcm;
-    }
     std::printf(
         "PASS seat=%u confirmed=%d rollbacks=%u depth=%u inputs=%016llx TA=%016llx PCM=%016llx "
-        "state=%016llx\n",
+        "state=%016llx barriers=%u lockstep=%u previews=%u paced=%u elapsed_s=%.3f reused=%u\n",
         pair.seat, confirmed + 1, stats.total_count, stats.max_frames, inputs, sum.ta, sum.pcm,
-        digest(m));
+        state, barriers, locked, driver.previews(), slowdowns, elapsed, driver.reused());
 }
 }  // namespace
 
 int headless(int argc, char** argv, const boot::GameProfile& game,
-             const std::function<UploadProbe(System&)>& make_probe) try {
+             const std::function<UploadProbe(System&)>& make_probe, Adapter adapter) try {
     Boot boot;
+    // Use the same CPU boundaries for local replay and network sessions.
+    boot.adapter.safe_pause = adapter.safe_pause;
     Parameters params;
     unsigned steps = 12;
     bool check = false, pulse = false;
-    PairOptions pair;
+    RoomOptions pair;
+    bool first_set = false, steps_set = false, loopback = false;
+    bool explicit_level = false;
+    bool set_delay[2]{}, set_ra = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view key(argv[i]);
+        if (key == "--fixed-clock") {
+            pair.fixed_clock = true;
+            continue;
+        }
+        if (key == "--ready") {
+            pair.ready = true;
+            continue;
+        }
+        if (key == "--audio") {
+            pair.audio = true;
+            continue;
+        }
+        if (key == "--window") {
+            pair.window = true;
+            continue;
+        }
+        if (key == "--realtime") {
+            pair.realtime = true;
+            continue;
+        }
         if (key == "--pulse") {
             pulse = true;
             continue;
@@ -214,7 +373,10 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
             std::puts(
                 "--config game/game.toml --replay-input FILE --start VBLANK --steps N "
                 "--d1 0..8 --d2 0..8 --ra 0..3 --pulse --verify "
-                "--loopback 1|2 --port BASE --lag-ms 0..250");
+                "--loopback 1|2 --port BASE --lag-ms 0..250\n"
+                "--host PEER_IP | --join PEER_IP --ready [--nvram FLASH] [--difficulty 1..8] "
+                "[--fixed-clock] [--realtime] [--window | --audio] [--volume 0..100] "
+                "[--load-wait-ms 0..10000]");
             return 0;
         }
         require(++i < argc, "missing option value");
@@ -222,33 +384,94 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
             boot.config = argv[i];
         else if (key == "--replay-input")
             boot.replay = argv[i];
-        else if (key == "--start")
+        else if (key == "--host" || key == "--join") {
+            require(pair.peer.empty() && !loopback, "select a single LAN role");
+            pair.seat = key == "--host" ? 1u : 2u;
+            pair.peer = argv[i];
+            require(!pair.peer.empty(), "missing peer IPv4");
+        } else if (key == "--difficulty") {
+            pair.difficulty = number(argv[i]);
+            explicit_level = true;
+        } else if (key == "--nvram")
+            pair.nvram = argv[i];
+        else if (key == "--volume")
+            pair.volume = number(argv[i]);
+        else if (key == "--load-wait-ms")
+            pair.wait_ms = number(argv[i]);
+        else if (key == "--start") {
+            first_set = true;
             boot.first = number(argv[i]);
-        else if (key == "--steps")
+        } else if (key == "--steps") {
+            steps_set = true;
             steps = number(argv[i]);
-        else if (key == "--loopback")
+        } else if (key == "--loopback") {
+            require(pair.peer.empty(), "select loopback or LAN");
+            loopback = true;
             pair.seat = number(argv[i]);
-        else if (key == "--lag-ms")
+        } else if (key == "--lag-ms")
             pair.lag = number(argv[i]);
         else if (key == "--port")
             pair.port = number(argv[i]);
-        else if (key == "--d1")
+        else if (key == "--d1") {
+            set_delay[0] = true;
             params.delay[0] = number(argv[i]);
-        else if (key == "--d2")
+        } else if (key == "--d2") {
+            set_delay[1] = true;
             params.delay[1] = number(argv[i]);
-        else if (key == "--ra")
+        } else if (key == "--ra") {
+            set_ra = true;
             params.runahead = number(argv[i]);
-        else
+        } else
             throw std::invalid_argument("unknown option");
     }
     require(steps && boot.first, "VBlanks and step counts start at one");
     require(pair.seat <= 2 && !(pair.seat && check), "select loopback or local verification");
     const auto ra = params.effective_ra();
+    if (!pair.peer.empty()) {
+        require(!explicit_level || pair.seat == 1, "only the host sets difficulty");
+        for (unsigned i = 0; i < 2; ++i)
+            if (!set_delay[i])
+                params.delay[i] = 2;
+        if (!set_ra)
+            params.runahead = 1;
+        if (!first_set)
+            boot.first = 1600;
+        if (!steps_set)
+            steps = pair.window ? 1000000 : 1800;
+        pair.realtime |= pair.window || pair.audio;
+        boot.adapter = adapter;
+        auto run = [&](OutputSink* sink) {
+            Room room(pair);
+            boot.sink = sink;
+            room.negotiate(boot, params, steps);
+            Machine guest(game);
+            guest.start(argv[0], boot);
+            room.barrier(0, -1, digest(guest), 0, {}, [&] {
+                if (sink)
+                    sink->pump();
+            });
+            pair_test(guest, make_probe(guest.system()), boot.first, steps, pair, params, pulse,
+                      &room);
+            return 0;
+        };
+        if (pair.window || pair.audio) {
+#ifdef DREAM_WITH_RENDERER
+            return run_window(pair.window, pair.volume,
+                              [&](OutputSink& sink) { return run(&sink); });
+#else
+            throw std::invalid_argument("--audio and --window require a renderer build");
+#endif
+        }
+        return run(nullptr);
+    }
+    require(!pair.audio && !pair.window && !pair.ready && !explicit_level && pair.nvram.empty() &&
+                !pair.wait_ms,
+            "LAN options require --host or --join");
     Machine machine(game);
     machine.start(argv[0], boot);
     auto probe = make_probe(machine.system());
     if (pair.seat) {
-        pair_test(machine, probe, boot.first, steps, pair, params, pulse);
+        pair_test(machine, probe, boot.first, steps, pair, params, pulse, nullptr);
         return 0;
     }
     Session session;

@@ -33,14 +33,20 @@ if(TARGET dream::render_window)
   list(APPEND _sources render/sprite_draws.cpp)
 endif()
 
+set(_hook hooks/apply.py)
+if(DREAM_NETPLAY)
+  list(APPEND _sources netplay/load.cpp)
+  set(_hook hooks/netplay.py)
+endif()
+
 aw_add_game(
   PARTS 16
   SOURCES ${_sources}
   LIBRARIES mslug6_native
   HLE_DEFS native/overrides.def
   HLE_NAMESPACE dream::mslug6::native
-  HOOK hooks/apply.py
-  HOOK_DEPS hooks/arcade_settings.py hooks/cheats.py hooks/hud.py hooks/map_preload.py
+  HOOK ${_hook}
+  HOOK_DEPS hooks/apply.py hooks/arcade_settings.py hooks/cheats.py hooks/hud.py hooks/map_preload.py
             hooks/maximum_brightness.py hooks/render_timing.py hooks/sprite_draws.py hooks/warning_idle.py
 )
 
