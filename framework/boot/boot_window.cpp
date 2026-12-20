@@ -224,7 +224,7 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
                     return status;
                 next_paused_present = now + std::chrono::milliseconds(16);
             }
-            post_actions(live.present_paused(menu_open.load(), video.requests.exchange(0)));
+            post_actions(live.redraw(menu_open.load(), true, video.requests.exchange(0)));
         }
         return status;
     };

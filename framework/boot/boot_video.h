@@ -70,7 +70,9 @@ struct Live {
     void show_slot_notice(SlotNotice notice, unsigned number);
     dream::render::ui::ImGuiOverlay::Actions present(const VideoState& display, unsigned requests,
                                                      bool show_menu = false);
-    dream::render::ui::ImGuiOverlay::Actions present_paused(bool show_menu, unsigned requests);
+    // UI-only refreshes do not advance the guest FPS counter.
+    dream::render::ui::ImGuiOverlay::Actions redraw(bool show_menu, bool dim_background,
+                                                    unsigned requests = 0);
 
     void read_controls(dream::maple::ControllerState& pad1, dream::maple::ControllerState& pad2,
                        bool& coin1, bool& coin2) const;

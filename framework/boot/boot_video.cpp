@@ -378,12 +378,14 @@ dream::render::ui::ImGuiOverlay::Actions Live::present(const VideoState& display
     return actions;
 }
 
-dream::render::ui::ImGuiOverlay::Actions Live::present_paused(bool show_menu, unsigned requests) {
+dream::render::ui::ImGuiOverlay::Actions Live::redraw(bool show_menu, bool dim_background,
+                                                      unsigned requests) {
     if (requests & VideoQueue::ToggleFps) {
         show_fps = !show_fps;
         fps_mark = {};
     }
-    return draw_window(show_menu, true, false).value_or(render::ui::ImGuiOverlay::Actions{});
+    return draw_window(show_menu, dim_background, false)
+        .value_or(render::ui::ImGuiOverlay::Actions{});
 }
 
 std::optional<render::ui::ImGuiOverlay::Actions> Live::draw_window(bool show_menu, bool paused,

@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "boot/boot_video.h"
+#include "netplay/lobby_window.h"
 #include "netplay/playback.h"
 #include "netplay/room.h"
 #include "netplay/session_profile.h"
@@ -90,7 +91,6 @@ private:
 void poll_controls(render::Window& window, boot::VideoQueue& queue) {
     using render::ArcadeAction;
     using Queue = boot::VideoQueue;
-    publish_window_input(window, queue);
     if (window.arcade_pressed(ArcadeAction::SysToggleFps))
         queue.requests.fetch_xor(Queue::ToggleFps);
     if (window.arcade_pressed(ArcadeAction::SysScreenshot))
@@ -99,9 +99,130 @@ void poll_controls(render::Window& window, boot::VideoQueue& queue) {
         queue.requests.fetch_or(Queue::Capture);
 }
 
-void display(boot::Live& live, boot::VideoQueue& queue) {
+// A local overlay never pauses the other player or the rollback clock. The
+// window thread owns input capture, the graphics thread posts menu actions.
+struct MatchMenu {
+    enum : unsigned { Resume = 1, Leave = 2, Bindings = 4, Capture = 8, Cancel = 16 };
+    boot::Live& live;
+    OutputBridge& bridge;
+    std::atomic<bool> open{false};
+    std::atomic<unsigned> pending{};
+    std::uint64_t devices;
+
+    MatchMenu(boot::Live& video, OutputBridge& output)
+        : live(video), bridge(output), devices(live.window.device_revision()) {
+        live.imgui.sync_devices(live.window.input_devices());
+        live.window.set_escape_quits(false);
+        live.window.set_event_callback(
+            [](const void* ev, void* ctx) {
+                auto& menu = *static_cast<MatchMenu*>(ctx);
+                const auto type = static_cast<const SDL_Event*>(ev)->type;
+                if (menu.open && type != SDL_EVENT_TEXT_INPUT && type != SDL_EVENT_TEXT_EDITING)
+                    menu.live.imgui.enqueue_sdl_event(ev);
+            },
+            this);
+    }
+
+    ~MatchMenu() {
+        live.window.set_event_callback(nullptr, nullptr);
+        live.window.cancel_capture();
+    }
+
+    void apply(const render::ui::ImGuiOverlay::Actions& actions) {
+        if (actions.presentation_changed)
+            live.update_presentation();
+        bridge.set_levels(live.imgui.audio_levels());
+        unsigned bits = 0;
+        if (actions.resume)
+            bits |= Resume;
+        if (actions.quit)
+            bits |= Leave;
+        if (actions.bindings_changed)
+            bits |= Bindings;
+        if (actions.request_capture)
+            bits |= Capture;
+        if (actions.cancel_capture)
+            bits |= Cancel;
+        if (bits)
+            pending.fetch_or(bits);
+    }
+
+    bool poll(bool& closed) {
+        auto& window = live.window;
+        auto& ui = live.imgui;
+        const auto flags = pending.exchange(0);
+        if (flags & Leave)
+            return false;
+        if (flags & Resume)
+            open = false;
+        if (flags & Cancel)
+            window.cancel_capture();
+        if ((flags & Capture) && ui.capture_pending())
+            window.begin_capture(ui.capture_device());
+        if (!window.poll(open)) {
+            closed = true;
+            return false;
+        }
+        if (devices != window.device_revision()) {
+            devices = window.device_revision();
+            ui.sync_devices(window.input_devices());
+        }
+        render::Binding binding{};
+        bool cancelled = false;
+        const bool captured = window.take_capture(binding, cancelled);
+        if (captured)
+            ui.finish_capture(binding, cancelled);
+        if ((flags & Bindings) || (captured && !cancelled))
+            window.set_arcade_input(ui.take_arcade_input());
+
+        const bool capture = captured || window.capturing() || ui.capture_pending();
+        const bool was_open = open;
+        if (!capture &&
+            (window.arcade_pressed(render::ArcadeAction::SysMenu) || window.pad_menu_pressed())) {
+            if (!was_open)
+                ui.reopen_menu();
+            open = !was_open;
+        } else if (!capture && window.pressed(render::Control::Back)) {
+            if (!was_open)
+                return false;
+            if (!ui.handle_back())
+                open = false;
+        }
+        if (!capture)
+            poll_controls(window, bridge.queue);
+        if (was_open || open || capture || (flags & Resume))
+            bridge.queue.clear_input();
+        else
+            publish_window_input(window, bridge.queue);
+        return true;
+    }
+};
+
+void display(boot::Live& live, boot::VideoQueue& queue, MatchMenu& menu) {
     boot::VideoWork work;
-    while (queue.take(work)) {
+    bool shown = false;
+    int timeout_ms = 16;
+    for (;;) {
+        using Status = boot::VideoQueue::TakeStatus;
+        const auto status = queue.take_or_timeout(work, timeout_ms);
+        if (status == Status::Closed)
+            break;
+        const bool visible = menu.open;
+        if (status == Status::Timeout) {
+            timeout_ms = 16;
+            // Keep Tab usable at a load barrier, including the first cold boot.
+            if (visible || shown) {
+                // The match keeps running. Dimming only these redraws would
+                // alternate the backdrop between normal and half brightness.
+                const auto actions = live.redraw(visible, false);
+                if (visible)
+                    menu.apply(actions);
+                if (!live.error.empty())
+                    throw std::runtime_error(live.error);
+            }
+            shown = visible;
+            continue;
+        }
         const boot::VideoState* scanout = std::get_if<boot::VideoState>(&work);
         if (!scanout) {
             auto& job = std::get<boot::VideoRender>(work);
@@ -113,7 +234,13 @@ void display(boot::Live& live, boot::VideoQueue& queue) {
             job.state.regs[0x050 / 4] = job.address;
             scanout = &job.state;
         }
-        live.present(*scanout, queue.requests.exchange(0));
+        const auto actions = live.present(*scanout, queue.requests.exchange(0), visible);
+        // A 16 ms timeout can beat the next 60 Hz scan-out. Give it one
+        // missed refresh before falling back to UI-only redraws during waits.
+        timeout_ms = visible ? 32 : 16;
+        if (visible)
+            menu.apply(actions);
+        shown = visible;
         if (!live.error.empty())
             throw std::runtime_error(live.error);
     }
@@ -129,24 +256,43 @@ int run_window(const SessionProfile& session, bool window, unsigned volume,
     }
     render::Window host;
     boot::Live live(host);
-    const std::string prefix = std::string(session.game.title) + " - ";
-    const std::string title = prefix + "LAN";
+    start_window(live, session);
+    bool closed = false;
+    return play_window(live, session, volume, run, closed);
+}
+
+void start_window(boot::Live& live, const SessionProfile& session) {
+    auto& host = live.window;
+    const std::string title = std::string(session.game.title) + " - P2P";
     const bool hidden = SDL_getenv("DREAM_LAN_HIDDEN") != nullptr;
     // Offline first-run migration may create config.toml. A match only
     // reads an existing profile and otherwise uses the built-in defaults.
     std::error_code ec;
+    live.imgui.set_match_mode();
+    live.imgui.set_game_menu(title, {});
     if (std::filesystem::is_regular_file(session.profile.settings_path, ec))
         live.imgui.set_config_path(session.profile.settings_path.string());
+    live.imgui.set_sprite_filters_available(false);
     live.show_fps = false;
-    if (hidden && !host.create(title.c_str(), 960, 720, false, 0.f, render::kDefaultBackend, true))
+    if (hidden && !host.is_open() &&
+        !host.create(title.c_str(), 960, 720, false, 0.f, render::kDefaultBackend, true))
         throw std::runtime_error(host.error());
     if (!live.start(0, false, title, session.patches))
         throw std::runtime_error(live.error);
+    SDL_SetWindowTitle(host.sdl_window(), title.c_str());
     // Keep sprite tagging out of synchronized state on both peers.
     live.update_presentation();
     host.set_arcade_input(live.imgui.take_arcade_input());
+}
 
+int play_window(boot::Live& live, const SessionProfile& session, unsigned volume,
+                const std::function<int(OutputSink&)>& run, bool& closed) {
+    auto& host = live.window;
+    const std::string prefix = std::string(session.game.title) + " - ";
+    const bool hidden = SDL_getenv("DREAM_LAN_HIDDEN") != nullptr;
     OutputBridge bridge(session.patches, true, volume);
+    bridge.set_levels(live.imgui.audio_levels());
+    MatchMenu menu(live, bridge);
     int result = 1;
     std::exception_ptr error, graphics_error;
     std::atomic<bool> graphics_done{false};
@@ -165,7 +311,7 @@ int run_window(const SessionProfile& session, bool window, unsigned volume,
     try {
         graphics = std::jthread([&] {
             try {
-                display(live, bridge.queue);
+                display(live, bridge.queue, menu);
             } catch (...) {
                 graphics_error = std::current_exception();
                 bridge.closing = true;
@@ -174,12 +320,11 @@ int run_window(const SessionProfile& session, bool window, unsigned volume,
         });
         std::string shown_timing;
         while (!graphics_done) {
-            if (!host.poll(false)) {
+            if (!menu.poll(closed)) {
                 bridge.closing = true;
                 bridge.queue.close(true);
                 break;
             }
-            poll_controls(host, bridge.queue);
             auto timing = bridge.take_timing();
             if (!timing.empty() && timing != shown_timing &&
                 SDL_SetWindowTitle(host.sdl_window(), (prefix + timing).c_str())) {
