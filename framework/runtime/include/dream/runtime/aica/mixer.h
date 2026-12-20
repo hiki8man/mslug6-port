@@ -84,6 +84,8 @@ private:
     AudioLevels levels_{}, target_{};
     AudioSources sources_{};
     DspState dsp_{};
+    // Derived from the programme registers. A checkpoint stores those registers already.
+    int dsp_end_ = -1;
     std::int32_t& dsp_state_entry(unsigned offset) noexcept;
     void dsp_step();
     void channels_init();

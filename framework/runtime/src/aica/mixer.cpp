@@ -175,14 +175,18 @@ struct Mixer::Channel {
     Fp22_10 step{};
     u32 update_rate = 0;
     SampleType s0 = 0, s1 = 0;
+    // These structs are saved whole. Give their existing padding a stable value so two
+    // machines running identical samples produce byte-identical checkpoints.
     struct {
         u32 LSA = 0, LEA = 0;
         u8 looped = 0;
+        u8 reserved[3]{};
     } loop;
     struct {
         s32 last_quant = 127, loopstart_quant = 0;
         SampleType loopstart_prev_sample = 0;
         bool in_loop = false;
+        u8 reserved[3]{};
     } adpcm;
     u32 noise_state = 0;
     struct {
@@ -203,6 +207,7 @@ struct Mixer::Channel {
         s32 fractSave = 0, q = 0;
         u32 AttackRate = 0, Decay1Rate = 0, Decay2Rate = 0, ReleaseRate = 0;
         bool active = false;
+        u8 reserved[3]{};
         u32 get() const noexcept { return value >> kEgStepBits; }
         void set(u32 v) noexcept { value = v << kEgStepBits; }
     } FEG;
@@ -840,6 +845,7 @@ void Mixer::capture(Checkpoint& slot) {
     }
     // Registers are already restored. Rebind derived pointers without a key-on or an LFO reset.
     slot.on_restore([this] {
+        dsp_end_ = -1;
         for (int i = 0; i < 64; ++i) {
             auto& c = chans_[i];
             c.group = sources_.group_for(c.SA);
@@ -868,6 +874,7 @@ void Mixer::reset() {
     dsp_.RBL = 0x8000 - 1;
     dsp_.RBP = 0;
     dsp_.MDEC_CT = 1;
+    dsp_end_ = -1;
     dsp_.dirty = true;
     dsp_.stopped = true;
     active_mask_ = 0;
@@ -974,14 +981,18 @@ unsigned Mixer::active_channels() const noexcept {
 
 void Mixer::dsp_step() {
     DspData* dsp = reinterpret_cast<DspData*>(regs_ + 0x3000);
-    if (dsp_.dirty) {
-        dsp_.dirty = false;
-        dsp_.stopped = true;
-        for (u32 instr : dsp->MPRO)
-            if (instr != 0) {
-                dsp_.stopped = false;
+    if (dsp_.dirty || dsp_end_ < 0) {
+        // Even an all-zero instruction writes ACC. Only the zero tail has no later
+        // consumer, and the ring counter must still advance after the last step.
+        dsp_end_ = 128;
+        while (dsp_end_) {
+            const auto* p = dsp->MPRO + 4 * (dsp_end_ - 1);
+            if (p[0] | p[1] | p[2] | p[3])
                 break;
-            }
+            --dsp_end_;
+        }
+        dsp_.dirty = false;
+        dsp_.stopped = (dsp_end_ == 0);
     }
     if (dsp_.stopped)
         return;
@@ -990,7 +1001,7 @@ void Mixer::dsp_step() {
     s32 FRC_REG = 0, Y_REG = 0;
     u32 ADRS_REG = 0;
     DspState& st = dsp_;
-    for (int step = 0; step < 128; ++step) {
+    for (int step = 0; step < dsp_end_; ++step) {
         const u32* IPtr = dsp->MPRO + step * 4;
         if (IPtr[0] == 0 && IPtr[1] == 0 && IPtr[2] == 0 && IPtr[3] == 0) {
             X = st.TEMP[st.MDEC_CT & 0x7F];

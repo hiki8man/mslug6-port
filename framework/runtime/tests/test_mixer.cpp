@@ -121,6 +121,42 @@ TEST_CASE("mixer: noise source and idle DSP") {
     CHECK(r.aica.mixer.dsp_running());
 }
 
+TEST_CASE("mixer: only trailing DSP zeros may be skipped, including after restore") {
+    Rig r;
+    for (unsigned i = 0; i < 128; ++i) r.w(0x4004 + i * 8, 0x100 + i);  // TEMP high words
+    r.aica.sample_tick();
+    CHECK_FALSE(r.aica.mixer.dsp_running());
+
+    // A single EWT at each possible last step sees the preceding zero step's ACC.
+    // At step zero there is no preceding step. Each active sample advances MDEC_CT.
+    unsigned tap = 1;
+    for (unsigned step = 0; step < 128; ++step) {
+        if (step)
+            r.w(0x3408 + (step - 1) * 16, 0);
+        r.w(0x3408 + step * 16, 0x1000);  // EWT to EFREG[0]
+        r.aica.sample_tick();
+        REQUIRE(r.aica.mixer.dsp_running());
+        CHECK(r.aica.reg16(0x4580) == (step ? 0x100u + tap : 0u));
+        tap = (tap + 127) & 127;
+    }
+
+    // Both saved and live programmes are clean. Restoring the long one must
+    // invalidate the cached length even without a subsequent MPRO write.
+    dream::Checkpoint full;
+    r.aica.capture(full);
+    r.w(0x3BF8, 0);
+    r.w(0x3408, 0x1000);
+    r.aica.sample_tick();
+    CHECK(r.aica.reg16(0x4580) == 0);
+    full.restore();
+    r.aica.sample_tick();
+    CHECK(r.aica.reg16(0x4580) == 0x101);
+    r.w(0x3BF8, 0);
+    r.aica.sample_tick();
+    CHECK_FALSE(r.aica.mixer.dsp_running());
+    CHECK(r.aica.reg16(0x4580) == 0);
+}
+
 TEST_CASE("mixer: the CPUs and DSP share the DSP data registers") {
     Rig r;
     const auto read = [&](std::uint32_t offset, unsigned size = 2) {
@@ -206,6 +242,10 @@ TEST_CASE("mixer: identical inputs give identical output") {
         b.aica.sample_tick();
         REQUIRE(a.aica.last_left == b.aica.last_left);
     }
+    dream::Checkpoint left, right;
+    a.aica.mixer.capture(left);
+    b.aica.mixer.capture(right);
+    CHECK(*left.image() == *right.image());
 }
 
 TEST_CASE("mixer: music, effects and speech follow their samples across slot reuse") {
