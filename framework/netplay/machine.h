@@ -50,6 +50,7 @@ struct Boot {
     std::uint64_t rtc = 1770000000;
     unsigned first = 2400;
     unsigned difficulty = 0;
+    bool blood = true;
     Adapter adapter{};
     std::vector<std::uint8_t> board;
     OutputSink* sink = nullptr;

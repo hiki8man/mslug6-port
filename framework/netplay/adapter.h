@@ -1,15 +1,18 @@
 #pragma once
 #include <cstdint>
+#include <span>
+#include <string_view>
 
 namespace dream {
-class System;
 namespace netplay {
 enum class Load : std::uint8_t { None, Begin, Title, End };
 struct Adapter {
     Load (*take_load)() = nullptr;
-    void (*difficulty)(System&, unsigned) = nullptr;
+    // Called on the guest thread before cold boot. Level zero selects an unmodified replay.
+    void (*set_rules)(unsigned difficulty, bool blood) = nullptr;
     // The game must verify both the translated resume label and the calling context.
     bool (*safe_pause)(std::uint32_t pc, std::uint32_t pr) noexcept = nullptr;
+    std::span<const std::string_view> enabled_patches{};
 };
 }  // namespace netplay
 }  // namespace dream

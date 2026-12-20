@@ -31,7 +31,11 @@ bool Patches::configure(const std::filesystem::path& settings_path,
         if (!read_patch_settings(path, settings, error, legacy))
             return false;
     }
+    return configure(settings, options, error);
+}
 
+bool Patches::configure(const PatchSettings& settings, const PatchOptions& options,
+                        std::string& error) {
     std::string status;
     for (auto& patch : patches_) {
         const auto& menu = patch->menu();

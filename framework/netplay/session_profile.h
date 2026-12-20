@@ -4,18 +4,20 @@
 
 #include "boot/boot.h"
 #include "boot/boot_profile.h"
+#include "netplay/adapter.h"
 
 namespace dream::netplay {
 
 // The simulation and the presenter share one set of patches. Render jobs can
 // retain pointers to those patches until after the guest fiber has stopped.
 struct SessionProfile {
-    SessionProfile(const char* executable, const boot::GameProfile& game,
-                   const std::string& config);
+    SessionProfile(const char* executable, const boot::GameProfile& game, const std::string& config,
+                   Adapter adapter = {});
 
     const boot::GameProfile& game;
     boot::BootProfile profile;
     boot::Patches patches;
+    bool cancelled = false;
 };
 
 }  // namespace dream::netplay

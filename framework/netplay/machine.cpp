@@ -17,18 +17,32 @@
 namespace dream::netplay {
 
 SessionProfile::SessionProfile(const char* executable, const boot::GameProfile& g,
-                               const std::string& config)
+                               const std::string& config, Adapter adapter)
     : game(g), patches(g.patches) {
     boot::BootOptions options;
     options.config = config;
-    if (config.empty() ||
-        boot::load_boot_profile(executable, game, options, profile) != boot::ParseResult::Ok)
+    const auto result = boot::load_boot_profile(executable, game, options, profile);
+    if (result == boot::ParseResult::ExitOk) {
+        cancelled = true;
+        return;
+    }
+    if (result != boot::ParseResult::Ok)
         throw std::runtime_error("could not load game profile");
     // The window may read local controls and presentation preferences. The
     // simulated board never inherits personal NVRAM or local patch options.
     profile.config.atomiswave->flash_path.reset();
+    // The LAN allowlist is independent of offline defaults, including new patches.
+    PatchSettings settings;
+    const auto enabled = adapter.enabled_patches;
+    for (const auto& entry : patches.menu_entries()) {
+        if (entry.option.kind == MenuOption::Kind::Bool)
+            settings[entry.key] = entry.page != PatchPage::Cheats &&
+                                  std::ranges::find(enabled, entry.key) != enabled.end();
+        else
+            settings[entry.key] = std::int64_t{0};
+    }
     std::string error;
-    if (!patches.configure({}, {}, {game.id, true, false, false}, error))
+    if (!patches.configure(settings, {game.id, true, false, false}, error))
         throw std::runtime_error(error);
 }
 
@@ -53,7 +67,6 @@ struct Machine::Impl {
     Output output;
     AudioSources sources{};
     Adapter adapter;
-    unsigned difficulty = 0;
     OutputSink* sink = nullptr;
 
     explicit Impl(SessionProfile& session)
@@ -96,8 +109,6 @@ struct Machine::Impl {
             if (pending)
                 throw std::runtime_error("no safe dispatch between VBlanks");
             patches.on_guest_vblank(m.sys);
-            if (adapter.difficulty)
-                adapter.difficulty(m.sys, difficulty);
             if (sink && vf < first)
                 sink->pump();
             if (vf < first) {
@@ -165,11 +176,11 @@ System& Machine::system() {
 
 void Machine::start(const Boot& args) {
     auto& p = *impl_;
-    if (!args.first || args.config.empty() || p.host)
+    if (!args.first || !p.profile.config.atomiswave || p.profile.config.atomiswave->flash_path ||
+        p.host)
         throw std::invalid_argument("invalid boot");
     p.first = args.first;
     p.adapter = args.adapter;
-    p.difficulty = args.difficulty;
     p.sink = args.sink;
     p.options.config = args.config;
     p.options.rtc_seed = args.rtc;
@@ -181,6 +192,8 @@ void Machine::start(const Boot& args) {
         throw std::runtime_error("board initialization failed");
     if (!args.board.empty() && !p.board->seed_session(args.board))
         throw std::runtime_error("invalid session NVRAM");
+    if (p.adapter.set_rules)
+        p.adapter.set_rules(args.difficulty, args.blood);
     p.input_log = std::move(p.machine.replayed);
     p.entry = cfg.entry;
     p.bind();

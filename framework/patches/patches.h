@@ -55,6 +55,7 @@ public:
     bool configure(const std::filesystem::path& settings_path,
                    const std::filesystem::path& profile_dir, const PatchOptions& options,
                    std::string& error);
+    bool configure(const PatchSettings& settings, const PatchOptions& options, std::string& error);
     std::vector<PatchMenuEntry> menu_entries() const;
     bool requires_full_height() const;
     void request_live_change(std::string_view key, int value);
