@@ -108,6 +108,7 @@ public:
     const ArcadeInputMap& arcade_input() const noexcept { return arcade_map_; }
     bool arcade_held(ArcadeAction a) const noexcept;
     bool arcade_pressed(ArcadeAction a) const noexcept;
+    bool arcade_active(unsigned slot) const noexcept { return mapper_.player_active(slot); }
 
     bool pad_held(PadControl c) const noexcept;
     bool pad_pressed(PadControl c) const noexcept;

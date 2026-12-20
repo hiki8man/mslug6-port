@@ -27,6 +27,7 @@ public:
     void clear();
     const std::vector<DeviceInfo>& devices() const { return devices_; }
     bool down(std::string_view key, const render::Binding& binding) const;
+    static std::string_view canonical_button(std::string_view code);
     std::vector<render::Binding> held(std::string_view key) const;
     SDL_Gamepad* gamepad(std::string_view key) const;
 

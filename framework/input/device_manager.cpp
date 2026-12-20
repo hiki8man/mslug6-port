@@ -48,13 +48,6 @@ std::string fingerprint(SDL_Joystick* joystick) {
 constexpr std::array kNames = {"a", "b", "x", "y"};
 constexpr std::array kPositions = {"south", "east", "west", "north"};
 
-std::string_view canonical(std::string_view code) {
-    for (std::size_t i = 0; i < kPositions.size(); ++i)
-        if (code == kPositions[i])
-            return kNames[i];
-    return code;
-}
-
 void button_labels(DeviceInfo& info, SDL_Gamepad* pad) {
     constexpr std::array labels = {"", "A", "B", "X", "Y", "×", "○", "□", "△"};
     for (std::size_t i = 0; i < kPositions.size(); ++i) {
@@ -244,11 +237,18 @@ const DeviceManager::Device* DeviceManager::find(std::string_view key) const {
     return nullptr;
 }
 
+std::string_view DeviceManager::canonical_button(std::string_view code) {
+    for (std::size_t i = 0; i < kPositions.size(); ++i)
+        if (code == kPositions[i])
+            return kNames[i];
+    return code;
+}
+
 bool DeviceManager::down(std::string_view key, const Binding& binding) const {
     const auto* d = find(key);
     if (!d)
         return false;
-    const auto code = canonical(binding.code);
+    const auto code = canonical_button(binding.code);
     return std::any_of(d->pressed.begin(), d->pressed.end(), [&](const Binding& held) {
         return held.source == binding.source && held.code == code &&
                (held.source != BindSource::Axis || held.sign == binding.sign);

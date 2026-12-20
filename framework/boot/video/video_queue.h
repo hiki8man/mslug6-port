@@ -134,8 +134,11 @@ public:
     }
     SlotMessage<SlotNotice> take_slot_notice() { return notice_.exchange({}); }
 
+    void clear_input();
+    // Optional extra positive P1 edges for taps completed within one SDL poll.
     void publish_input(const dream::maple::ControllerState& pad1,
-                       const dream::maple::ControllerState& pad2, bool coin1, bool coin2);
+                       const dream::maple::ControllerState& pad2, bool coin1, bool coin2,
+                       std::uint16_t taps = 0, bool coin_tap = false);
     dream::maple::ControllerState read_input(dream::maple::ControllerState& pad2, bool& coin1,
                                              bool& coin2);
 

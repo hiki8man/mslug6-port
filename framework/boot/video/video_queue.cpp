@@ -240,20 +240,25 @@ bool VideoQueue::reset_for_load(SlotData from_disk) {
         return false;
     if (!slot_barrier(SlotRequest::Load, std::move(from_disk)))
         return false;
-    std::lock_guard lock(input_mutex_);
-    input_ = input_p2_ = {};
-    pressed_ = pressed_p2_ = 0;
-    coin_ = coin_pressed_ = coin_p2_ = coin_p2_pressed_ = false;
+    clear_input();
     requests.fetch_and(ToggleFps);
     return true;
 }
 
-void VideoQueue::publish_input(const dream::maple::ControllerState& pad1,
-                               const dream::maple::ControllerState& pad2, bool coin1, bool coin2) {
+void VideoQueue::clear_input() {
     std::lock_guard lock(input_mutex_);
-    pressed_ |= static_cast<std::uint16_t>(input_.buttons & ~pad1.buttons);
+    input_ = input_p2_ = {};
+    pressed_ = pressed_p2_ = 0;
+    coin_ = coin_pressed_ = coin_p2_ = coin_p2_pressed_ = false;
+}
+
+void VideoQueue::publish_input(const dream::maple::ControllerState& pad1,
+                               const dream::maple::ControllerState& pad2, bool coin1, bool coin2,
+                               std::uint16_t taps, bool coin_tap) {
+    std::lock_guard lock(input_mutex_);
+    pressed_ |= static_cast<std::uint16_t>((input_.buttons & ~pad1.buttons) | taps);
     pressed_p2_ |= static_cast<std::uint16_t>(input_p2_.buttons & ~pad2.buttons);
-    coin_pressed_ |= !coin_ && coin1;
+    coin_pressed_ |= (!coin_ && coin1) || coin_tap;
     coin_p2_pressed_ |= !coin_p2_ && coin2;
     input_ = pad1;
     input_p2_ = pad2;

@@ -286,6 +286,8 @@ bool Window::poll(bool menu_open) {
     bool capture_frame = false;
     WindowShortcut slot_key = WindowShortcut::None;
     bool menu_press = false, back_press = false;
+    bool lost_focus = false;
+    input::InputMapper::Presses taps{};
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
         if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
@@ -375,11 +377,22 @@ bool Window::poll(bool menu_open) {
                 refresh = true;
                 break;
             case SDL_EVENT_WINDOW_FOCUS_LOST:
+                lost_focus = true;
                 focused_ = false;
                 capture_.key_down(nullptr);
                 break;
             case SDL_EVENT_WINDOW_FOCUS_GAINED:
                 focused_ = true;
+                break;
+            case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+                if (const auto* code = SDL_GetGamepadStringForButton(
+                        static_cast<SDL_GamepadButton>(ev.gbutton.button)))
+                    mapper_.button_down(taps, ev.gbutton.which, code);
+                break;
+            case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
+                if (!SDL_IsGamepad(ev.jbutton.which))
+                    mapper_.button_down(taps, ev.jbutton.which,
+                                        "raw_b" + std::to_string(ev.jbutton.button));
                 break;
             case SDL_EVENT_KEY_DOWN:
                 if (capture_poll) {
@@ -392,7 +405,8 @@ bool Window::poll(bool menu_open) {
                     else
                         capture_.key_down(sc == SDL_SCANCODE_ESCAPE ? nullptr
                                                                     : SDL_GetScancodeName(sc));
-                }
+                } else if (!ev.key.repeat)
+                    mapper_.key_down(taps, ev.key.scancode);
                 break;
             case SDL_EVENT_KEY_UP:
                 if (capture_poll && capture_modifier_ &&
@@ -432,7 +446,8 @@ bool Window::poll(bool menu_open) {
     pressed_[static_cast<unsigned>(Control::Capture)] = capture_frame;
     pressed_[static_cast<unsigned>(Control::QuickSave)] = slot_key == WindowShortcut::QuickSave;
     pressed_[static_cast<unsigned>(Control::QuickLoad)] = slot_key == WindowShortcut::QuickLoad;
-    mapper_.update(controllers_, keyboard.data(), blocked, menu_open, menu_press);
+    mapper_.update(controllers_, keyboard.data(), blocked || lost_focus, menu_open, menu_press,
+                   taps);
 
     // Seconds since the last poll, for the trigger ramp. Measured rather than assumed, so the ramp
     // takes the same wall time on a fast host as on a slow one.
