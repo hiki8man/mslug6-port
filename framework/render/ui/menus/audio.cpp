@@ -5,9 +5,16 @@
 
 namespace dream::render::ui {
 
+void ImGuiOverlay::set_audio_groups_available(bool available) {
+    std::lock_guard lock(mutex_);
+    audio_groups_available_ = available;
+}
+
 AudioLevels ImGuiOverlay::audio_levels() const {
     std::lock_guard lock(mutex_);
-    return audio_levels_;
+    // Unclassified channels all map to effects. Keep stored preferences for
+    // profiles with a classifier, but apply only master gain without one.
+    return audio_groups_available_ ? audio_levels_ : AudioLevels{audio_levels_.master};
 }
 
 void ImGuiOverlay::draw_audio_page(float scale) {
@@ -24,9 +31,11 @@ void ImGuiOverlay::draw_audio_page(float scale) {
         }
     };
     adjust("##master", "audio.master", audio_levels_.master);
-    adjust("##music", "audio.music", audio_levels_.music);
-    adjust("##effects", "audio.effects", audio_levels_.effects);
-    adjust("##voice", "audio.voice", audio_levels_.voice);
+    if (audio_groups_available_) {
+        adjust("##music", "audio.music", audio_levels_.music);
+        adjust("##effects", "audio.effects", audio_levels_.effects);
+        adjust("##voice", "audio.voice", audio_levels_.voice);
+    }
 
     ImGui::Spacing();
     ImGui::Separator();

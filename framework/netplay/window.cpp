@@ -270,6 +270,7 @@ void start_window(boot::Live& live, const SessionProfile& session) {
     std::error_code ec;
     live.imgui.set_match_mode();
     live.imgui.set_game_menu(title, {});
+    live.imgui.set_audio_groups_available(session.game.audio_sources != nullptr);
     if (std::filesystem::is_regular_file(session.profile.settings_path, ec))
         live.imgui.set_config_path(session.profile.settings_path.string());
     live.imgui.set_sprite_filters_available(false);

@@ -93,15 +93,17 @@ void ImGuiOverlay::draw_video_page(Actions& actions, float scale) {
             actions.restart_renderer = true;
     }
     const auto options = menu_filters(active_backend_, sprite_filters_available_);
-    std::vector<std::string> filters;
-    filters.reserve(options.size());
-    for (const auto& option : options) filters.emplace_back(dream::i18n::tr(option.label));
-    const int index = static_cast<int>(filter_index(options, video_filter_));
-    if (const auto next = choice_row("##video_filter", dream::i18n::tr("video.filter"), scale,
-                                     filters, index, 0, sprite_filters_available_)) {
-        video_filter_ = options[static_cast<std::size_t>(*next)].mode;
-        save_config_toml();
-        actions.video_filter = video_filter_;
+    if (options.size() > 1) {
+        std::vector<std::string> filters;
+        filters.reserve(options.size());
+        for (const auto& option : options) filters.emplace_back(dream::i18n::tr(option.label));
+        const int index = static_cast<int>(filter_index(options, video_filter_));
+        if (const auto next = choice_row("##video_filter", dream::i18n::tr("video.filter"), scale,
+                                         filters, index)) {
+            video_filter_ = options[static_cast<std::size_t>(*next)].mode;
+            save_config_toml();
+            actions.video_filter = video_filter_;
+        }
     }
 
     if (crop_448p_locked_) {

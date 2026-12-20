@@ -39,6 +39,9 @@ bool WindowRun::open(const BootProfile& profile) {
         live = std::make_unique<Live>(session.window);
         live->imgui.set_lobby_available(game.open_lobby != nullptr);
         live->imgui.set_game_menu(game.title, patches.menu_entries());
+        live->imgui.set_audio_groups_available(game.audio_sources != nullptr);
+        live->imgui.set_sprite_filters_available(game.enable_sprite_tags &&
+                                                 game.capture_sprite_tags);
         if (arcade)
             live->imgui.set_arcade_settings(arcade->entries());
         live->imgui.set_config_path(settings_path.string());
@@ -82,7 +85,6 @@ bool WindowRun::open(const BootProfile& profile) {
             std::fprintf(stderr, "tex-dma: dirty\n");
     };
     live->enable_sprite_tags = game.enable_sprite_tags;
-    live->imgui.set_sprite_filters_available(live->enable_sprite_tags != nullptr);
     live->update_presentation();
     live->set_video_filter(live->imgui.video_filter());
     if (session.rtc_seconds) {

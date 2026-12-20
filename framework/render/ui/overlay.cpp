@@ -127,14 +127,17 @@ void ImGuiOverlay::draw_more_page(Actions& actions, float scale) {
     if (!arcade_settings_.empty() &&
         nav().row("##arcade_settings", i18n::tr("menu.arcade_settings"), scale, ">"))
         page_ = Page::Arcade;
-    if (nav().row("##patches", i18n::tr("menu.patches"), scale, ">")) {
+    const auto has_page = [&](PatchPage page) {
+        return std::ranges::any_of(patches_,
+                                   [page](const auto& item) { return item.menu.page == page; });
+    };
+    if (has_page(PatchPage::Patches) &&
+        nav().row("##patches", i18n::tr("menu.patches"), scale, ">")) {
         if (!config_path_.empty())
             load_patches_from_file(config_path_);
         page_ = Page::Patches;
     }
-    if (std::ranges::any_of(patches_,
-                            [](const auto& item) { return item.menu.page == PatchPage::Cheats; }) &&
-        nav().row("##cheats", i18n::tr("menu.cheats"), scale, ">"))
+    if (has_page(PatchPage::Cheats) && nav().row("##cheats", i18n::tr("menu.cheats"), scale, ">"))
         page_ = Page::Cheats;
 
     ImGui::Separator();

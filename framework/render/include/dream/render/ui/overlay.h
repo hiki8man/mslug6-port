@@ -79,6 +79,7 @@ public:
     void set_crop_448p_locked(bool locked);
     VideoFilter video_filter() const;
     AudioLevels audio_levels() const;
+    void set_audio_groups_available(bool available);
     Backend preferred_backend() const noexcept { return preferred_backend_; }
     void set_active_backend(Backend backend, bool fallback) noexcept {
         active_backend_ = backend;
@@ -205,6 +206,7 @@ private:
     bool crop_448p_locked_ = false;
     VideoFilter video_filter_ = VideoFilter::Original;
     AudioLevels audio_levels_{};
+    bool audio_groups_available_ = false;
     bool sprite_filters_available_ = false;
     Backend preferred_backend_ = Backend::Automatic;
     Backend active_backend_ = kDefaultBackend;
