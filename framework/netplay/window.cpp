@@ -2,8 +2,11 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <mutex>
 #include <stdexcept>
+#include <string>
 #include <thread>
+#include <utility>
 
 #include "boot/boot_video.h"
 #include "netplay/playback.h"
@@ -24,6 +27,15 @@ public:
     std::atomic<bool> closing{false};
     boot::VideoQueue queue;
     WindowVideo pictures;
+
+    void set_timing(std::string text) override {
+        std::lock_guard lock(timing_mutex_);
+        pending_timing_ = std::move(text);
+    }
+    std::string take_timing() {
+        std::lock_guard lock(timing_mutex_);
+        return std::exchange(pending_timing_, {});
+    }
 
     void pump() override {
         if (closing)
@@ -62,6 +74,8 @@ public:
     }
 
 private:
+    std::mutex timing_mutex_;
+    std::string pending_timing_;
     const boot::Patches& patches_;
     bool video_;
     Playback audio_;
@@ -109,15 +123,16 @@ int run_window(const SessionProfile& session, bool window, unsigned volume,
     }
     render::Window host;
     boot::Live live(host);
-    const std::string title = std::string(session.game.title) + " - LAN";
+    const std::string prefix = std::string(session.game.title) + " - ";
+    const std::string title = prefix + "LAN";
+    const bool hidden = SDL_getenv("DREAM_LAN_HIDDEN") != nullptr;
     // Offline first-run migration may create config.toml. A match only
     // reads an existing profile and otherwise uses the built-in defaults.
     std::error_code ec;
     if (std::filesystem::is_regular_file(session.profile.settings_path, ec))
         live.imgui.set_config_path(session.profile.settings_path.string());
     live.show_fps = false;
-    if (SDL_getenv("DREAM_LAN_HIDDEN") &&
-        !host.create(title.c_str(), 960, 720, false, 0.f, render::kDefaultBackend, true))
+    if (hidden && !host.create(title.c_str(), 960, 720, false, 0.f, render::kDefaultBackend, true))
         throw std::runtime_error(host.error());
     if (!live.start(0, false, title, session.patches))
         throw std::runtime_error(live.error);
@@ -151,6 +166,7 @@ int run_window(const SessionProfile& session, bool window, unsigned volume,
             }
             graphics_done = true;
         });
+        std::string shown_timing;
         while (!graphics_done) {
             if (!host.poll(false)) {
                 bridge.closing = true;
@@ -158,6 +174,13 @@ int run_window(const SessionProfile& session, bool window, unsigned volume,
                 break;
             }
             poll_controls(host, bridge.queue);
+            auto timing = bridge.take_timing();
+            if (!timing.empty() && timing != shown_timing &&
+                SDL_SetWindowTitle(host.sdl_window(), (prefix + timing).c_str())) {
+                shown_timing = std::move(timing);
+                if (hidden)
+                    std::fprintf(stderr, "LAN title %s\n", SDL_GetWindowTitle(host.sdl_window()));
+            }
             render::sleep_precise_ns(2'000'000);
         }
     } catch (...) {

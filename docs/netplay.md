@@ -155,6 +155,13 @@ Service, Test, pause, quick saves and the Tab menu are inactive in a match.
 `--volume` changes only local playback (0–100). Without either switch the
 executable also supports the headless checks.
 
+During a match the window title shows `Metal Slug 6 - 24RTT-2J 2D 1RA 0RB`.
+RTT and jitter are GekkoNet averages in milliseconds. D is the local input
+delay, RA is the active runahead (zero during synchronized loading), and RB
+is the latest rollback depth. All three use VBlanks. The title samples twice
+per second. RB clears after two seconds without a new correction. RTT and J
+show question marks after 1.5 seconds without peer traffic.
+
 The LAN executable shares the offline window, input mapper, video queue
 and DX11 renderer. Local crop and stretch preferences apply. The filter
 stays on Original to keep local sprite tagging out of synchronized state.

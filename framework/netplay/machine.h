@@ -39,6 +39,7 @@ struct OutputSink {
     virtual void sample() = 0;
     virtual std::uint32_t input() = 0;
     virtual void pump() = 0;
+    virtual void set_timing(std::string text) = 0;
 };
 
 struct Boot {

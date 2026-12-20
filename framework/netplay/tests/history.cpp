@@ -8,6 +8,7 @@
 #include "doctest.h"
 #include "netplay/driver.h"
 #include "netplay/input.h"
+#include "netplay/timing.h"
 
 namespace dream::netplay {
 namespace {
@@ -213,6 +214,28 @@ TEST_CASE("invalid or stale pad layout falls back without touching either seat")
         CHECK(*h.rewind(child) == *original);
         h.rewind(parent);
     }
+}
+
+TEST_CASE("LAN title tracks the latest correction and expires stale readings") {
+    using namespace std::chrono_literals;
+    TimingDisplay timing;
+    const auto start = std::chrono::steady_clock::time_point{};
+    GekkoNetworkStats net{};
+    net.avg_ping = 23.6f;
+    net.jitter = 2.4f;
+    GekkoRollbackStats rb{};
+    CHECK(timing.due(start));
+    CHECK(timing.sample(start, net, rb, 0, 2, 1) == "24RTT-2J 2D 1RA 0RB");
+    CHECK_FALSE(timing.due(start + 499ms));
+    CHECK(timing.due(start + 500ms));
+    rb.total_count = 1;
+    rb.last_frames = 3;
+    rb.max_frames = 6;
+    CHECK(timing.sample(start + 500ms, net, rb, 0, 2, 1) == "24RTT-2J 2D 1RA 3RB");
+    ++rb.total_count;
+    CHECK(timing.sample(start + 1s, net, rb, 0, 2, 1) == "24RTT-2J 2D 1RA 3RB");
+    CHECK(timing.sample(start + 2500ms, net, rb, 1500, 2, 0) == "?RTT-?J 2D 0RA 3RB");
+    CHECK(timing.sample(start + 3s, net, rb, 0, 2, 1) == "24RTT-2J 2D 1RA 0RB");
 }
 
 TEST_CASE("runahead cannot exceed either player's input delay") {

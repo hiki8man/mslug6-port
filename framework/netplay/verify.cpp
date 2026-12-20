@@ -17,6 +17,7 @@
 #include "netplay/loopback.h"
 #include "netplay/room.h"
 #include "netplay/session_profile.h"
+#include "netplay/timing.h"
 
 namespace dream::netplay {
 namespace {
@@ -123,8 +124,13 @@ void pair_test(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
         require(handle == i, "invalid Gekko seat");
     }
     const auto ra = static_cast<unsigned char>(params.effective_ra());
+    unsigned char active_ra = 0;
+    auto set_ra = [&](unsigned char value) {
+        gekko_set_runahead(g, value);
+        active_ra = value;
+    };
     gekko_set_local_delay(g, seat, static_cast<unsigned char>(params.delay[seat]));
-    gekko_set_runahead(g, ra);
+    set_ra(ra);
     gekko_set_input_prediction_window(g, 0);
     if (pair.realtime)
         gekko_set_time_sync(g, 2000);
@@ -142,10 +148,25 @@ void pair_test(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
     double extra = 0;
     Output sum;
     std::uint64_t inputs = 0;
+    TimingDisplay timing;
+    auto publish_timing = [&] {
+        if (!pair.window || !started)
+            return;
+        const auto now = Clock::now();
+        if (!timing.due(now))
+            return;
+        GekkoNetworkStats net{};
+        GekkoRollbackStats rb{};
+        gekko_network_stats(g, 1 - seat, &net);
+        gekko_rollback_stats(g, &rb);
+        m.sink()->set_timing(timing.sample(now, net, rb, gekko_peer_receive_idle_ms(g, 1 - seat),
+                                           params.delay[seat], active_ra));
+    };
     auto pump = [&] {
         if (m.sink())
             m.sink()->pump();
         gekko_network_poll(g);
+        publish_timing();
     };
     auto notices = [&] {
         int count = 0;
@@ -169,6 +190,7 @@ void pair_test(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
         auto events = gekko_update_session_held(g, &count);
         driver.process(events, count);
         notices();
+        publish_timing();
         const auto frontier = gekko_confirmed_frame(g);
         if (frontier > confirmed) {
             progress = Clock::now();
@@ -212,7 +234,7 @@ void pair_test(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     continue;
                 }
-                gekko_set_runahead(g, 0);
+                set_ra(0);
                 poll();
                 drain_to = room->align_load(trigger, at(trigger).output.load, driver.frame(), pump);
                 require(drain_to <= last, "load extends beyond session");
@@ -245,7 +267,7 @@ void pair_test(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
                 loading = !loading;
                 driver.lockstep(loading);
                 gekko_set_input_prediction_window(g, loading || title ? 0 : History::depth);
-                gekko_set_runahead(g, loading ? 0 : ra);
+                set_ra(loading ? 0 : ra);
                 extra = 0;
                 progress = deadline = Clock::now();
                 continue;
@@ -300,7 +322,7 @@ void pair_test(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
         }
         throw;
     }
-    gekko_set_runahead(g, 0);
+    set_ra(0);
     poll();
     driver.boundary(*g);
     const auto elapsed = std::chrono::duration<double>(Clock::now() - began).count();
