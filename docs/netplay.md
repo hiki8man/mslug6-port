@@ -1,14 +1,67 @@
-# LAN netplay integration plan
+# LAN netplay integration
 
-**Status — design for the first Windows x64 integration.** The standalone
-prototype runs two players over UDP. This branch starts with the plan only.
-The main application does not yet offer a LAN menu.
+**Status — Windows x64 headless rollback core.** This branch builds an
+independent diagnostic executable with the [pinned GekkoNet sources](../third_party/GekkoNet/UPSTREAM.txt).
+The loopback test runs two local processes. Room negotiation, personal board
+transfer, automatic load barriers, window presentation and audible output remain
+in the prototype. The offline application has no LAN menu.
 
 The goal is to bring the tested session into the normal build while preserving
 offline play, personal saves and the original game's input timing. Each player
 prepares their own matching game data locally. The first milestone targets a
 trusted IPv4 LAN with direct IP entry. It needs no GNS, chat, matchmaking or
 public relay.
+
+## Build and check the core
+
+From the repository root, use a Windows x64 MSVC developer prompt with
+CMake, Ninja and Python 3.11 or newer. Prepare your own legally dumped game
+data with the usual [local preparation steps](../README.md). Use a separate
+build directory because the online runtime tracks guest writes. The default
+build leaves `DREAM_NETPLAY` off.
+
+```powershell
+cmake -S . -B build-net -G Ninja -DCMAKE_BUILD_TYPE=Release -DDREAM_RENDERER=OFF -DDREAM_NETPLAY=ON -DDREAM_BUILD_TESTS=ON -DCMAKE_DEPENDS_USE_COMPILER=OFF
+cmake --build build-net --target dream_netplay_tests
+ctest --test-dir build-net -R netplay.history --output-on-failure
+cmake --build build-net --target mslug6_lan
+.\build-net\game\mslug6_lan.exe --verify --start 8700 --steps 600
+python -B framework/netplay/tests/loopback.py build-net/game/mslug6_lan.exe
+```
+
+The history tests need no cartridge. The executable target appears after
+preparation and configuration. The headless driver cold boots the board with
+a fixed RTC seed, no personal flash or SRAM path, and the built-in patch
+defaults. It runs locally until the dispatch following VBlank `--start - 1`
+(default start 2400). Select a point after boot where the guest returns to
+the dispatcher every VBlank. The driver stops if a boundary is missed.
+
+- `--verify` checks groups of up to six VBlanks. It injects incorrect 2P
+  inputs, undoes those steps and compares the complete initial snapshot.
+  Replaying the resolved inputs without tracking must reproduce every TA
+  and PCM result and the full final snapshot. `retained_bytes` counts the
+  retained device-page payload and delta capacities. Scratch buffers, source
+  hints, verification snapshots and process overhead are excluded.
+- The Python check starts a reference and two connected UDP sockets on
+  127.0.0.1. It checks final confirmation, inputs, TA commands, PCM and full
+  state against the reference. Its default test adds 24 ms of one-way delay
+  and uses D2 on each seat with RA1. Exact rollback counts vary by scheduling.
+  No public network or external worktree is needed.
+- Both commands accept `--replay-input FILE` for a recorded 1P run and
+  `--d1`, `--d2`, `--ra` in VBlanks. The Python check adds button pulses to
+  force predictions to change. The headless executable only adds them when
+  given `--pulse`. Each seat uses the window's last-input SOCD policy once per
+  live sample. A newer opposing direction wins immediately. Releasing it
+  restores the held direction. Simultaneous opposites from rest stay neutral
+  until one is released. Plain recordings retain their resolved inputs.
+  Retries, corrections and previews never advance the cleaner.
+- Gekko stores local frame handles. A rewind resolves VRAM references against
+  each step's end-of-step RAM before restoring raw bytes. The same check
+  guards hints left behind by discarded timelines. Runahead uses one separate
+  before-image and unwinds before the network pump resumes. A confirmed
+  history boundary invalidates older handles. The current diagnostic checks
+  this boundary at the end of the session. It does not negotiate a match,
+  synchronize NVRAM or detect level transitions yet.
 
 ## What the prototype established
 
@@ -154,7 +207,7 @@ gains on the local output side, outside the synchronized PCM checksum.
 | --- | --- |
 | Local only | Keyboard and gamepad bindings, combinations, UI language, fullscreen, filters, scaling and the four volume controls |
 | Inherit from the host's board copy | Lives, time, continue, violence, Free Play and other saved arcade settings, with the room override for difficulty |
-| Agree before boot and lock | Maximum brightness, overscan removal and the Mission 2 sky fix. Start with loading optimization and 1-1-2 preload enabled on both ends. |
+| Agree before boot and lock | Maximum brightness, overscan removal and the Mission 2 sky fix. Start with draw timing optimization, loading optimization and 1-1-2 preload enabled on both ends. |
 | Disable during play | Cheats, debug and service controls, TEST, quick saves and loads, pause, reset, unlimited speed and renderer changes that restart the board |
 
 Enforce restrictions in both menu actions and hotkeys. Opening Tab should
