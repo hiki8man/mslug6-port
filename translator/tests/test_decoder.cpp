@@ -1,4 +1,5 @@
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -18,7 +19,8 @@ struct OracleRow {
 
 std::vector<OracleRow> load_oracle() {
     std::vector<OracleRow> rows;
-    std::ifstream in(DREAM_SH4_ORACLE);
+    // CMake supplies a UTF-8 path, which may not match the Windows ANSI code page.
+    std::ifstream in(std::filesystem::path{u8"" DREAM_SH4_ORACLE});
     REQUIRE_MESSAGE(in.good(), "oracle file missing: " DREAM_SH4_ORACLE);
     std::string line;
     while (std::getline(in, line)) {
