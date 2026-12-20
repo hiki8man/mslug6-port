@@ -19,22 +19,34 @@ struct WriteWatch {
     };
     Range ranges[3]{};
     inline static thread_local WriteWatch* active = nullptr;
+    bool audio_sampled = false;
     virtual void capture(Bank bank, unsigned index) = 0;
     virtual void upload(unsigned) {}
 
-    static void before(Bank bank, const std::uint8_t* base, std::size_t off, std::size_t len) {
+    static __forceinline void before(Bank bank, const std::uint8_t* base, std::size_t off,
+                                     std::size_t len) {
         auto* log = active;
         if (!log || !len)
             return;
         const auto& range = log->ranges[static_cast<unsigned>(bank)];
         if (base != range.base || off >= range.size)
             return;
+        const auto index = static_cast<unsigned>(off / block);
+        if (len <= block - off % block &&
+            (range.seen[index / 64] & (std::uint64_t{1} << (index % 64))))
+            return;
+        log->remember(bank, range, off, len);
+    }
+
+private:
+    __declspec(noinline) void remember(Bank bank, const Range& range, std::size_t off,
+                                       std::size_t len) {
         const auto end = off + (len > range.size - off ? range.size - off : len);
         for (auto i = static_cast<unsigned>(off / block); i <= (end - 1) / block; ++i) {
             auto& word = range.seen[i / 64];
             const auto bit = std::uint64_t{1} << (i % 64);
             if (!(word & bit)) {
-                log->capture(bank, i);
+                capture(bank, i);
                 word |= bit;
             }
         }

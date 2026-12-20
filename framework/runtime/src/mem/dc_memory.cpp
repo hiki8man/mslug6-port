@@ -118,6 +118,9 @@ void DcMemory::capture(Checkpoint& slot) {
         slot.bytes(ram_.get(), kRamSize);
         slot.bytes(vram_.get(), kVramSize);
         slot.bytes(aram_.get(), kAramSize);
+#ifdef DREAM_NETPLAY
+        slot.on_restore([this] { invalidate_audio_pages(); });
+#endif
     }
     capture_console(slot);
     slot.bytes(ocram_.get(), kOcramSize);

@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "dream/runtime/maple/maple.h"
 #include "dream/runtime/mem/dc_memory.h"
 #include "dream/runtime/mem/write_watch.h"
 
@@ -19,7 +20,7 @@ using Word = std::uint32_t;
 constexpr unsigned chunk = 64;
 constexpr unsigned page = 16384;
 
-// Device images contain large unchanged spans (including the BIOS). Share
+// Device images contain large unchanged spans. Share
 // equal pages with the previous step, without changing the disk slot format.
 struct Devices {
     std::vector<Checkpoint::Image> pages;
@@ -45,6 +46,7 @@ struct Devices {
         for (const auto& p : pages) data->insert(data->end(), p->begin(), p->end());
         return data;
     }
+
 };
 
 template <unsigned N>
@@ -66,6 +68,8 @@ struct Entry {
 }  // namespace
 
 struct History::Impl : mem::WriteWatch {
+    DcMemory& memory;
+    std::array<Byte, DcMemory::kRamSize / block> saved_ram{};
     Byte* banks[3];
     std::vector<std::uint64_t> seen[3];
     std::vector<Block<block>> scratch;
@@ -82,7 +86,8 @@ struct History::Impl : mem::WriteWatch {
     };
     std::vector<Hint> pending;
 
-    Impl(DcMemory& m, UploadProbe fn) : banks{m.ram(), m.vram(), m.aram()}, probe(std::move(fn)) {
+    Impl(DcMemory& m, UploadProbe fn)
+        : memory(m), banks{m.ram(), m.vram(), m.aram()}, probe(std::move(fn)) {
         constexpr Word sizes[]{DcMemory::kRamSize, DcMemory::kVramSize, DcMemory::kAramSize};
         for (unsigned i = 0; i < 3; ++i) {
             seen[i].resize(sizes[i] / block / 64);
@@ -97,6 +102,8 @@ struct History::Impl : mem::WriteWatch {
         rec.bank = bank;
         rec.offset = index * block;
         std::memcpy(rec.bytes, banks[static_cast<unsigned>(bank)] + rec.offset, block);
+        if (bank == Bank::Ram)
+            saved_ram[index] = 1;
     }
     void upload(Word dest) override {
         if (!probe || dest % chunk)
@@ -111,11 +118,18 @@ struct History::Impl : mem::WriteWatch {
     void finish(Entry* save) {
         if (active != this)
             throw std::logic_error("no active rollback step");
+        memory.set_history_ram_flags(nullptr);
         active = nullptr;
         for (const auto& rec : scratch) {
             const auto b = static_cast<unsigned>(rec.bank);
             auto* base = banks[b] + rec.offset;
             seen[b][rec.offset / block / 64] = 0;
+            if (rec.bank == Bank::Ram)
+                saved_ram[rec.offset / block] = 0;
+            // A discarded preview and its undo cancel unless playback saw the preview.
+            // Conversely, a committed step without an audio packet still changed ARAM.
+            if (rec.bank == Bank::Aram && (save != nullptr) != audio_sampled)
+                memory.invalidate_audio_page(rec.offset);
             if (!save) {
                 std::memcpy(base, rec.bytes, block);
                 continue;
@@ -159,6 +173,7 @@ Ticket History::reset(int frame, Checkpoint::Image devices) {
     if (Impl::active || !devices)
         throw std::logic_error("invalid history boundary");
     h.entries.clear();
+    h.memory.invalidate_audio_pages();
     h.entries.push_back({{++h.serial, frame}, Devices(devices, nullptr), {}, {}});
     return current();
 }
@@ -178,7 +193,9 @@ Ticket History::current() const {
 void History::begin() {
     if (Impl::active || impl_->entries.empty())
         throw std::logic_error("invalid rollback step");
+    impl_->audio_sampled = false;
     Impl::active = impl_.get();
+    impl_->memory.set_history_ram_flags(impl_->saved_ram.data());
 }
 Ticket History::commit(Checkpoint::Image devices) {
     auto& h = *impl_;
@@ -211,8 +228,11 @@ Checkpoint::Image History::rewind(Ticket target) {
         // All references point into RAM at the END of this particular step.
         for (const auto& ref : step.references)
             std::memcpy(h.banks[1] + ref.vram, h.banks[0] + ref.ram, chunk);
-        for (const auto& r : step.raw)
+        for (const auto& r : step.raw) {
+            if (r.bank == Bank::Aram)
+                h.memory.invalidate_audio_page(r.offset);
             std::memcpy(h.banks[static_cast<unsigned>(r.bank)] + r.offset, r.bytes, chunk);
+        }
         h.entries.pop_back();
     }
     return devices;

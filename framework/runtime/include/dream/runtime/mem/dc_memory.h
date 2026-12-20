@@ -5,6 +5,10 @@
 // log shows what it touched.
 #pragma once
 
+#ifdef DREAM_NETPLAY
+#include <bitset>
+#endif
+
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -140,6 +144,36 @@ public:
     std::uint8_t* ram() noexcept { return ram_.get(); }
     std::uint8_t* vram() noexcept { return vram_.get(); }
     std::uint8_t* aram() noexcept { return aram_.get(); }
+#ifdef DREAM_NETPLAY
+    // A wave page covers exactly one 64-bit word in the first-write bitmap.
+    // Undo writes bypass the bus. Retain those separately until the next packet.
+    static constexpr unsigned kAudioPage = WriteWatch::block * 64;
+    using AudioPages = std::bitset<kAramSize / kAudioPage>;
+    void invalidate_audio_pages() noexcept { pending_audio_.set(); }
+    void invalidate_audio_page(unsigned offset) { pending_audio_.set(offset / kAudioPage); }
+    AudioPages take_audio_pages() noexcept {
+        auto* log = WriteWatch::active;
+        constexpr auto bank = static_cast<unsigned>(Bank::Aram);
+        if (log && log->ranges[bank].base == aram() && log->ranges[bank].size == kAramSize) {
+            const auto* seen = log->ranges[bank].seen;
+            for (unsigned i = 0; i < pending_audio_.size(); ++i)
+                if (seen[i])
+                    pending_audio_.set(i);
+            log->audio_sampled = true;
+        } else {
+            // Attachment and synchronized loading can run without a write watch.
+            invalidate_audio_pages();
+        }
+        const auto pages = pending_audio_;
+        pending_audio_.reset();
+        return pages;
+    }
+
+private:
+    AudioPages pending_audio_{};
+
+public:
+#endif
     // Console images are allocated on demand. On Atomiswave the cabinet Flash and
     // SRAM are separate MMIO devices, so neither fallback is mapped by default.
     void use_atomiswave(std::function<void(std::uint8_t*)> format_flash);

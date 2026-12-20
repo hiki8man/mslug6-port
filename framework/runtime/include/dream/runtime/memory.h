@@ -55,9 +55,35 @@ public:
         }
         return read64_slow(addr);
     }
+#ifdef DREAM_NETPLAY
+    // Borrowed for one active History step. All main RAM mirrors share the flags.
+    void set_history_ram_flags(const std::uint8_t* flags) noexcept { ram_flags_ = flags; }
+#endif
+
+private:
+#ifdef DREAM_NETPLAY
+    const std::uint8_t* ram_flags_ = nullptr;
+    __declspec(noinline) void remember_ram(std::uint32_t off, unsigned width) {
+        mem::WriteWatch::before(mem::Bank::Ram, fast_ram_write_, off, width);
+    }
+    template <unsigned Width>
+    __forceinline void before_ram(std::uint32_t addr) {
+        constexpr auto block = mem::WriteWatch::block;
+        const auto off = addr & 0x00FFFFFFu;
+        // Even when the first block was saved, a straddling store can touch a new one.
+        if (ram_flags_ && off % block <= block - Width && ram_flags_[off / block])
+            return;
+        remember_ram(off, Width);
+    }
+#else
+    template <unsigned>
+    static void before_ram(std::uint32_t) {}
+#endif
+
+public:
     void write8(std::uint32_t addr, std::uint8_t v) {
         if (fast_ram_write_ && !journaling && !hash_writes && is_fast_ram(addr)) {
-            mem::WriteWatch::before(mem::Bank::Ram, fast_ram_write_, addr & 0x00FFFFFFu, sizeof(v));
+            before_ram<sizeof(v)>(addr);
             fast_ram_write_[addr & 0x00FFFFFFu] = v;
             return;
         }
@@ -66,7 +92,7 @@ public:
     void write16(std::uint32_t addr, std::uint16_t v) {
         if (fast_ram_write_ && !journaling && !hash_writes && is_fast_ram(addr) &&
             (addr & 0x00FFFFFFu) <= 0x00FFFFFEu) {
-            mem::WriteWatch::before(mem::Bank::Ram, fast_ram_write_, addr & 0x00FFFFFFu, sizeof(v));
+            before_ram<sizeof(v)>(addr);
             std::memcpy(fast_ram_write_ + (addr & 0x00FFFFFFu), &v, 2);
             return;
         }
@@ -75,7 +101,7 @@ public:
     void write32(std::uint32_t addr, std::uint32_t v) {
         if (fast_ram_write_ && !journaling && !hash_writes && is_fast_ram(addr) &&
             (addr & 0x00FFFFFFu) <= 0x00FFFFFCu) {
-            mem::WriteWatch::before(mem::Bank::Ram, fast_ram_write_, addr & 0x00FFFFFFu, sizeof(v));
+            before_ram<sizeof(v)>(addr);
             std::memcpy(fast_ram_write_ + (addr & 0x00FFFFFFu), &v, 4);
             return;
         }
@@ -84,7 +110,7 @@ public:
     void write64(std::uint32_t addr, std::uint64_t v) {
         if (fast_ram_write_ && !journaling && !hash_writes && is_fast_ram(addr) &&
             (addr & 0x00FFFFFFu) <= 0x00FFFFF8u) {
-            mem::WriteWatch::before(mem::Bank::Ram, fast_ram_write_, addr & 0x00FFFFFFu, sizeof(v));
+            before_ram<sizeof(v)>(addr);
             std::memcpy(fast_ram_write_ + (addr & 0x00FFFFFFu), &v, 8);
             return;
         }

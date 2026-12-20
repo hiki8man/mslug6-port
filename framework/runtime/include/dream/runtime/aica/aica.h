@@ -44,6 +44,9 @@ public:
     void write(std::uint32_t addr, std::uint32_t value, unsigned size) override;
     // ARM side (ArmBus)
     std::uint8_t* aram() noexcept override { return memory_.aram(); }
+#ifdef DREAM_NETPLAY
+    auto take_audio_pages() noexcept { return memory_.take_audio_pages(); }
+#endif
     std::uint32_t arm_reg_read(std::uint32_t offset, unsigned size) override;
     void arm_reg_write(std::uint32_t offset, std::uint32_t value, unsigned size) override;
 

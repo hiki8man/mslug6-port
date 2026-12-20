@@ -17,7 +17,7 @@ target_link_libraries(dream_netplay_headless PUBLIC dream::netplay PRIVATE ws2_3
 dream_target_defaults(dream_netplay_headless)
 
 if(DREAM_BUILD_TESTS)
-  add_executable(dream_netplay_tests tests/history.cpp
+  add_executable(dream_netplay_tests tests/history.cpp tests/write_tracking.cpp
     "${DREAM_ROOT}/framework/runtime/tests/test_main.cpp")
   target_include_directories(dream_netplay_tests SYSTEM PRIVATE "${DREAM_ROOT}/third_party/doctest")
   target_link_libraries(dream_netplay_tests PRIVATE dream_netplay)
