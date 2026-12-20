@@ -99,6 +99,11 @@ function(aw_add_game)
   endif()
   target_link_libraries(${_target} PRIVATE aw_game_support)
   dream_target_defaults(${_target})
+  if(DREAM_NETPLAY AND DREAM_RENDERER)
+    add_custom_command(TARGET ${_target} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SDL3::SDL3-shared>"
+              "$<TARGET_FILE_DIR:${_target}>/SDL3.dll" VERBATIM)
+  endif()
   if(TARGET dream::render_window AND DREAM_WINDOWS_THUNK AND (DREAM_VULKAN_DX11 OR DREAM_XP_WINDOW))
     if(NOT TARGET SDL3::SDL3-shared)
       message(FATAL_ERROR "The Windows compatibility package requires shared SDL3")

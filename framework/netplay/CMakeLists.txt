@@ -8,12 +8,19 @@ target_compile_options(dream_gekko PRIVATE /Zc:__cplusplus /utf-8)
 
 add_library(dream_netplay STATIC history.cpp machine.cpp driver.cpp)
 target_link_libraries(dream_netplay PUBLIC dream::boot dream::translator dream_gekko)
+if(TARGET dream_audio)
+  target_link_libraries(dream_netplay PUBLIC dream::audio)
+  target_compile_definitions(dream_netplay PUBLIC DREAM_WITH_AUDIO)
+endif()
 dream_target_defaults(dream_netplay)
 add_library(dream::netplay ALIAS dream_netplay)
 
 # Keep the local test transport and command-line checks out of the simulation library.
 add_library(dream_netplay_headless STATIC verify.cpp loopback.cpp room.cpp)
 target_link_libraries(dream_netplay_headless PUBLIC dream::netplay PRIVATE ws2_32 winmm)
+if(DREAM_RENDERER)
+  target_sources(dream_netplay_headless PRIVATE window.cpp playback.cpp)
+endif()
 dream_target_defaults(dream_netplay_headless)
 
 if(DREAM_BUILD_TESTS)

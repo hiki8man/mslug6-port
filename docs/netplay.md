@@ -1,10 +1,9 @@
 # LAN netplay integration
 
-**Status — Windows x64 headless rollback core.** This branch builds an
-independent diagnostic executable with the [pinned GekkoNet sources](../third_party/GekkoNet/UPSTREAM.txt).
-The loopback test runs two local processes. Room negotiation, personal board
-transfer, automatic load barriers, window presentation and audible output remain
-in the prototype. The offline application has no LAN menu.
+**Status — Windows x64 direct IP trial.** The standalone executable uses the
+[pinned GekkoNet sources](../third_party/GekkoNet/UPSTREAM.txt). It supports
+a headless session and an optional DX11 window with SDL3 playback. The
+offline application has no LAN menu.
 
 The goal is to bring the tested session into the normal build while preserving
 offline play, personal saves and the original game's input timing. Each player
@@ -36,6 +35,12 @@ defaults. It runs locally until the dispatch following VBlank `--start - 1`
 (default start 2400). Select a point after boot where the guest returns to
 the dispatcher every VBlank. The driver stops if a boundary is missed.
 
+If a translated loop delays the next dispatch, the game adapter can opt in
+to a safe pause. After three quarters of a VBlank period the SH-4 may yield
+at a verified PC and return address with a translated resume label. Pending
+device events and interrupts run first. The guard lives in the game adapter
+and never advances the guest clock. Snapshots still use the outer dispatcher.
+
 - `--verify` checks groups of up to six VBlanks. It injects incorrect 2P
   inputs, undoes those steps and compares the complete initial snapshot.
   Replaying the resolved inputs without tracking must reproduce every TA
@@ -59,9 +64,125 @@ the dispatcher every VBlank. The driver stops if a boundary is missed.
   each step's end-of-step RAM before restoring raw bytes. The same check
   guards hints left behind by discarded timelines. Runahead uses one separate
   before-image and unwinds before the network pump resumes. A confirmed
-  history boundary invalidates older handles. The current diagnostic checks
-  this boundary at the end of the session. It does not negotiate a match,
-  synchronize NVRAM or detect level transitions yet.
+  history boundary invalidates older handles. The local loopback diagnostic checks
+  this boundary on exit. Direct IP sessions also check loading transitions.
+
+## Rollback storage and first-step reuse
+
+RAM writes save each 256-byte block once per tracked step. Repeated inline
+stores within that block bypass the recorder. A store that crosses a block
+boundary checks both blocks. History retains changed 64-byte chunks and
+shares equal 16 KiB device pages across adjacent steps. Default AW checkpoints
+omit the inactive [console memory banks](runtime-memory.md#atomiswave-console-memory).
+
+On a paired rollback load and advance, the driver can keep the first step's
+result if Maple has not read the changed pad since its input latch. Both
+seats must use only directions and A/B/C. The driver checks both stored
+latches, copies only the affected device pages, keeps the pending audio
+packet and issues a fresh history handle. A six-VBlank correction can then
+require only five guest steps.
+
+Loading, speculative previews, coin/start, system buttons, extra buttons,
+opposed directions or a failed latch check force normal replay. A window
+also requires replay if that step submitted a draw. This avoids keeping
+another VRAM image for every such step. Set `DREAM_NETPLAY_DISABLE_REUSE=1`
+to force replay for comparison. The session summary reports `reused`.
+
+## Direct IP sessions
+
+Use two copies of the same executable, configuration and prepared data.
+From the repository root, substitute the other PC's address on each side.
+The host plays 1P, the guest plays 2P. Both must pass `--ready` and
+agree on the start step, duration and pacing. Each process binds two UDP
+ports. With the default base of 39061 the host uses 39061 and 39063 and the
+guest uses 39062 and 39064. Use the same `--port` base on both machines.
+
+```powershell
+# Host
+.\build-net\game\mslug6_lan.exe --host 192.168.1.11 --ready --difficulty 4 --d1 2 --ra 1 --realtime
+# Guest
+.\build-net\game\mslug6_lan.exe --join 192.168.1.10 --ready --d2 2 --ra 1 --realtime
+```
+
+- Use a trusted LAN. The protocol sends plain UDP with session identifiers,
+  checksums and retries for control messages. It provides no encryption or
+  peer authentication. Each peer supplies its own cartridge data.
+- The default session uses an erased flash and empty SRAM. To share a board,
+  the host can explicitly pass `--nvram PATH`. This sends the contents of
+  `PATH` and `PATH.sram.bin` (128 KiB each), which may include names and
+  scores. Only the host opens the files. The guest ignores its own path.
+  Both use a temporary board with no save destination. The host supplies
+  the starting RTC and difficulty. `--fixed-clock` selects a repeatable
+  seed for comparisons.
+- Both peers cold boot locally. By default they compare the full state before
+  VBlank 1600, then run 1800 network steps in the console driver. Override
+  these values with `--start` and `--steps`. Use `--realtime` to pace by the
+  guest scan clock with Gekko time sync. Without pacing the diagnostic runs
+  as fast as the link and both CPUs permit.
+- The game adapter observes load calls only in the LAN translation. A
+  prediction can introduce a false trigger or miss a real one. Both sides
+  first agree on the confirmed trigger and the furthest simulated step.
+  The lagging peer catches up with confirmed input. The other drains its
+  pending corrections. Entry and exit compare the same step, full state,
+  input history, TA commands and guest PCM. Prediction and RA stay disabled
+  during the synchronized load. The title keeps prediction disabled until
+  the next non-title load finishes. A mismatch stops the session.
+- `--lag-ms` delays the local outgoing Gekko packets. `--load-wait-ms`
+  holds this peer at each load exit while still servicing network traffic.
+  These options do not alter the emulated clock.
+
+## DX11 and audio trial
+
+Use the SDL3 development package from the regular Windows setup. Set
+`SDL3_DIR` to its CMake package directory. This build keeps the console
+entry point so errors and statistics remain visible.
+
+```powershell
+cmake -S . -B build-netwin -G Ninja -DCMAKE_BUILD_TYPE=Release -DDREAM_NETPLAY=ON -DDREAM_RENDERER=ON -DDREAM_DX11=ON -DDREAM_WIN32_GUI=OFF -DCMAKE_DEPENDS_USE_COMPILER=OFF "-DSDL3_DIR=$env:SDL3_DIR"
+cmake --build build-netwin --target mslug6_lan
+.\build-netwin\game\mslug6_lan.exe --host 192.168.1.11 --ready --window
+.\build-netwin\game\mslug6_lan.exe --join 192.168.1.10 --ready --window --volume 45
+```
+
+`--window` enables DX11, SDL3 playback and real-time pacing. It defaults
+to a one-million-step limit. Use WASD or arrows, J/K/L/U/I/O, 5 for coin
+and 1 for start on either seat. F11 toggles fullscreen and Esc leaves the
+match. `--audio` runs the same playback without opening a window.
+`--volume` changes only local playback (0–100). Without either switch the
+executable also supports the headless checks.
+
+The guest produces complete draw snapshots. The window takes the newest
+available picture without blocking simulation on the GPU. The first version
+uses original DX11 drawing, full VRAM copies and full texture invalidation.
+Room UI, controller assignment, filters and other backends remain pending.
+
+Audio uses an independent AICA mixer. The guest records slot and mixer
+writes at sample offsets and shares unchanged 16 KiB pages of wave memory
+between pending packets. The recorder checks only pages touched by the
+current step or rolled back since the last sample. Discarded previews
+never publish a packet. A full restore invalidates the page cache.
+A replay replaces its pending packet. Only confirmation
+releases the packet for playback. The local mixer continues active channels
+through waits at 44.1 kHz. Wave memory is sampled at VBlank boundaries.
+Long waits can exhaust the audio streamed by the guest. This path does not
+decode future ADX data independently. Check looping sounds, track changes
+and long waits by ear on real hardware.
+
+## Local two-process checks
+
+```powershell
+python -B framework/netplay/tests/lan.py build-net/game/mslug6_lan.exe --lag-ms 0 --ra 0
+python -B framework/netplay/tests/lan.py build-net/game/mslug6_lan.exe --lag-ms 24 --ra 2
+python -B framework/netplay/tests/lan.py build-netwin/game/mslug6_lan.exe --window --wait-ms 850 --lag-ms 43
+```
+
+Pass the same `--replay-input FILE` to each check to exercise credit, start
+and stage loading. The script creates different temporary boards and checks
+contents and modification times. It uses 127.0.0.1 and a fixed RTC. The
+window check uses hidden windows and SDL's dummy audio driver. It compares
+confirmed sound write counts and checks for queue underruns and drops.
+It cannot assess audible quality. Compare full state only within the same
+build. The window build includes sprite metadata in its checkpoints.
 
 ## What the prototype established
 

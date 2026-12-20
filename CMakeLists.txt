@@ -18,10 +18,10 @@ option(DREAM_BUILD_TESTS "Build unit tests and register them with CTest" ON)
 option(DREAM_WERROR "Treat warnings as errors in project targets" ON)
 option(DREAM_RENDERER
   "Build the SDL3 window and chosen graphics backend." ON)
-option(DREAM_NETPLAY "Build the standalone x64 headless rollback driver" OFF)
+option(DREAM_NETPLAY "Build the standalone x64 rollback driver with optional DX11 and SDL3 output" OFF)
 if(DREAM_NETPLAY AND (NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8
-    OR NOT MSVC_CXX_ARCHITECTURE_ID STREQUAL "x64" OR DREAM_RENDERER OR DREAM_WIN32_GUI))
-  message(FATAL_ERROR "DREAM_NETPLAY requires Windows x64 MSVC, DREAM_RENDERER=OFF and a console build")
+    OR NOT MSVC_CXX_ARCHITECTURE_ID STREQUAL "x64" OR (DREAM_RENDERER AND NOT DREAM_DX11) OR DREAM_WIN32_GUI))
+  message(FATAL_ERROR "DREAM_NETPLAY requires Windows x64 MSVC, a console entry point and either headless or DREAM_DX11 rendering")
 endif()
 option(DREAM_DX11 "Use Direct3D 11 instead of Vulkan for the Windows build" OFF)
 # Keep the original option name for existing build directories and packaging scripts.
