@@ -45,6 +45,8 @@ public:
     const Flash& flash() const noexcept { return *flash_; }
     const RomBoard& rom() const noexcept { return *rom_; }
     bool save_sram() const;
+    // Before guest entry only. Never replace the battery of a disk-backed board.
+    bool seed_session(std::span<const std::uint8_t> image);
 
     // stdout at shutdown: what the board actually did, so a silent or stuck title can be read.
     void report() const;

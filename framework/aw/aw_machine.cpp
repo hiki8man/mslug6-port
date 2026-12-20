@@ -131,6 +131,14 @@ void Machine::capture(Checkpoint& slot) {
     sram_->capture(slot);
 }
 
+bool Machine::seed_session(std::span<const std::uint8_t> image) {
+    if (flash_path_ || image.size() != Flash::kSize + Sram::kSize)
+        return false;
+    std::copy_n(image.begin(), Flash::kSize, flash_->data_.boot_image().begin());
+    std::copy_n(image.begin() + Flash::kSize, Sram::kSize, sram_->bytes_.boot_image().begin());
+    return true;
+}
+
 bool Machine::save_sram() const {
     if (!flash_path_)
         return true;

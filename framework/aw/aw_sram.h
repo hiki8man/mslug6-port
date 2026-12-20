@@ -64,6 +64,7 @@ public:
     std::uint64_t writes() const noexcept { return writes_; }
 
 private:
+    friend class Machine;
     // Last kRing accesses, newest last: a task context that comes back erased is caught by
     // looking at what the title read and wrote just before the jump.
     static constexpr unsigned kRing = 32;

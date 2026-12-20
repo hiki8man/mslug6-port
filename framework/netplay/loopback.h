@@ -2,17 +2,18 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 
 #include <gekkonet.h>
 
 namespace dream::netplay {
 
-// Diagnostic transport. The socket is connected exclusively to the other
-// local test process. No room protocol or external interfaces are exposed.
-class Loopback {
+// A connected UDP pair, restricted to loopback unless a peer is explicitly supplied.
+class UdpPair {
 public:
-    Loopback(unsigned base_port, int seat, unsigned lag_ms);
-    ~Loopback();
+    UdpPair(unsigned base_port, int seat, unsigned lag_ms, const std::string& peer = "127.0.0.1",
+            std::uint64_t session = 0);
+    ~UdpPair();
     GekkoNetAdapter adapter;
     GekkoNetAddress address;
 

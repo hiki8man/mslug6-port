@@ -48,6 +48,7 @@ public:
     const Stats& stats() const noexcept { return stats_; }
 
 private:
+    friend class Machine;
     enum class State : std::uint8_t {
         kArray,
         kUnlock1,
