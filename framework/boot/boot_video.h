@@ -68,8 +68,7 @@ struct Live {
     SlotData save_frame();
     SlotData reset_for_load(SlotData from_disk);
     void show_slot_notice(SlotNotice notice, unsigned number);
-    dream::render::ui::ImGuiOverlay::Actions present(const VideoState& display,
-                                                     std::uint64_t guest_cycles, unsigned requests,
+    dream::render::ui::ImGuiOverlay::Actions present(const VideoState& display, unsigned requests,
                                                      bool show_menu = false);
     dream::render::ui::ImGuiOverlay::Actions present_paused(bool show_menu, unsigned requests);
 

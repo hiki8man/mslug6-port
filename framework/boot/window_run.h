@@ -36,7 +36,6 @@ public:
 private:
     void attach();
     void detach();
-    VideoState snapshot();
     void render_stream(const std::vector<std::uint32_t>& stream);
     void vblank();
     void update_audio_levels();

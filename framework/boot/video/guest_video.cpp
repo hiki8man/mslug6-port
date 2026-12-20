@@ -40,12 +40,24 @@ void WindowRun::detach() {
     attached = false;
 }
 
-VideoState WindowRun::snapshot() {
-    VideoState state;
-    std::copy_n(machine.pvr.reg_block(), state.regs.size(), state.regs.begin());
-    state.pages = snapshots.capture(machine.sys.memory);
-    state.frame = machine.sys.spg.frames();
-    return state;
+VideoState VideoSnapshots::state(System& sys, const std::uint32_t* regs) {
+    VideoState result;
+    std::copy_n(regs, result.regs.size(), result.regs.begin());
+    result.pages = capture(sys.memory);
+    result.frame = sys.spg.frames();
+    result.guest_cycles = sys.ctx.cycles;
+    return result;
+}
+
+VideoRender VideoSnapshots::draw(System& sys, const std::uint32_t* regs,
+                                 std::span<const std::uint32_t> stream, const Patches& patches) {
+    VideoRender job;
+    job.state = state(sys, regs);
+    job.stream.assign(stream.begin(), stream.end());
+    job.address = regs[0x060 / 4] & 0x00FFFFFFu;
+    if (!(regs[0x060 / 4] & 0x01000000u))
+        job.background_patches = patches.capture_render_background(sys);
+    return job;
 }
 
 void WindowRun::render_stream(const std::vector<std::uint32_t>& stream) {
@@ -57,9 +69,7 @@ void WindowRun::render_stream(const std::vector<std::uint32_t>& stream) {
         std::fprintf(stderr, "render f=%llu words=%zu\n",
                      (unsigned long long)machine.sys.spg.frames(), stream.size());
     const bool to_texture = (machine.pvr.reg(0x060) & 0x01000000u) != 0;
-    VideoRender job{snapshot(), stream, machine.pvr.reg(0x060) & 0x00FFFFFFu, nullptr, {}, {}, {}};
-    if (!to_texture)
-        job.background_patches = patches.capture_render_background(machine.sys);
+    auto job = snapshots.draw(machine.sys, machine.pvr.reg_block(), stream, patches);
     if (!to_texture && !opt.writeback && game.capture_sprite_tags)
         job.sprite_groups = game.capture_sprite_tags(stream);
     std::future<bool> completed;
@@ -128,7 +138,6 @@ SlotNotice WindowRun::load_slot(unsigned number, std::uint32_t& next_pc) {
     slot->restore(next_pc);
     update_audio_levels();
     snapshots = {};
-    video.guest_cycles.store(machine.sys.ctx.cycles);
     return SlotNotice::Loaded;
 }
 
@@ -201,8 +210,7 @@ void WindowRun::vblank() {
     });
     if (arcade)
         live->imgui.sync_arcade_settings(arcade->update(machine.sys));
-    video.guest_cycles.store(machine.sys.ctx.cycles);
-    video.scan_out(snapshot());
+    video.scan_out(snapshots.state(machine.sys, machine.pvr.reg_block()));
 
     sample_input();
     pace();

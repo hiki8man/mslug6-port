@@ -210,8 +210,7 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
                 const auto start = sample ? Clock::now() : Clock::time_point{};
                 const auto before = live.presented;
                 const auto overlay_actions =
-                    live.present(display, video.guest_cycles.load(), video.requests.exchange(0),
-                                 menu_open.load());
+                    live.present(display, video.requests.exchange(0), menu_open.load());
                 if (sample && live.presented != before)
                     present_times.push_back(
                         std::chrono::duration<double, std::milli>(Clock::now() - start).count());

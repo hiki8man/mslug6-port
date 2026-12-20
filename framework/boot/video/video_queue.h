@@ -28,20 +28,11 @@ using VideoPage = std::array<std::uint8_t, kVideoPageSize>;
 using VideoPages =
     std::array<std::shared_ptr<const VideoPage>, dream::mem::DcMemory::kVramSize / kVideoPageSize>;
 
-// Published frames own their view of VRAM. Clean pages can be shared even when the consumer
-// skips a frame. The dirty bitmap and live VRAM belong to the emulation thread.
-class VideoSnapshots {
-public:
-    std::shared_ptr<const VideoPages> capture(dream::mem::DcMemory& memory);
-
-private:
-    std::shared_ptr<const VideoPages> pages_;
-};
-
 struct VideoState {
     std::array<std::uint32_t, 0x2000 / sizeof(std::uint32_t)> regs{};
     std::shared_ptr<const VideoPages> pages;
     std::uint64_t frame = 0;
+    std::uint64_t guest_cycles = 0;
 };
 
 struct VideoRender {
@@ -52,6 +43,19 @@ struct VideoRender {
     std::shared_ptr<std::promise<bool>> done;
     std::vector<RenderBackgroundPatch> background_patches;
     std::vector<std::uint32_t> sprite_groups;
+};
+
+// Published frames own their view of VRAM. Clean pages can be shared even when the consumer
+// skips a frame. The dirty bitmap and live VRAM belong to the emulation thread.
+class VideoSnapshots {
+public:
+    std::shared_ptr<const VideoPages> capture(dream::mem::DcMemory& memory);
+    VideoState state(System& sys, const std::uint32_t* regs);
+    VideoRender draw(System& sys, const std::uint32_t* regs, std::span<const std::uint32_t> stream,
+                     const Patches& patches);
+
+private:
+    std::shared_ptr<const VideoPages> pages_;
 };
 
 enum class SlotRequest : std::uint8_t { None, Save, Load };
@@ -137,7 +141,6 @@ public:
 
     std::uint64_t skipped_renders = 0;
     std::uint64_t skipped_presents = 0;
-    std::atomic<std::uint64_t> guest_cycles{0};
     std::atomic<unsigned> requests{0};
 
 private:

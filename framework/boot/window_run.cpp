@@ -87,7 +87,7 @@ bool WindowRun::open(const BootProfile& profile) {
     if (session.rtc_seconds) {
         VideoState blank{};
         blank.regs[0x0E8 / 4] = 8;
-        live->present(blank, 0, 0);
+        live->present(blank, 0);
         live->presented = 0;
         live->fps_mark = {};
     }

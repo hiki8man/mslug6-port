@@ -304,9 +304,8 @@ void Live::write_back(const dream::render::FramebufferInfo& target, const std::u
         invalidate_textures(target.address, target.address + bytes);
 }
 
-dream::render::ui::ImGuiOverlay::Actions Live::present(const VideoState& display,
-                                                       std::uint64_t guest_cycles,
-                                                       unsigned requests, bool show_menu) {
+dream::render::ui::ImGuiOverlay::Actions Live::present(const VideoState& display, unsigned requests,
+                                                       bool show_menu) {
     dream::render::ui::ImGuiOverlay::Actions actions{};
     guest_frame = display.frame;
     if (requests & VideoQueue::ToggleFps) {
@@ -314,7 +313,7 @@ dream::render::ui::ImGuiOverlay::Actions Live::present(const VideoState& display
         fps_mark = {};
     }
     pending_requests_ |= requests & (VideoQueue::Screenshot | VideoQueue::Capture);
-    update_counter(guest_cycles);
+    update_counter(display.guest_cycles);
 
     dream::render::FramebufferInfo fb;
     const bool described = dream::render::describe_framebuffer(display.regs.data(), fb);
