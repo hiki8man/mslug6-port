@@ -1,0 +1,240 @@
+#include "netplay/history.h"
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <deque>
+#include <stdexcept>
+#include <vector>
+
+#include "dream/runtime/mem/dc_memory.h"
+#include "dream/runtime/mem/write_watch.h"
+
+namespace dream::netplay {
+namespace {
+using mem::Bank;
+using mem::DcMemory;
+using Byte = std::uint8_t;
+using Word = std::uint32_t;
+constexpr unsigned chunk = 64;
+constexpr unsigned page = 16384;
+
+// Device images contain large unchanged spans (including the BIOS). Share
+// equal pages with the previous step, without changing the disk slot format.
+struct Devices {
+    std::vector<Checkpoint::Image> pages;
+    std::size_t size;
+
+    Devices(const Checkpoint::Image& image, const Devices* previous) : size(image->size()) {
+        for (std::size_t off = 0; off < size; off += page) {
+            const auto* p = image->data() + off;
+            const auto n = std::min<std::size_t>(page, size - off);
+            if (previous && off / page < previous->pages.size()) {
+                const auto& old = previous->pages[off / page];
+                if (old->size() == n && !std::memcmp(p, old->data(), n)) {
+                    pages.push_back(old);
+                    continue;
+                }
+            }
+            pages.push_back(std::make_shared<Checkpoint::Buffer>(p, p + n));
+        }
+    }
+    Checkpoint::Image image() const {
+        auto data = std::make_shared<Checkpoint::Buffer>();
+        data->reserve(size);
+        for (const auto& p : pages) data->insert(data->end(), p->begin(), p->end());
+        return data;
+    }
+};
+
+template <unsigned N>
+struct Block {
+    Bank bank;
+    Word offset;
+    Byte bytes[N];
+};
+struct Reference {
+    Word vram, ram;
+};
+struct Entry {
+    Ticket ticket;
+    Devices devices;
+    // Undo data for the transition *into* this state.
+    std::vector<Block<chunk>> raw;
+    std::vector<Reference> references;
+};
+}  // namespace
+
+struct History::Impl : mem::WriteWatch {
+    Byte* banks[3];
+    std::vector<std::uint64_t> seen[3];
+    std::vector<Block<block>> scratch;
+    std::deque<Entry> entries;
+    std::uint64_t serial = 0;
+
+    // Hints can be stale after a rewind. Only an exact end-of-step byte
+    // comparison can turn one into a reference.
+    UploadProbe probe;
+    std::vector<Word> sources;
+    struct Hint {
+        Word vram;
+        Upload upload;
+    };
+    std::vector<Hint> pending;
+
+    Impl(DcMemory& m, UploadProbe fn) : banks{m.ram(), m.vram(), m.aram()}, probe(std::move(fn)) {
+        constexpr Word sizes[]{DcMemory::kRamSize, DcMemory::kVramSize, DcMemory::kAramSize};
+        for (unsigned i = 0; i < 3; ++i) {
+            seen[i].resize(sizes[i] / block / 64);
+            ranges[i] = {banks[i], sizes[i], seen[i].data()};
+        }
+        if (probe)
+            sources.resize(DcMemory::kVramSize / chunk, UINT32_MAX);
+    }
+
+    void capture(Bank bank, unsigned index) override {
+        auto& rec = scratch.emplace_back();
+        rec.bank = bank;
+        rec.offset = index * block;
+        std::memcpy(rec.bytes, banks[static_cast<unsigned>(bank)] + rec.offset, block);
+    }
+    void upload(Word dest) override {
+        if (!probe || dest % chunk)
+            return;
+        const auto hint = probe(dest);
+        if (hint && hint->length && !(hint->length % chunk) &&
+            hint->length <= DcMemory::kVramSize - dest && hint->ram_offset < DcMemory::kRamSize &&
+            hint->length <= DcMemory::kRamSize - hint->ram_offset)
+            pending.push_back({dest, *hint});
+    }
+
+    void finish(Entry* save) {
+        if (active != this)
+            throw std::logic_error("no active rollback step");
+        active = nullptr;
+        for (const auto& rec : scratch) {
+            const auto b = static_cast<unsigned>(rec.bank);
+            auto* base = banks[b] + rec.offset;
+            seen[b][rec.offset / block / 64] = 0;
+            if (!save) {
+                std::memcpy(base, rec.bytes, block);
+                continue;
+            }
+            for (Word n = 0; n < block; n += chunk) {
+                const auto off = rec.offset + n;
+                const auto* old = rec.bytes + n;
+                if (!std::memcmp(old, base + n, chunk))
+                    continue;
+                if (rec.bank == Bank::Vram && !sources.empty()) {
+                    const Word src = sources[off / chunk];
+                    if (src != UINT32_MAX && !std::memcmp(old, banks[0] + src, chunk)) {
+                        save->references.push_back({off, src});
+                        continue;
+                    }
+                }
+                auto& copy = save->raw.emplace_back();
+                copy.bank = rec.bank;
+                copy.offset = off;
+                std::memcpy(copy.bytes, old, chunk);
+            }
+        }
+        if (save) {
+            for (auto [dest, src] : pending)
+                for (Word i = 0; i < src.length; i += chunk)
+                    sources[(dest + i) / chunk] = src.ram_offset + i;
+        }
+        pending.clear();
+        scratch.clear();
+    }
+};
+
+History::History(DcMemory& m, UploadProbe fn) : impl_(std::make_unique<Impl>(m, std::move(fn))) {}
+History::~History() {
+    if (Impl::active == impl_.get())
+        impl_->finish(nullptr);
+}
+
+Ticket History::reset(int frame, Checkpoint::Image devices) {
+    auto& h = *impl_;
+    if (Impl::active || !devices)
+        throw std::logic_error("invalid history boundary");
+    h.entries.clear();
+    h.entries.push_back({{++h.serial, frame}, Devices(devices, nullptr), {}, {}});
+    return current();
+}
+void History::trim() {
+    if (Impl::active || impl_->entries.empty())
+        throw std::logic_error("invalid history trim");
+    auto& entries = impl_->entries;
+    while (entries.size() > 1) entries.pop_front();
+    std::vector<Block<chunk>>().swap(entries.front().raw);
+    std::vector<Reference>().swap(entries.front().references);
+}
+Ticket History::current() const {
+    if (impl_->entries.empty())
+        throw std::logic_error("no rollback baseline");
+    return impl_->entries.back().ticket;
+}
+void History::begin() {
+    if (Impl::active || impl_->entries.empty())
+        throw std::logic_error("invalid rollback step");
+    Impl::active = impl_.get();
+}
+Ticket History::commit(Checkpoint::Image devices) {
+    auto& h = *impl_;
+    if (Impl::active != &h || !devices)
+        throw std::logic_error("invalid rollback commit");
+    Entry next{
+        {++h.serial, current().frame + 1}, Devices(devices, &h.entries.back().devices), {}, {}};
+    h.finish(&next);
+    h.entries.push_back(std::move(next));
+    if (h.entries.size() > depth + 1) {
+        h.entries.pop_front();
+        std::vector<Block<chunk>>().swap(h.entries.front().raw);
+        std::vector<Reference>().swap(h.entries.front().references);
+    }
+    return current();
+}
+Checkpoint::Image History::discard() {
+    impl_->finish(nullptr);
+    return impl_->entries.back().devices.image();
+}
+Checkpoint::Image History::rewind(Ticket target) {
+    auto& h = *impl_;
+    const auto found = std::find_if(h.entries.begin(), h.entries.end(),
+                                    [target](const Entry& e) { return e.ticket == target; });
+    if (Impl::active || found == h.entries.end())
+        throw std::logic_error("stale rollback handle");
+    auto devices = found->devices.image();
+    while (current() != target) {
+        const auto& step = h.entries.back();
+        // All references point into RAM at the END of this particular step.
+        for (const auto& ref : step.references)
+            std::memcpy(h.banks[1] + ref.vram, h.banks[0] + ref.ram, chunk);
+        for (const auto& r : step.raw)
+            std::memcpy(h.banks[static_cast<unsigned>(r.bank)] + r.offset, r.bytes, chunk);
+        h.entries.pop_back();
+    }
+    return devices;
+}
+std::size_t History::references() const {
+    std::size_t count = 0;
+    for (const auto& step : impl_->entries) count += step.references.size();
+    return count;
+}
+std::size_t History::retained_bytes() const {
+    std::size_t n = 0;
+    const Devices* prev = nullptr;
+    for (const auto& step : impl_->entries) {
+        n += step.raw.capacity() * sizeof(Block<chunk>) +
+             step.references.capacity() * sizeof(Reference);
+        const auto& pages = step.devices.pages;
+        for (std::size_t i = 0; i < pages.size(); ++i)
+            if (!prev || i >= prev->pages.size() || prev->pages[i] != pages[i])
+                n += pages[i]->size();
+        prev = &step.devices;
+    }
+    return n;
+}
+
+}  // namespace dream::netplay
