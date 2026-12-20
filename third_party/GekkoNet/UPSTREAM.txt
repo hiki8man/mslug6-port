@@ -1,0 +1,67 @@
+AW pin: Kov3App ThirdParty/GekkoNet at 1c68d76cd5e25d62007221b94e06fa8cb1aa30ee.
+This copy includes the library, zpp and their licenses only. The AW driver
+and its loopback diagnostic are built separately in framework/netplay.
+
+Source: https://github.com/HeatXD/GekkoNet
+Commit: 9da2363d7c5a68cc77f8dfe2da7cf51d3afe3bee
+Fetched: 2026-10-30
+License: BSD-2-Clause (LICENSE); zpp has its own included LICENSE.
+Vendored: GekkoLib/include, GekkoLib/src, GekkoLib/thirdparty/zpp.
+Built with GEKKONET_STATIC and GEKKONET_NO_ASIO.
+Local extension (2026-10-30): gekko_confirmed_frame and gekko_copy_state.
+Added virtual query/copy methods to base, game and stress sessions. Exposes the
+existing confirmed-frame calculation and exact-frame storage lookup; no change
+to prediction, networking, state allocation or event order. Copy refuses missing
+or undersized states. Default other session types are unsupported.
+Changed: include/gekkonet.h, include/private/session/{session,game_session,
+stress_session}.h, src/{gekkonet,game_session,stress_session}.cpp.
+ASIO, examples, documentation generators, and nested Git metadata omitted.
+No software installed globally. Network transport adapter is application-owned.
+
+Local extension (2026-10-30): gekko_update_session_held, game sessions only.
+Shares the normal UpdateSession path through transport, ordered rollback and
+confirmed-save corrections; skips new forward Advance and runahead events.
+Needed to drain outstanding prediction while continuing network ACKs. Existing
+normal UpdateSession behavior is unchanged. The application must execute all
+returned correction events before trusting the confirmed state. This does not
+discover game scene boundaries, synchronize a peer barrier, or free history.
+
+Local extension (2026-10-30): gekko_update_session_ready, game sessions only.
+Split-update continuation after the owner processed update_session_held events.
+It uses the same update path without polling transport again, so a game-native
+preflight decision is not invalidated by a second batch of late remote inputs.
+Application FrameDriver uses this pair only when a ready callback is installed;
+ordinary Update and Stress paths remain unchanged. All correction callbacks run
+before preflight. When the application will discard the current picture, it can
+skip new runahead events for that tick while keeping the configured depth.
+This API does not itself identify or commit scene boundaries.
+
+Local extension (2026-10-30): gekko_commit_history_boundary, game sessions only.
+Owner executes all outstanding callbacks and holds at a fully confirmed
+post-resource frame. Retains that baseline, invalidates older bounded ring
+entries and rejects CopyState below the monotonic history floor. No input
+frame renumbering or network restart. Limited saving/runahead unsupported.
+Delayed session-health lookup respects the floor and resumes on reaching it;
+desync checks remain enabled. Application FrameDriver also rejects loads below
+the floor and allows prediction-window changes only at drained boundaries.
+This is NOT peer agreement or a native resource-frame detector. The application
+must negotiate the same barrier and authorize its resource frame separately.
+
+Local extension (2026-11-03): explicit speculative Save/Load/Advance markers.
+History commits also reject an outstanding private rewind, even when the
+application has restored its baseline and set runahead=0. A held SDK update
+must consume that rewind before any resource-lifetime boundary is retired.
+The advance running_ahead field remains the upstream visibility hint: it is
+also true on a hidden NORMAL frame and false on the final forecast image.
+New speculative fields independently identify temporary runahead execution;
+all event creators reset them on slot reuse. Runahead's private snapshot is
+labelled with CurrentFrame-1, matching this adapter's completed-frame save/load
+contract rather than its next input frame. Prediction inputs, network packets,
+the normal state ring and the private buffer allocation are unchanged.
+All embedded consumers are rebuilt together. Application FrameDriver still
+requires explicit classified-advance, per-forecast preflight, current-state
+output and formal presentation-checkpoint callbacks before enabling forecasts, tracks
+formal and physical simulation cursors separately, excludes private saves
+from confirmation observers, and suspends forecasts before the existing held
+history-boundary protocol. These changes do not enable game-side runahead or
+make resource/audio/persistence side effects safe automatically.
