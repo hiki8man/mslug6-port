@@ -1,23 +1,42 @@
-# LAN netplay integration
+# P2P netplay
 
-**Status — Windows x64 direct IP trial.** The standalone executable uses the
-[pinned GekkoNet sources](../third_party/GekkoNet/UPSTREAM.txt). It supports
-a headless session and an optional DX11 window with SDL3 playback. The
-offline application has no LAN menu.
+The Windows x64 DX11 build with `DREAM_NETPLAY=ON` starts in single-player
+mode. Open **Tab → P2P Play** in `mslug6_boot.exe` to [host or join a match](#play-from-the-lobby)
+in the same window. The game uses the [pinned GekkoNet sources](../third_party/GekkoNet/UPSTREAM.txt)
+and direct IPv4 UDP. The default build leaves `DREAM_NETPLAY` off.
 
-The goal is to bring the tested session into the normal build while preserving
-offline play, personal saves and the original game's input timing. Each player
-prepares their own matching game data locally. The first milestone targets a
-trusted IPv4 LAN with direct IP entry. It needs no GNS, chat, matchmaking or
-public relay.
+## Build the game with P2P play
 
-## Build and check the core
+Use an x64 Developer PowerShell for Visual Studio with MSVC, CMake, Ninja,
+Python 3.11 or newer and the Windows SDK's `fxc`. Prepare your own legally
+dumped game data with the [local preparation steps](../README.md). Set
+`SDL3_ROOT` to the SDL3 development package directory. From the repository
+root, use a separate build directory for the translation with netplay hooks
+and guest write tracking. Keep the console entry point enabled.
 
-From the repository root, use a Windows x64 MSVC developer prompt with
-CMake, Ninja and Python 3.11 or newer. Prepare your own legally dumped game
-data with the usual [local preparation steps](../README.md). Use a separate
-build directory because the online runtime tracks guest writes. The default
-build leaves `DREAM_NETPLAY` off.
+```powershell
+cmake -S . -B build-netwin -G Ninja -DCMAKE_BUILD_TYPE=Release `
+  -DDREAM_NETPLAY=ON -DDREAM_RENDERER=ON -DDREAM_DX11=ON -DDREAM_WIN32_GUI=OFF `
+  -DCMAKE_DEPENDS_USE_COMPILER=OFF "-DSDL3_DIR=$env:SDL3_ROOT/cmake"
+cmake --build build-netwin --target mslug6_boot
+.\build-netwin\game\mslug6_boot.exe
+```
+
+For diagnostics, `mslug6_boot.exe --lobby` opens the lobby directly.
+The optional `mslug6_lan` target shares the translated game code and
+supports scripted tests. Its window build opens the lobby with no arguments.
+Use `--lobby` as the first argument when supplying a custom `--port` or
+`--config`. Exiting a directly launched lobby closes the program.
+
+```powershell
+cmake --build build-netwin --target mslug6_lan
+.\build-netwin\game\mslug6_lan.exe --lobby
+```
+
+## Build and check the headless core
+
+The headless configuration builds the `mslug6_lan` driver without a
+window or an interactive lobby.
 
 ```powershell
 cmake -S . -B build-net -G Ninja -DCMAKE_BUILD_TYPE=Release -DDREAM_RENDERER=OFF -DDREAM_NETPLAY=ON -DDREAM_BUILD_TESTS=ON -DCMAKE_DEPENDS_USE_COMPILER=OFF
@@ -47,9 +66,11 @@ and never advances the guest clock. Snapshots still use the outer dispatcher.
   and PCM result and the full final snapshot. `retained_bytes` counts the
   retained device-page payload and delta capacities. Scratch buffers, source
   hints, verification snapshots and process overhead are excluded.
-- The Python check starts a reference and two connected UDP sockets on
-  127.0.0.1. It checks final confirmation, inputs, TA commands, PCM and full
-  state against the reference. Its default test adds 24 ms of one-way delay
+- The Python check starts a reference and two local peers on 127.0.0.1.
+  It selects a free pair of consecutive UDP ports for `--loopback 1` and
+  `--loopback 2` and passes the same `--port BASE` to both. It checks final
+  confirmation, inputs, TA commands, PCM and full state against the reference.
+  Its default test adds 24 ms of one-way delay
   and uses D2 on each seat with RA1. Exact rollback counts vary by scheduling.
   No public network or external worktree is needed.
 - Both commands accept `--replay-input FILE` for a recorded 1P run and
@@ -88,14 +109,79 @@ also requires replay if that step submitted a draw. This avoids keeping
 another VRAM image for every such step. Set `DREAM_NETPLAY_DISABLE_REUSE=1`
 to force replay for comparison. The session summary reports `reused`.
 
-## Direct IP sessions
+## Play from the lobby
+
+Each player prepares their own matching game data locally. Use identical
+copies of `mslug6_boot.exe` and the same game configuration on both PCs.
+The handshake compares both files, so mixing `mslug6_boot.exe` and
+`mslug6_lan.exe` fails this check. Personal controller, sound and display
+settings can differ.
+
+1. Open **Tab → P2P Play**. The game pauses and keeps the current
+   single-player picture visible behind the lobby.
+2. The host (1P) selects **Create Room**. The room shows the actual host
+   UDP port and hides both IP addresses. Share the host's reachable IPv4
+   address and port with the guest separately.
+3. The guest (2P) selects **Join Room**, enters or pastes `IPv4[:port]` and
+   presses Enter. For the default port **10086**, `192.168.1.10` is enough.
+   If the room shows another port, include it, for example `192.168.1.10:52014`.
+   The address editor accepts ports 1024–65535.
+4. The host sets **Input Delay (D)**, **Run-Ahead (RA)**, **Difficulty**
+   and **Blood & Violence** for both players. The guest sees the same values
+   and can only review them. Changing any setting clears the guest's ready
+   status. When both players select **Ready** for the same rules, the match
+   starts automatically. Only then does the single-player run end.
+5. During play, **Tab** opens local controls. Select **Leave Match** or
+   press **Esc** with the menu closed to return to the lobby.
+
+**Esc** backs out one page at a time. On the main lobby page, what happens
+depends on whether a match has started since you opened the lobby.
+
+| When you leave the main lobby | Action | Result |
+| --- | --- | --- |
+| Before starting a match | **Esc** or **Return to Game** | Continue the same single-player run. A game that was already paused stays paused. |
+| After a match | **Esc** or **Return to Single Player** | Restart single-player mode from a cold boot with your local NVRAM. |
+
+Neither transition creates or restores a quick save. Closing the window
+exits the application.
+
+Each player starts every match with a fresh temporary board. Flash is erased
+to `0xff` and SRAM starts at zero. The game initializes its factory settings,
+then applies OTHER, English, both the credit counter and difficulty display,
+and the host's difficulty and blood settings. Neither player's personal NVRAM
+is loaded, transmitted or overwritten by the match.
+
+### Network requirements
+
+The host tries UDP **10086** by default. If the requested port is busy,
+the host binds port 0 so Windows assigns an available port. The guest
+always uses a temporary local port. Each player keeps one UDP socket from
+the lobby through the match. Room control messages, board synchronization
+and GekkoNet input packets all use that socket.
+
+**Round trip (RTT)** shows the latest time in milliseconds for a lobby
+probe to reach the other peer and its reply to return. Each side sends
+its own probe every 500 ms while connected. Packet arrival wakes the lobby
+early. The two readings can differ because they include scheduling and
+rendering time on both machines. The display shows `-- ms` until the first valid response and after
+1.5 seconds without a fresh one. RTT never changes D, RA or readiness.
+
+For Internet play the guest must be able to reach the host's UDP endpoint.
+Check firewall and router settings for the actual port. When using port
+forwarding, give the guest the public address and external port. There is
+no automatic NAT hole punching or relay. Use trusted peers. The protocol
+uses session identifiers, checksums and control retries over plain UDP
+without encryption or peer authentication.
+
+## Scripted direct IP sessions
 
 Use two copies of the same executable, configuration and prepared data.
 From the repository root, substitute the other PC's address on each side.
 The host plays 1P, the guest plays 2P. Both must pass `--ready` and
-agree on the start step, duration and pacing. Each process binds two UDP
-ports. With the default base of 39061 the host uses 39061 and 39063 and the
-guest uses 39062 and 39064. Use the same `--port` base on both machines.
+agree on the start step, duration and pacing. These commands bypass the
+lobby and use fixed UDP ports. The host binds `base` (default 10086) and
+the guest binds `base + 1` (default 10087). To change the pair, pass the
+same `--port BASE` (1024–65534) on both machines. Each process uses a single socket.
 
 ```powershell
 # Host
@@ -104,22 +190,20 @@ guest uses 39062 and 39064. Use the same `--port` base on both machines.
 .\build-net\game\mslug6_lan.exe --join 192.168.1.10 --ready --d2 2 --ra 1 --realtime
 ```
 
-- Use a trusted LAN. The protocol sends plain UDP with session identifiers,
-  checksums and retries for control messages. It provides no encryption or
-  peer authentication. Each peer supplies its own cartridge data.
-- The default session uses an erased flash and empty SRAM. To share a board,
-  the host can explicitly pass `--nvram PATH`. This sends the contents of
-  `PATH` and `PATH.sram.bin` (128 KiB each), which may include names and
-  scores. Only the host opens the files. The guest ignores its own path.
-  Both use a temporary board with no save destination. The host supplies
-  the starting RTC and difficulty. `--fixed-clock` selects a repeatable
-  seed for comparisons.
+- Scripted diagnostics retain per-player timing. The host sets `--d1`,
+  the guest sets `--d2`, and each can request `--ra`. Both keep their own
+  delay. The effective RA is the minimum of both delays and both RA
+  requests. For example, D3 RA3 against D2 RA1 gives both players RA1.
+- Scripted sessions use the same fresh board policy as the lobby. The
+  former `--nvram` option is rejected. The host supplies
+  the starting RTC, `--difficulty 1..8` and `--blood 0|1`. The guest cannot
+  override those rules. `--fixed-clock` selects a repeatable seed for comparisons.
 - Both peers cold boot locally. By default they compare the full state before
   VBlank 1600, then run 1800 network steps in the console driver. Override
   these values with `--start` and `--steps`. Use `--realtime` to pace by the
   guest scan clock with Gekko time sync. Without pacing the diagnostic runs
   as fast as the link and both CPUs permit.
-- The game adapter observes load calls only in the LAN translation. A
+- The netplay translation lets the game adapter observe load calls. A
   prediction can introduce a false trigger or miss a real one. Both sides
   first agree on the confirmed trigger and the furthest simulated step.
   The lagging peer catches up with confirmed input. The other drains its
@@ -131,15 +215,12 @@ guest uses 39062 and 39064. Use the same `--port` base on both machines.
   holds this peer at each load exit while still servicing network traffic.
   These options do not alter the emulated clock.
 
-## DX11 and audio trial
+## DX11 and audio diagnostics
 
-Use the SDL3 development package from the regular Windows setup. Set
-`SDL3_DIR` to its CMake package directory. This build keeps the console
-entry point so errors and statistics remain visible.
+For scripted window tests, build the [DX11 diagnostic executable](#build-the-game-with-p2p-play)
+and start one command on each PC.
 
 ```powershell
-cmake -S . -B build-netwin -G Ninja -DCMAKE_BUILD_TYPE=Release -DDREAM_NETPLAY=ON -DDREAM_RENDERER=ON -DDREAM_DX11=ON -DDREAM_WIN32_GUI=OFF -DCMAKE_DEPENDS_USE_COMPILER=OFF "-DSDL3_DIR=$env:SDL3_DIR"
-cmake --build build-netwin --target mslug6_lan
 .\build-netwin\game\mslug6_lan.exe --host 192.168.1.11 --ready --window
 .\build-netwin\game\mslug6_lan.exe --join 192.168.1.10 --ready --window --volume 45
 ```
@@ -150,7 +231,8 @@ controller and combo bindings from the same `config.toml` as offline play.
 The host controls seat 1 and the guest controls seat 2. With the default
 P1 keyboard profile, use WASD, J/K/L/U/I/O, 5 for coin and 1 for start.
 F11 or Alt+Enter toggles fullscreen and Esc leaves the match. Local P2,
-Service, Test, pause, quick saves and the Tab menu are inactive in a match.
+Service, Test, pause and quick saves are inactive in a match. Tab opens
+the local menu while simulation continues on both peers.
 `--audio` runs the same playback without opening a window.
 `--volume` changes only local playback (0–100). Without either switch the
 executable also supports the headless checks.
@@ -162,23 +244,31 @@ is the latest rollback depth. All three use VBlanks. The title samples twice
 per second. RB clears after two seconds without a new correction. RTT and J
 show question marks after 1.5 seconds without peer traffic.
 
-The LAN executable shares the offline window, input mapper, video queue
-and DX11 renderer. Local crop and stretch preferences apply. The filter
-stays on Original to keep local sprite tagging out of synchronized state.
+Both entry points share the offline input mapper, video queue and DX11
+renderer. Cropping starts at 640×448. Stretch follows the local profile.
+The filter stays on Original to keep local sprite tagging out of synchronized state.
 The SDL event thread polls independently of rendering and simulation. It
 latches short digital presses until the next input sample and clears pending
 presses on focus loss or controller removal. The session resolves opposing
-directions once per new local input. Room UI and additional backends remain
-pending.
+directions once per new local input. Additional backends remain pending.
 
 Audio uses an independent AICA mixer. The guest records slot and mixer
 writes at sample offsets and shares unchanged 16 KiB pages of wave memory
 between pending packets. The recorder checks only pages touched by the
 current step or rolled back since the last sample. Discarded previews
 never publish a packet. A full restore invalidates the page cache.
-A replay replaces its pending packet. Only confirmation
-releases the packet for playback. The local mixer continues active channels
-through waits at 44.1 kHz. Wave memory is sampled at VBlank boundaries.
+A replay replaces its pending packet. Only confirmation releases the packet
+for playback. The mixer applies register writes at their recorded sample
+offsets. It installs the end-of-step wave pages **after** mixing the packet.
+Installing them first can expose the next pass of an ADX ring buffer while
+the current pass is still playing.
+
+If the device queue runs low during a wait, the local mixer continues active
+channels at 44.1 kHz. It saves its position once per wait and tracks writes
+to the local DSP delay memory in 256-byte blocks. When confirmed audio
+returns, the mixer restores its registers, channels and DSP state and blends
+the outgoing sound into the first 192 confirmed samples (about 4.35 ms).
+Samples played during a wait never advance the confirmed playback cursor.
 Long waits can exhaust the audio streamed by the guest. This path does not
 decode future ADX data independently. Check looping sounds, track changes
 and long waits by ear on real hardware.
@@ -188,12 +278,14 @@ and long waits by ear on real hardware.
 ```powershell
 python -B framework/netplay/tests/lan.py build-net/game/mslug6_lan.exe --lag-ms 0 --ra 0
 python -B framework/netplay/tests/lan.py build-net/game/mslug6_lan.exe --lag-ms 24 --ra 2
-python -B framework/netplay/tests/lan.py build-netwin/game/mslug6_lan.exe --window --wait-ms 850 --lag-ms 43
+python -B framework/netplay/tests/lan.py build-netwin/game/mslug6_lan.exe --window --wait-ms 850 --lag-ms 43 --difficulty 8 --blood 0
 ```
 
 Pass the same `--replay-input FILE` to each check to exercise credit, start
-and stage loading. The script creates different temporary boards and checks
-contents and modification times. It uses 127.0.0.1 and a fixed RTC. The
+and stage loading. The script gives each player different local Flash and
+SRAM files and checks that their contents and modification times stay
+unchanged. It checks the live region, language, HUD flags and host rules
+on both peers. It uses 127.0.0.1 and a fixed RTC. The
 window check uses hidden windows and SDL's dummy audio driver. It compares
 confirmed sound write counts and checks for queue underruns and drops.
 It cannot assess audible quality. Compare full state only within the same
@@ -203,7 +295,7 @@ build. The window build includes sprite metadata in its checkpoints.
 
 The experiment used separate x64 processes, DX11, SDL3 audio and the modified
 GekkoNet driver. The host plays 1P and the guest plays 2P. Both can ready up
-and leave. The host supplies the initial board clock and NVRAM. Loading,
+and leave. That prototype sent the host's initial board clock and NVRAM. Loading,
 prediction, runahead and confirmed audio were exercised together.
 
 | Run | Observed result |
@@ -225,38 +317,40 @@ previous picture. Preserve the game's normal two-VBlank battle cadence.
 
 | Control | Default | Range | Owner |
 | --- | --- | --- | --- |
-| Input delay D | 2 | 0–8 | Each peer chooses its own before connecting |
-| Visual runahead RA | 1 | 0–3 | Each peer requests a value before connecting |
+| Input delay D | 2 | 0–8 | Host sets one delay for both players |
+| Visual runahead RA | 1 | 0–3, at most D | Host sets one value for both players |
 | Maximum rollback RB | 6 | Fixed | Both peers must agree |
 | Difficulty | 4 | 1–8 | Host only, after creating the room and before readying |
+| Blood | On | On or off | Host only, with the same readiness rules as difficulty |
 
-Use the minimum of both D values and both RA requests as the common RA.
-For example, D3 RA3 against D2 RA1 gives both players RA1. Each keeps their
-own D. While runahead is active, estimate extra visual delay as
-`(local D − common RA) × 16.7 ms`. This excludes game response, network stalls
-and display latency. RA leaves the input schedule and the six rollback slots
-intact. Sound follows confirmed events.
+In an interactive room, lowering D below RA also lowers RA to the new D.
+For example, changing D3 RA2 to D1 gives both players D1 RA1. The guest's
+local defaults do not affect the room. While runahead is active, estimate
+extra visual delay as `(D − RA) × 16.7 ms`. This excludes game response,
+network stalls and display latency. RA leaves the input schedule and the
+six rollback slots intact. Sound follows confirmed events.
 
-1. **Connect.** Check the protocol, build, board data and RB. The prototype
-   checks the executable itself. Keep this strict for the first build. Add a
-   comparison of simulation-affecting settings before accepting Ready.
-2. **Review.** Show both delays, effective RA, peer address and difficulty.
-   Only the host has an editable difficulty control. A change increments a
-   revision and clears the guest's ready state. Ignore stale Ready messages,
-   including ones sent before a change back to the same value. The host's
-   Ready locks the setting. Both peers must confirm the same revision.
-3. **Start.** Only after both are ready, transfer the host's RTC seed and a
-   session copy of Flash and SRAM (128 KiB each). Verify length and checksums
-   before cold boot. Warn that the board copy can contain names and scores.
-   Do not transmit cartridge data, personal config or quick saves.
+1. **Connect.** Compare the protocol, executable and configuration identifiers,
+   pacing and RB. The initial state comparison after cold boot also checks
+   the result of preparing the board locally.
+2. **Review.** Show the host port, RTT, seats, readiness and room rules.
+   The address appears only in the guest's join editor. Each host edit to
+   D, RA, difficulty or blood advances the revision and cancels the guest's
+   readiness, even when the host changes a value back. Selecting **Ready**
+   locks the host's controls until the host cancels.
+3. **Start.** Both peers must confirm the same revision. The handshake
+   checks all four settings against the accepted rules and transfers the
+   host's RTC seed. Each peer creates its own temporary board with erased
+   Flash and zeroed SRAM. Cartridge data, NVRAM, personal config and quick
+   saves stay local.
 4. **Boot.** Disable periodic host-clock synchronization on both machines.
-   Apply difficulty to the game's in-memory settings after they load. The
-   game adapter translates 1–8 to 0–7. Preserve the setting for a later 2P
-   join or continue. Give the LAN board no writable personal NVRAM path.
-5. **Leave.** On normal exit, notify the peer and bound the wait for its
-   reply. On disconnect, abandon speculative output and return to the last
-   confirmed state where possible. Discard the session board on every exit,
-   including initialization failure. Restore the user's local settings.
+   Apply OTHER, English, both HUD counters, difficulty and blood after MS6
+   decodes its settings. The adapter translates 1–8 to 0–7 and checks the
+   resulting live values. Preserve the settings for a later 2P
+   join or continue. Give the session board no writable personal NVRAM path.
+5. **Leave.** Notify the peer on normal exit. Discard the session board on
+   every exit, including initialization failure. Leaving a match returns
+   to the lobby. A disconnect displays an error before returning.
 
 ## Where the code belongs
 
@@ -267,19 +361,20 @@ audio resource identifiers and difficulty encoding out of the AW driver.
 | --- | --- |
 | `third_party/` and CMake | Pin the tested GekkoNet revision and the required driver and UDP adapter sources. Record provenance and licenses. Remove developer paths and prebuilt probe objects. |
 | `framework/netplay/` | Room state, ordered control traffic, input transport, peer timing, confirmed steps, rollback history, runahead and load barriers. |
-| [Boot](../framework/boot/) and [AW](../framework/aw/) | Select offline or LAN execution, construct an isolated board, own the clock and release session resources. |
+| [Boot](../framework/boot/) and [AW](../framework/aw/) | Select offline or P2P execution, construct an isolated board, own the clock and release session resources. |
 | [Runtime](../framework/runtime/) | Track writes and restore guest memory and devices. Keep the existing [quick-save format](save-state.md) independent of rollback history. |
 | [Input](../framework/input/) and [rendering](../framework/render/) | Reuse local mappings, controller assignment, the window thread, UI and backend selection. Publish a complete frame chosen by the session. |
 | [Audio](../framework/audio/) | Own local output, device fallback, gain controls and shutdown. Share AICA mixer code across offline emulation and confirmed playback. |
 | `game/netplay/` and [translation hooks](../game/hooks/) | Identify MS6 loads, resource transfers, sound starts and stops, and apply the room difficulty. Generate checked hooks during the normal translation pass. |
 
-**Open decision — process lifetime.** The preferred first design is one
-executable with a separate LAN process launched from the Tab menu. A proposed
-`--lan` entry would own the room and the whole match. The offline instance
-would suspend input and release audio while the child runs. Define the handoff
-for pending saves, controllers, audio and window focus before choosing this
-over an in-process restart. Either design must support returning to the lobby
-and starting a second match without stale state.
+The lobby pauses the offline board and uses the same SDL window and
+renderer to display the last frame. Backing out before a match restores the
+previous pause state on the same board. Once both players commit to a
+match, pending quick-save writes finish and the offline board saves its
+NVRAM and shuts down. The match runs on an isolated board. Before the
+lobby reopens, the game releases the session board, patches, socket,
+audio and renderer. A later return to single-player mode creates a new
+offline board from the local profile.
 
 ## Simulation and output rules
 
@@ -291,7 +386,7 @@ separate 2P coin signal. Retries reuse the same sample. Replays and runahead
 use driver inputs and never poll the keyboard or pad again.
 
 The online driver owns pacing and peer time adjustment. Bypass the independent
-window pacer and local RTC refresh in LAN mode. Check the input latch against
+window pacer and local RTC refresh in P2P mode. Check the input latch against
 the existing Maple sequence. A one-step shift can change which battle update
 sees a short press.
 
@@ -334,9 +429,16 @@ rollback history still stores its own deltas.
 The simulation stages real and runahead draws separately. A load blocks
 the preview. Corrected inputs can replace a previously shown preview even
 when Gekko sends no rollback event. Each draw keeps its registers, palette,
-cycle count, background patch data and page references. The renderer presents
+background patch data and page references. The renderer presents
 the selected GPU target directly and drops older queued pictures under load.
 It changes the scan-out address only in the private copy of the registers.
+
+F10 uses the same counter as offline play. It counts successful window
+presentations and measures speed from the guest clock at real VBlanks.
+When the game holds a picture, the next VBlank reuses its GPU target
+without drawing the scene again. Runahead and intermediate rollback steps
+do not advance this clock. During a network wait, Tab can refresh the local
+menu without dimming the picture or adding frames to the counter.
 
 Keep guest AICA state in rollback. Send confirmed sound events once to local
 playback. Existing music and eligible voices can continue during a network
@@ -344,46 +446,51 @@ wait. New tracks, stops and channel replacement follow confirmed game events.
 Discard speculative events on rewind. Keep playback at 1.0× and apply personal
 gains on the local output side, outside the synchronized PCM checksum.
 
-## Proposed controls during a match
+## Controls during a match
 
 | Policy | Controls |
 | --- | --- |
-| Local only | Keyboard and gamepad bindings, combinations, UI language, fullscreen, filters, scaling and the four volume controls |
-| Inherit from the host's board copy | Lives, time, continue, violence, Free Play and other saved arcade settings, with the room override for difficulty |
-| Agree before boot and lock | Maximum brightness, overscan removal and the Mission 2 sky fix. Start with draw timing optimization, loading optimization and map resource preload enabled on both ends. |
-| Disable during play | Cheats, debug and service controls, TEST, quick saves and loads, pause, reset, unlimited speed and renderer changes that restart the board |
+| Local only | P1 bindings and combinations, UI language, fullscreen, crop, stretch, master volume, music, effects and voice |
+| Temporary board | Lives, time, continue and Free Play use board defaults unless the host explicitly supplies a command-line test image |
+| Room rules | OTHER, English, credits and difficulty visible, host-selected D, RA, difficulty and blood |
+| Enabled on both peers | Maximum brightness, Mission 2 sky fix, draw timing optimization, loading optimization and map resource preload |
+| Disabled during play | Overscan removal, cheats, debug and service controls, TEST, save/load, pause, reset, unlimited speed, sprite filters and renderer changes |
 
-Enforce restrictions in both menu actions and hotkeys. Opening Tab should
-release local gameplay input while the session keeps running. A visual patch
+Tab releases local gameplay input while the session keeps running. Closing
+and reopening it preserves edits for this match. All changes are discarded
+on exit and leave the offline configuration intact. A visual patch
 that changes guest memory or draw commands must remain synchronized. A backend
 or filter can remain local only if it leaves guest-visible state unchanged.
 
 ## Integration milestones and acceptance
 
-1. **Reproducible build.** Build the x64 LAN target from a clean checkout
+1. **Reproducible build.** Build both x64 netplay targets from a clean checkout
    and independently prepared game data. Remove dependencies on external
    worktrees, generated probe files and archived objects. Keep the existing
    offline Windows x64, x86 and Linux configurations building.
 2. **Deterministic execution.** Run two headless peers with different personal
    NVRAM, settings and clocks. Compare confirmed inputs, devices, memory,
    draw commands and PCM with a no-loss baseline. Exercise six-step recovery,
-   RA0–RA3, asymmetric D and a refused version or settings mismatch. Measure
-   CPU time, peak memory and offline overhead with tracking disabled.
+   RA0–RA3, asymmetric D in scripted tests and rejection of mismatched
+   versions or settings. Measure CPU time, peak memory and offline overhead
+   with tracking disabled.
 3. **Window and sound.** Compare the same first-mission inputs with the
    prototype. Test late 2P join, short presses, controller reconnect, heavy
    explosions, looping sounds, track changes and long waits. Check for repeated
    events, audio underruns and stale textures. Start with DX11, then test the
    other supported backends and mixed-backend pairs.
-4. **Room and menus.** Test guest read-only difficulty, revision changes
-   during Ready, cancellation before NVRAM transfer, independent local
-   volume and video settings, blocked shortcuts and two consecutive matches.
-   Replace prototype process exits and assertions on recoverable errors with
-   orderly cleanup.
+4. **Room and menus.** Test all four host-only settings, readiness changes,
+   RTT expiry and recovery, host port fallback, independent local volume
+   and video settings, blocked shortcuts and two consecutive matches.
+   Leave the lobby before a match from both an active and a paused game.
+   Check the original run and pause state in each case. Verify a fresh
+   offline boot after a match and close the window from each mode.
 5. **Two-PC validation.** Play through missions 1–5, branches, bosses, endings,
    ranking and return to title. Include unequal load times, jitter, lost and
    reordered packets, disconnects in play and loading, and an audio device
    failure. Verify matching checkpoints, no prediction during loading and
-   unchanged personal save contents and modification times after exit.
+   unchanged personal save contents and modification times during P2P play.
+   Exclude the offline board's normal save when starting the first match.
 
 Start with Windows x64. The prototype uses Windows fibers and x64 SSE4.2 CRC
 instructions. Check CPU support before enabling that path. Validate the
