@@ -138,7 +138,7 @@ Left and Right toggle a switch, cycle through a list or adjust a number. Enter o
 the list or toggles a switch. Only numbers repeat when held. Delete restores the
 declared default through the same path as a normal edit.
 
-The six shipped patches still store TOML booleans. A choice stores its zero-based
+The shipped patch switches store TOML booleans. A choice stores its zero-based
 index and a number stores its value. `configure` receives the validated integer
 (0 or 1 for switches) and returns whether the patch is active. A live patch handles
 `request_live_change` and reports its effective value through `live_value` on VBlank.
@@ -151,8 +151,19 @@ the game's own storage and apply timing.
 | `stage_2_boss_sky` | `true` | Matches the boss slope backdrop to the sky tiles at either brightness and repairs their edges. |
 | `debug_menu` | `false` | Enables the game's built-in debug menu. |
 | `remove_overscan_bars` | `true` | Locks the window to 480p and removes the gameplay masks. Mirrors the edges of the character select, MISSION ALL OVER, staff roll, GAME OVER and ranking backgrounds into the top and bottom 16 rows. The staff roll keeps its original text area while the scrolling blueprints and GAME OVER scanlines fill the screen. Moves credits and difficulty down one tile and the two VS title prompts up one tile. |
+| `render_timing` | `true` | Starts late battle draws on TA completion while keeping the normal VBlank display swap. |
 | `loading_optimization` | `true` | Controls cartridge DMA, idle yields, and the boot warning return optimization together. The Simplified Chinese menu label is 加载优化. |
 | `fast_section_112` | `true` | Independently opens the 1-1-2 map animation archive during 1-1-1 and reuses its partition at the transition. |
+
+[Render timing optimization](../game/patches/render_timing.cpp) applies to two-VBlank
+updates during gameplay and the battle demo. If the TA list becomes ready after the
+first VBlank, the [translation hook](../game/hooks/render_timing.py) at `0x8C022782`
+allows that task to proceed to the existing render checks. The task must belong to
+the current TA callback and have a free screen buffer. Other scenes, busy buffers
+and other dispatch paths keep the original wait. The completed-frame swap still runs
+on VBlank. The patch reads guest state on each call, so rollback restores all timing
+inputs through the existing checkpoint. Use the same setting on both peers.
+Changing this setting takes effect on restart.
 
 The [loading optimization](../game/patches/loading_optimization.cpp) controls three paths.
 

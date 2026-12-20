@@ -23,6 +23,7 @@ You can play the game from start to finish. The port remains under active develo
   - **Remove Black Borders** (`remove_overscan_bars`) removes the top and bottom masks and extends the backgrounds on the character select, ending, GAME OVER and ranking screens. It disables 448p cropping while active.
   - **Stage 2 Boss Sky Fix** (`stage_2_boss_sky`) matches the backdrop to the sky tiles on the boss slope and repairs visible tile seams.
   - **Debug Menu** (`debug_menu`) unlocks the game's built-in debug menu.
+  - **Render Timing Optimization** (`render_timing`) lets late battle frames start drawing as soon as the back buffer is free. Display swaps remain synchronized to VBlank.
   - **Loading Optimization** (`loading_optimization`) speeds up cartridge transfers and reduces idle-thread overhead while preserving the boot warning countdown.
   - **1-1-2 Map Preload** (`fast_section_112`) opens the 1-1-2 map animation archive during 1-1-1 and reuses it at the transition.
 - **Automatic cartridge preparation** verifies and prepares your cartridge dump on first launch. [Running the Windows package](#running-the-windows-package)

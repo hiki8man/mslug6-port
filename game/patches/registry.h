@@ -27,6 +27,7 @@ std::unique_ptr<boot::Patch> make_maximum_brightness_patch();
 std::unique_ptr<boot::Patch> make_stage_2_boss_sky_patch();
 std::unique_ptr<boot::Patch> make_remove_overscan_bars_patch();
 std::unique_ptr<boot::Patch> make_debug_menu_patch();
+std::unique_ptr<boot::Patch> make_render_timing_patch();
 std::unique_ptr<boot::Patch> make_loading_optimization_patch();
 std::unique_ptr<boot::Patch> make_section_112_patch();
 
@@ -36,6 +37,7 @@ inline constexpr std::array kFactories{
     make_stage_2_boss_sky_patch,
     make_remove_overscan_bars_patch,
     make_debug_menu_patch,
+    make_render_timing_patch,
     make_loading_optimization_patch,
     make_section_112_patch,
     cheats::make_time,
