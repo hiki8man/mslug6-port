@@ -67,7 +67,7 @@ public:
             emit(output_->data() + offset);
             cursor_ += count;
         } else {
-            transfer(nullptr, count);
+            consume(count);
         }
         on_restore([offset, image = image_.get(), apply = std::move(apply)] {
             apply(image->data() + offset);
@@ -122,14 +122,21 @@ public:
     }
 
 private:
-    std::size_t transfer(const void* src, std::size_t n) {
+    // Reading a generated field only advances the input cursor. It has no
+    // source buffer to pass to the writer's vector insertion.
+    std::size_t consume(std::size_t n) {
         const auto start = cursor_;
-        if (output_) {
-            const auto* p = static_cast<const std::uint8_t*>(src);
-            output_->insert(output_->end(), p, p + n);
-        } else {
-            require(n <= image_->size() - start);
-        }
+        require(start <= image_->size() && n <= image_->size() - start);
+        cursor_ += n;
+        return start;
+    }
+
+    std::size_t transfer(const void* src, std::size_t n) {
+        if (!output_)
+            return consume(n);
+        const auto start = cursor_;
+        const auto* p = static_cast<const std::uint8_t*>(src);
+        output_->insert(output_->end(), p, p + n);
         cursor_ += n;
         return start;
     }

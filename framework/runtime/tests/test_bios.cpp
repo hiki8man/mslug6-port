@@ -45,10 +45,24 @@ TEST_CASE("bios: Atomiswave SYSINFO and disk fields match the legacy console def
         CHECK_FALSE(m.has_flash());
     }
 
-    // Non-default fields in existing full slots must survive a fresh AW boot.
-    auto image = std::make_shared<Checkpoint::Buffer>(*saved.image());
     constexpr auto start =
         mem::DcMemory::kRamSize + mem::DcMemory::kVramSize + mem::DcMemory::kAramSize;
+    constexpr auto bios_end = start + mem::DcMemory::kBiosSize;
+    // Neither generated bank may accept a truncated input or materialize
+    // backing storage before the whole snapshot has been checked.
+    {
+        auto truncated = std::make_shared<Checkpoint::Buffer>(*saved.image());
+        for (auto end : {bios_end + mem::DcMemory::kFlashSize, bios_end}) {
+            truncated->resize(end - 1);
+            Checkpoint incomplete(truncated);
+            CHECK_THROWS_AS(m.capture(incomplete), std::runtime_error);
+            CHECK_FALSE(m.has_bios());
+            CHECK_FALSE(m.has_flash());
+        }
+    }
+
+    // Non-default fields in existing full slots must survive a fresh AW boot.
+    auto image = std::make_shared<Checkpoint::Buffer>(*saved.image());
     image->at(start + 0x100020) = 0x75;
     image->at(start + mem::DcMemory::kBiosSize + 0x1A056) = 0x4B;
     Checkpoint input(image);
