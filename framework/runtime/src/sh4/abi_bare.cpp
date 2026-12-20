@@ -321,8 +321,28 @@ bool resume_with_rte_scope(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
     return false;
 }
 
+#ifdef DREAM_NETPLAY
+// This is a request to unwind to a particular host dispatch loop. Never let it
+// escape to a nested run_guest(), another session, or a stored guest checkpoint.
+struct DispatchRequest;
+thread_local DispatchRequest* g_dispatch = nullptr;
+struct DispatchRequest {
+    explicit DispatchRequest(Ctx* ctx) noexcept
+        : owner(ctx), prior(std::exchange(g_dispatch, this)) {}
+    ~DispatchRequest() { g_dispatch = prior; }
+
+    Ctx* owner;
+    DispatchRequest* prior;
+    std::uint64_t earliest = 0;
+    DispatchGuard guard = nullptr;
+};
+#endif
+
 template <typename Start>
 void run_guest_impl(Ctx& c, ::dream::Memory& m, Start start, const DispatchHook* hook = nullptr) {
+#ifdef DREAM_NETPLAY
+    DispatchRequest request(hook ? &c : nullptr);
+#endif
     const std::uint32_t stop_pr = c.pr;
     std::uint32_t pc = 0;
     bool resumed = false;
@@ -334,8 +354,12 @@ void run_guest_impl(Ctx& c, ::dream::Memory& m, Start start, const DispatchHook*
             }
             // After a non-local return the host stack no longer mirrors the guest's: every return
             // comes back here and continues at PR.
-            if (hook)
+            if (hook) {
+#ifdef DREAM_NETPLAY
+                request.guard = nullptr;
+#endif
                 (*hook)(pc);
+            }
             if (resume_with_rte_scope(c, m, pc)) {
                 pc = c.pc;
                 if (pc == stop_pr)
@@ -381,6 +405,15 @@ void run_with_dispatch(Ctx& c, Memory& memory, std::uint32_t entry, const Dispat
     run_guest_impl(c, memory, [&] { call_indirect(c, memory, entry); }, hook ? &hook : nullptr);
 }
 
+#ifdef DREAM_NETPLAY
+void request_dispatch(Ctx& c, std::uint64_t earliest, DispatchGuard guard) noexcept {
+    if (g_dispatch && g_dispatch->owner == &c) {
+        g_dispatch->earliest = earliest;
+        g_dispatch->guard = guard;
+    }
+}
+#endif
+
 void capture_dispatch(Checkpoint& slot) {
     // The owner of the guard rebinds it to this boot's patch object.
     slot.keep(g_idle);
@@ -425,7 +458,25 @@ void call_indirect_slow(Ctx& c, ::dream::Memory& m, std::uint32_t target) {
 
 void deliver_irq(Ctx& c, ::dream::Memory& m) {
     if (g_hooks) {
+#ifdef DREAM_NETPLAY
+        const auto pc = c.pc;
+#endif
         g_hooks->on_poll(c, m);
+#ifdef DREAM_NETPLAY
+        // Finish all scheduled device work and pending IRQs before yielding. A
+        // context switch during the poll already returned to the dispatcher.
+        const auto* request = g_dispatch;
+        if (!request || !request->guard || request->owner != &c || c.cycles < request->earliest ||
+            c.pc != pc || g_hooks->in_exception_frame() || g_deferred_rte_scope ||
+            !request->guard(pc, c.pr))
+            return;
+        const auto phys = pc & 0x1FFFFFFFu;
+        if (interpreted(phys))
+            return;
+        const auto* entry = find_containing(pc, &m);
+        if (entry && entry->resume && entry->address != phys)
+            nonlocal_return(c, m, pc);
+#endif
         return;
     }
     c.next_event = ~std::uint64_t{0};  // the bare harness never raises interrupts

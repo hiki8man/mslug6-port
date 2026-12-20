@@ -1,4 +1,5 @@
 #include "dream/runtime/sh4/abi.h"
+#include "dream/runtime/sh4/dispatch.h"
 #include "dream/runtime/system.h"
 
 #include "doctest.h"
@@ -48,3 +49,47 @@ TEST_CASE("overlay: one address dispatches to the translation whose code is in R
     CHECK(hits_b == 1);
     CHECK(sys.untranslated.total() == 1);
 }
+
+#ifdef DREAM_NETPLAY
+TEST_CASE("dispatch: a late poll yields once at a verified back-edge outside exception delivery") {
+    constexpr std::uint32_t entry = 0x8C0F4000u;
+    constexpr std::uint32_t loop = entry + 2;
+    const auto run = [](sh4::Ctx& c, Memory& m) {
+        sh4::request_dispatch(c, 100, [](std::uint32_t pc, std::uint32_t pr) noexcept {
+            return pc == loop && pr == 0;
+        });
+        c.pc = loop;
+        c.cycles = 99;
+        sh4::deliver_irq(c, m);  // too soon
+        c.cycles = 100;
+        c.pr = entry;
+        sh4::deliver_irq(c, m);  // another caller
+        c.pr = 0;
+        auto& sys = static_cast<System&>(*sh4::hooks());
+        ++sys.nesting;
+        sh4::deliver_irq(c, m);  // inside an interrupt handler
+        --sys.nesting;
+        c.cycles = 101;
+        sh4::deliver_irq(c, m);
+        FAIL("expected a dispatch before further guest execution");
+    };
+    const auto resume = [](sh4::Ctx& c, Memory& m, std::uint32_t) {
+        ++c.r[0];
+        sh4::deliver_irq(c, m);  // same PC, request has expired
+    };
+    const sh4::FunctionEntry fn{entry, run, nullptr, 0, loop + 2, resume};
+    sh4::register_functions(&fn, 1);
+    System sys;
+    sys.install();
+    unsigned dispatches = 0;
+    sh4::run_with_dispatch(sys.ctx, sys.memory, entry, [&](std::uint32_t& pc) {
+        ++dispatches;
+        REQUIRE(dispatches == 1);
+        CHECK(pc == loop);
+        CHECK(sys.sched.now() == 101);
+        CHECK_FALSE(sys.in_exception_frame());
+    });
+    CHECK(dispatches == 1);
+    CHECK(sys.ctx.r[0] == 1);
+}
+#endif
