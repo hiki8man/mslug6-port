@@ -16,6 +16,7 @@
 #include "netplay/input.h"
 #include "netplay/loopback.h"
 #include "netplay/room.h"
+#include "netplay/session_profile.h"
 
 namespace dream::netplay {
 namespace {
@@ -427,6 +428,7 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
     require(steps && boot.first, "VBlanks and step counts start at one");
     require(pair.seat <= 2 && !(pair.seat && check), "select loopback or local verification");
     const auto ra = params.effective_ra();
+    SessionProfile profile(argv[0], game, boot.config);
     if (!pair.peer.empty()) {
         require(!explicit_level || pair.seat == 1, "only the host sets difficulty");
         for (unsigned i = 0; i < 2; ++i)
@@ -444,8 +446,8 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
             Room room(pair);
             boot.sink = sink;
             room.negotiate(boot, params, steps);
-            Machine guest(game);
-            guest.start(argv[0], boot);
+            Machine guest(profile);
+            guest.start(boot);
             room.barrier(0, -1, digest(guest), 0, {}, [&] {
                 if (sink)
                     sink->pump();
@@ -467,8 +469,8 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
     require(!pair.audio && !pair.window && !pair.ready && !explicit_level && pair.nvram.empty() &&
                 !pair.wait_ms,
             "LAN options require --host or --join");
-    Machine machine(game);
-    machine.start(argv[0], boot);
+    Machine machine(profile);
+    machine.start(boot);
     auto probe = make_probe(machine.system());
     if (pair.seat) {
         pair_test(machine, probe, boot.first, steps, pair, params, pulse, nullptr);

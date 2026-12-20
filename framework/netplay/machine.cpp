@@ -9,16 +9,33 @@
 #include "boot/boot.h"
 #include "boot/boot_debug.h"
 #include "boot/boot_machine.h"
-#include "boot/boot_profile.h"
 #include "boot/guest_run.h"
 #include "boot/memory_slot.h"
+#include "netplay/session_profile.h"
 #include <windows.h>
 
 namespace dream::netplay {
 
+SessionProfile::SessionProfile(const char* executable, const boot::GameProfile& g,
+                               const std::string& config)
+    : game(g), patches(g.patches) {
+    boot::BootOptions options;
+    options.config = config;
+    if (config.empty() ||
+        boot::load_boot_profile(executable, game, options, profile) != boot::ParseResult::Ok)
+        throw std::runtime_error("could not load game profile");
+    // The window may read local controls and presentation preferences. The
+    // simulated board never inherits personal NVRAM or local patch options.
+    profile.config.atomiswave->flash_path.reset();
+    std::string error;
+    if (!patches.configure({}, {}, {game.id, true, false, false}, error))
+        throw std::runtime_error(error);
+}
+
 struct Machine::Impl {
-    boot::GameProfile game;
-    boot::Patches patches;
+    const boot::GameProfile& game;
+    const boot::BootProfile& profile;
+    boot::Patches& patches;
     std::unique_ptr<aw::Machine> board;
     boot::BootMachine machine;
     boot::GuestRun guest;
@@ -38,7 +55,8 @@ struct Machine::Impl {
     unsigned difficulty = 0;
     OutputSink* sink = nullptr;
 
-    explicit Impl(const boot::GameProfile& g) : game(g), patches(g.patches) {}
+    explicit Impl(SessionProfile& session)
+        : game(session.game), profile(session.profile), patches(session.patches) {}
     ~Impl() {
         if (fiber) {
             if (!finished) {
@@ -134,13 +152,13 @@ struct Machine::Impl {
     }
 };
 
-Machine::Machine(const boot::GameProfile& game) : impl_(std::make_unique<Impl>(game)) {}
+Machine::Machine(SessionProfile& session) : impl_(std::make_unique<Impl>(session)) {}
 Machine::~Machine() = default;
 System& Machine::system() {
     return impl_->machine.sys;
 }
 
-void Machine::start(const char* executable, const Boot& args) {
+void Machine::start(const Boot& args) {
     auto& p = *impl_;
     if (!args.first || args.config.empty() || p.host)
         throw std::invalid_argument("invalid boot");
@@ -151,15 +169,7 @@ void Machine::start(const char* executable, const Boot& args) {
     p.options.config = args.config;
     p.options.rtc_seed = args.rtc;
     p.options.replay_input = args.replay;
-    boot::BootProfile profile;
-    if (boot::load_boot_profile(executable, p.game, p.options, profile) != boot::ParseResult::Ok)
-        throw std::runtime_error("could not load game profile");
-    auto& cfg = profile.config;
-    // No personal flash, SRAM, patch config or wall clock on this path.
-    cfg.atomiswave->flash_path.reset();
-    std::string error;
-    if (!p.patches.configure({}, {}, {cfg.id, true, false, false}, error))
-        throw std::runtime_error(error);
+    const auto& cfg = p.profile.config;
     if (p.game.set_native)
         p.game.set_native(true);
     if (!p.machine.init(p.options, cfg, p.patches, p.game, p.board, std::nullopt, 0))

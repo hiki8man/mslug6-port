@@ -22,6 +22,8 @@ struct GameProfile;
 
 namespace dream::netplay {
 
+struct SessionProfile;
+
 // Presentation lives outside rollback state. All callbacks run on the simulation thread.
 struct OutputSink {
     virtual ~OutputSink() = default;
@@ -53,9 +55,9 @@ struct Boot {
 
 class Machine {
 public:
-    explicit Machine(const boot::GameProfile&);
+    explicit Machine(SessionProfile&);
     ~Machine();
-    void start(const char* executable, const Boot&);
+    void start(const Boot&);
     System& system();
     Inputs recorded(unsigned vblank) const;
     Output advance(int frame, Inputs, bool preview = false);
