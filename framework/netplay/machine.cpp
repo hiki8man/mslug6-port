@@ -1,0 +1,190 @@
+#include "netplay/machine.h"
+
+#include <algorithm>
+#include <stdexcept>
+#include <utility>
+
+#include "boot/boot.h"
+#include "boot/boot_debug.h"
+#include "boot/boot_machine.h"
+#include "boot/boot_profile.h"
+#include "boot/guest_run.h"
+#include "boot/memory_slot.h"
+#include <windows.h>
+
+namespace dream::netplay {
+
+struct Machine::Impl {
+    boot::GameProfile game;
+    boot::Patches patches;
+    std::unique_ptr<aw::Machine> board;
+    boot::BootMachine machine;
+    boot::GuestRun guest;
+    boot::BootOptions options;
+    decltype(machine.replayed) input_log;
+    void* host = nullptr;
+    void* fiber = nullptr;
+    std::uint32_t entry = 0;
+    std::uint32_t* resume_pc = nullptr;
+    bool pending = false, stopping = false, finished = false;
+    unsigned first = 0;
+    std::uint64_t latched = 0;
+    Inputs input{};
+    Output output;
+
+    explicit Impl(const boot::GameProfile& g) : game(g), patches(g.patches) {}
+    ~Impl() {
+        if (fiber) {
+            if (!finished) {
+                stopping = true;
+                SwitchToFiber(fiber);
+            }
+            DeleteFiber(fiber);
+            patches.on_run_stopped(machine.sys);
+        }
+        if (host)
+            ConvertFiberToThread();
+    }
+
+    static void CALLBACK execute(void* ptr) {
+        auto& self = *static_cast<Impl*>(ptr);
+        self.guest.execute(self.machine, self.options, self.entry);
+        self.finished = true;
+        SwitchToFiber(self.host);
+    }
+    void resume(std::uint64_t expected) {
+        if (!fiber || finished)
+            throw std::logic_error("guest is not active");
+        SwitchToFiber(fiber);
+        if (finished)
+            throw std::runtime_error(guest.stop);
+        if (latched != expected) {
+            std::fprintf(stderr, "expected VBlank %llu, latched %llu\n", expected, latched);
+            throw std::runtime_error("missed VBlank");
+        }
+    }
+
+    void bind() {
+        auto& m = machine;
+        m.sys.spg.on_vblank_out = [this, &m] {
+            const auto vf = m.sys.spg.frames();
+            if (pending)
+                throw std::runtime_error("no safe dispatch between VBlanks");
+            patches.on_guest_vblank(m.sys);
+            if (vf < first) {
+                while (m.replay_next < input_log.size() && input_log[m.replay_next].first <= vf)
+                    m.pad_ptr->state = input_log[m.replay_next++].second;
+            } else {
+                m.pad_ptr->state.buttons = static_cast<std::uint16_t>(~input[0]);
+                m.pad_b_ptr->state.buttons = static_cast<std::uint16_t>(~input[1]);
+            }
+            m.finish_input_frame(vf, board.get(), (input[0] & coin) != 0, (input[1] & coin) != 0);
+            m.maple.vblank();
+            if (game.audio_sources)
+                m.aica.mixer.set_output_levels({}, game.audio_sources(m.sys.memory));
+            // SPG increments its frame counter on scanline zero. The safe
+            // dispatch may be later. Keep the number seen by the input latch.
+            latched = vf;
+            pending = vf >= first - 1;
+        };
+        // Capture only at the outer dispatcher, after the VBlank callbacks
+        // have unwound. Never serialize a host stack or a fiber address.
+        guest.on_dispatch = [this](std::uint32_t& pc) {
+            if (!pending)
+                return;
+            pending = false;
+            resume_pc = &pc;
+            SwitchToFiber(host);
+            if (stopping)
+                throw boot::StopRun{"rollback session finished"};
+        };
+        m.pvr.on_render = [this, original = std::move(m.pvr.on_render)](const auto& words) {
+            if (original)
+                original(words);
+            ++output.draws;
+            for (const auto word : words) output.ta = (output.ta ^ word) * 1099511628211ull;
+        };
+        m.aica.on_sample = [this](std::int16_t l, std::int16_t r) {
+            const auto bits = std::uint16_t(l) | (std::uint32_t(std::uint16_t(r)) << 16);
+            output.pcm = (output.pcm ^ bits) * 1099511628211ull;
+            ++output.samples;
+        };
+    }
+};
+
+Machine::Machine(const boot::GameProfile& game) : impl_(std::make_unique<Impl>(game)) {}
+Machine::~Machine() = default;
+System& Machine::system() {
+    return impl_->machine.sys;
+}
+
+void Machine::start(const char* executable, const Boot& args) {
+    auto& p = *impl_;
+    if (!args.first || args.config.empty() || p.host)
+        throw std::invalid_argument("invalid boot");
+    p.first = args.first;
+    p.options.config = args.config;
+    p.options.rtc_seed = args.rtc;
+    p.options.replay_input = args.replay;
+    boot::BootProfile profile;
+    if (boot::load_boot_profile(executable, p.game, p.options, profile) != boot::ParseResult::Ok)
+        throw std::runtime_error("could not load game profile");
+    auto& cfg = profile.config;
+    // No personal flash, SRAM, patch config or wall clock on this path.
+    cfg.atomiswave->flash_path.reset();
+    std::string error;
+    if (!p.patches.configure({}, {}, {cfg.id, true, false, false}, error))
+        throw std::runtime_error(error);
+    if (p.game.set_native)
+        p.game.set_native(true);
+    if (!p.machine.init(p.options, cfg, p.patches, p.game, p.board, std::nullopt, 0))
+        throw std::runtime_error("board initialization failed");
+    p.input_log = std::move(p.machine.replayed);
+    p.entry = cfg.entry;
+    p.bind();
+    p.host = ConvertThreadToFiberEx(nullptr, FIBER_FLAG_FLOAT_SWITCH);
+    if (!p.host)
+        throw std::runtime_error("cannot convert guest thread to fiber");
+    p.fiber = CreateFiberEx(65536, 16u << 20, FIBER_FLAG_FLOAT_SWITCH, Impl::execute, &p);
+    if (!p.fiber)
+        throw std::runtime_error("cannot create guest fiber");
+    p.resume(args.first - 1);
+    p.machine.replay_next = 0;
+}
+
+Inputs Machine::recorded(unsigned vf) const {
+    const auto& inputs = impl_->input_log;
+    const auto it = std::upper_bound(inputs.begin(), inputs.end(), vf,
+                                     [](auto frame, const auto& rec) { return frame < rec.first; });
+    if (it == inputs.begin())
+        return {};
+    return {0xffffu ^ std::prev(it)->second.buttons, 0};
+}
+
+Output Machine::advance(int frame, Inputs keys) {
+    // The receiving side never reinterprets the sender's directions.
+    constexpr auto lr = maple::kLeft | maple::kRight;
+    constexpr auto ud = maple::kUp | maple::kDown;
+    for (const auto key : keys)
+        if ((key & lr) == lr || (key & ud) == ud)
+            throw std::invalid_argument("unresolved opposite directions in input stream");
+    impl_->input = keys;
+    impl_->output = {};
+    impl_->resume(impl_->first + static_cast<std::uint64_t>(frame));
+    return impl_->output;
+}
+Checkpoint::Image Machine::capture(Checkpoint::Scope scope) {
+    auto& p = *impl_;
+    if (!Memory::is_fast_ram(*p.resume_pc) || (*p.resume_pc & 1))
+        throw std::runtime_error("invalid guest resume PC at VBlank " + std::to_string(p.latched));
+    return boot::MemorySlot(p.machine, *p.board, p.patches, p.game, *p.resume_pc, {}, scope)
+        .image();
+}
+void Machine::restore(Checkpoint::Image devices, Checkpoint::Scope scope) {
+    auto& p = *impl_;
+    boot::MemorySlot(p.machine, *p.board, p.patches, p.game, *p.resume_pc, std::move(devices),
+                     scope)
+        .restore(*p.resume_pc);
+}
+
+}  // namespace dream::netplay

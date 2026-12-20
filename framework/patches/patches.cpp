@@ -23,13 +23,13 @@ bool Patches::configure(const std::filesystem::path& settings_path,
         return true;
 
     PatchSettings settings;
-    const auto legacy = profile_dir / "patches.toml";
-    std::error_code ec;
-    if (std::filesystem::exists(settings_path, ec)) {
-        if (!read_patch_settings(settings_path, settings, error, false))
+    // Empty paths select the compiled defaults without consulting the working directory.
+    if (!settings_path.empty() || !profile_dir.empty()) {
+        std::error_code ec;
+        const bool legacy = !std::filesystem::exists(settings_path, ec);
+        const auto path = legacy ? profile_dir / "patches.toml" : settings_path;
+        if (!read_patch_settings(path, settings, error, legacy))
             return false;
-    } else if (!read_patch_settings(legacy, settings, error, true)) {
-        return false;
     }
 
     std::string status;
