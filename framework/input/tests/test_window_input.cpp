@@ -174,6 +174,25 @@ TEST_CASE_FIXTURE(Fixture, "memory slot keys are single taps outside menus and b
     CHECK_FALSE(window.pressed(Control::QuickLoad));
 }
 
+TEST_CASE_FIXTURE(Fixture, "the pad's game button cannot leave a running match") {
+    const auto device = connect();
+    auto* pad = SDL_GetJoystickFromID(device.instance);
+    REQUIRE(pad);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_EAST, true));
+    REQUIRE(window.poll(false));
+    CHECK_FALSE(window.pressed(Control::Back));
+    REQUIRE(window.poll(true));
+    CHECK_FALSE(window.pressed(Control::Back));
+    REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_EAST, false));
+    REQUIRE(window.poll(true));
+    REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_EAST, true));
+    REQUIRE(window.poll(true));
+    CHECK(window.pressed(Control::Back));
+    REQUIRE(SDL_DetachVirtualJoystick(device.instance));
+    tap(SDL_SCANCODE_ESCAPE);
+    CHECK(window.pressed(Control::Back));
+}
+
 TEST_CASE_FIXTURE(Fixture, "menu directions share one hold across keyboard and gamepad") {
     const auto device = connect();
     auto* pad = SDL_GetJoystickFromID(device.instance);

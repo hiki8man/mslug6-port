@@ -444,7 +444,10 @@ bool Window::poll(bool menu_open) {
         keyboard[SDL_SCANCODE_KP_ENTER] = false;
     const bool blocked = capture_poll || !focused_;
     update_navigation(keyboard.data(), blocked, menu_open);
-    pressed_[static_cast<unsigned>(Control::Back)] |= back_press && !blocked;
+    // Track the pad's Back button across transitions, but only use it for
+    // navigation while a menu owns input. In play it is an arcade button.
+    auto& back = pressed_[static_cast<unsigned>(Control::Back)];
+    back = (menu_open && back) || (back_press && !blocked);
     pressed_[static_cast<unsigned>(Control::Capture)] = capture_frame;
     pressed_[static_cast<unsigned>(Control::QuickSave)] = slot_key == WindowShortcut::QuickSave;
     pressed_[static_cast<unsigned>(Control::QuickLoad)] = slot_key == WindowShortcut::QuickLoad;
