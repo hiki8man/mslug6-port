@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
@@ -18,6 +19,9 @@
 #include "netplay/room.h"
 #include "netplay/session_profile.h"
 #include "netplay/timing.h"
+#ifdef DREAM_WITH_RENDERER
+#include "netplay/lobby_window.h"
+#endif
 
 namespace dream::netplay {
 namespace {
@@ -107,7 +111,7 @@ std::uint64_t digest(Machine& m) {
     return value;
 }
 
-void pair_test(Machine& m, const UploadProbe& probe, unsigned first, unsigned steps,
+void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned steps,
                const RoomOptions& pair, const Parameters& params, bool pulse, Room* room) {
     const int seat = static_cast<int>(pair.seat) - 1;
     UdpPair link(pair.port, seat, pair.lag, room);
@@ -348,7 +352,46 @@ void pair_test(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
         pair.seat, confirmed + 1, stats.total_count, stats.max_frames, inputs, sum.ta, sum.pcm,
         state, barriers, locked, driver.previews(), slowdowns, elapsed, driver.reused());
 }
+
+constexpr unsigned first_interactive_step = 1600;
+constexpr unsigned window_steps = 1000000;
+constexpr Parameters defaults{{2, 2}, 1};
+
+// Both entry points negotiate and cold boot the same guest on the simulation thread.
+auto match_runner(const Boot& boot, const std::function<UploadProbe(System&)>& make_probe,
+                  unsigned steps, bool pulse) {
+    return [boot, make_probe, steps, pulse](SessionProfile& profile, Room& room,
+                                            const RoomOptions& options, Parameters agreed,
+                                            OutputSink* sink) {
+        Boot start = boot;
+        start.sink = sink;
+        room.negotiate(start, agreed, steps);
+        Machine guest(profile);
+        guest.start(start);
+        room.barrier(0, -1, digest(guest), 0, {}, [&] {
+            if (sink)
+                sink->pump();
+        });
+        play_pair(guest, make_probe(guest.system()), start.first, steps, options, agreed, pulse,
+                  &room);
+        return 0;
+    };
+}
 }  // namespace
+
+#ifdef DREAM_WITH_RENDERER
+boot::LobbyExit open_lobby(boot::Live& live, const std::string& config, boot::StartMatch& match,
+                           const std::function<UploadProbe(System&)>& probe, Adapter adapter) {
+    Boot start;
+    start.config = config;
+    start.first = first_interactive_step;
+    start.adapter = adapter;
+    RoomOptions options;
+    options.window = options.realtime = true;
+    return visit_lobby(live, match, start, options, defaults,
+                       match_runner(start, probe, window_steps, false));
+}
+#endif
 
 int headless(int argc, char** argv, const boot::GameProfile& game,
              const std::function<UploadProbe(System&)>& make_probe, Adapter adapter) try {
@@ -360,10 +403,17 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
     bool check = false, pulse = false;
     RoomOptions pair;
     bool first_set = false, steps_set = false, loopback = false;
-    bool explicit_level = false, explicit_blood = false;
+    bool explicit_level = false, explicit_blood = false, menu = false, explicit_config = false;
+#ifdef DREAM_WITH_RENDERER
+    menu = argc == 1;
+#endif
     bool set_delay[2]{}, set_ra = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view key(argv[i]);
+        if (key == "--lobby") {
+            menu = true;
+            continue;
+        }
         if (key == "--fixed-clock") {
             pair.fixed_clock = true;
             continue;
@@ -397,6 +447,7 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
                 "--config game/game.toml --replay-input FILE --start VBLANK --steps N "
                 "--d1 0..8 --d2 0..8 --ra 0..3 --pulse --verify "
                 "--loopback 1|2 --port BASE --lag-ms 0..250\n"
+                "--lobby (default in window build with no arguments)\n"
                 "--host PEER_IP | --join PEER_IP --ready [--difficulty 1..8] "
                 "[--blood 0|1] "
                 "[--fixed-clock] [--realtime] [--window | --audio] [--volume 0..100] "
@@ -404,9 +455,10 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
             return 0;
         }
         require(++i < argc, "missing option value");
-        if (key == "--config")
+        if (key == "--config") {
             boot.config = argv[i];
-        else if (key == "--replay-input")
+            explicit_config = true;
+        } else if (key == "--replay-input")
             boot.replay = argv[i];
         else if (key == "--host" || key == "--join") {
             require(pair.peer.empty() && !loopback, "select a single LAN role");
@@ -456,36 +508,51 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
     require(steps && boot.first, "VBlanks and step counts start at one");
     require(pair.seat <= 2 && !(pair.seat && check), "select loopback or local verification");
     const auto ra = params.effective_ra();
-    SessionProfile profile(argv[0], game, boot.config, adapter);
-    if (profile.cancelled)
-        return 0;
-    if (!pair.peer.empty()) {
+    if (menu) {
+        require(!pair.seat && !loopback && !check && !pair.ready && !pulse && boot.replay.empty() &&
+                    !explicit_level && !explicit_blood,
+                "lobby uses interactive roles and rules, live input and a temporary board");
+        pair.window = true;
+        if (!explicit_config && !std::filesystem::is_regular_file(boot.config)) {
+            // A developer build can be run from Explorer. A standalone copy
+            // uses the same local first-run setup as the offline application.
+            const auto dir = std::filesystem::absolute(argv[0]).parent_path();
+            const auto source = dir.parent_path().parent_path() / boot.config;
+            boot.config = dir.filename() == "game" && std::filesystem::is_regular_file(source)
+                              ? source.string()
+                              : "";
+        }
+    }
+    if (menu || !pair.peer.empty()) {
         require(!explicit_level || pair.seat == 1, "only the host sets difficulty");
         require(!explicit_blood || pair.seat == 1, "only the host sets blood");
         for (unsigned i = 0; i < 2; ++i)
             if (!set_delay[i])
-                params.delay[i] = 2;
+                params.delay[i] = defaults.delay[i];
         if (!set_ra)
-            params.runahead = 1;
+            params.runahead = defaults.runahead;
         if (!first_set)
-            boot.first = 1600;
+            boot.first = first_interactive_step;
         if (!steps_set)
-            steps = pair.window ? 1000000 : 1800;
+            steps = pair.window ? window_steps : 1800;
         pair.realtime |= pair.window || pair.audio;
         boot.adapter = adapter;
+    }
+    auto match = match_runner(boot, make_probe, steps, pulse);
+    if (menu) {
+#ifdef DREAM_WITH_RENDERER
+        return run_lobby(argv[0], game, boot, pair, params, match);
+#else
+        throw std::invalid_argument("--lobby requires a renderer build");
+#endif
+    }
+    SessionProfile profile(argv[0], game, boot.config, adapter);
+    if (profile.cancelled)
+        return 0;
+    if (!pair.peer.empty()) {
         auto run = [&](OutputSink* sink) {
             Room room(pair);
-            boot.sink = sink;
-            room.negotiate(boot, params, steps);
-            Machine guest(profile);
-            guest.start(boot);
-            room.barrier(0, -1, digest(guest), 0, {}, [&] {
-                if (sink)
-                    sink->pump();
-            });
-            pair_test(guest, make_probe(guest.system()), boot.first, steps, pair, params, pulse,
-                      &room);
-            return 0;
+            return match(profile, room, pair, params, sink);
         };
         if (pair.window || pair.audio) {
 #ifdef DREAM_WITH_RENDERER
@@ -504,7 +571,7 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
     machine.start(boot);
     auto probe = make_probe(machine.system());
     if (pair.seat) {
-        pair_test(machine, probe, boot.first, steps, pair, params, pulse, nullptr);
+        play_pair(machine, probe, boot.first, steps, pair, params, pulse, nullptr);
         return 0;
     }
     Session session;
