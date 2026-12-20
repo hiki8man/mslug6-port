@@ -1,13 +1,12 @@
 include("${DREAM_ROOT}/cmake/AwGame.cmake")
 
 add_library(mslug6_native STATIC
-  native/crt/shc_crt.cpp
-  native/aw/aw_sdk.cpp
+  native/bindings.cpp
   native/sys/table_ops.cpp
   native/game/render_ops.cpp
 )
 target_include_directories(mslug6_native PUBLIC "${DREAM_ROOT}")
-target_link_libraries(mslug6_native PUBLIC dream::runtime)
+target_link_libraries(mslug6_native PUBLIC dream::native)
 dream_target_defaults(mslug6_native)
 
 set(_cheats

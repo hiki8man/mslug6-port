@@ -3,7 +3,7 @@
 //
 // Format: NATIVE_OVERRIDE(<guest_entry_hex>, <cpp_handler_name>)
 
-// crt/ — SH-4 compiler runtime helpers (crt/shc_crt.cpp)
+// Shared SHC helpers (bindings.cpp)
 NATIVE_OVERRIDE(0x8c1dd004, sdivsi3)
 NATIVE_OVERRIDE(0x8c1dd0b8, udivsi3)
 NATIVE_OVERRIDE(0x8c1dd1b0, smodsi3)
@@ -11,10 +11,10 @@ NATIVE_OVERRIDE(0x8c1dd278, umodsi3)
 NATIVE_OVERRIDE(0x8c1dd330, movstr_si_even)
 NATIVE_OVERRIDE(0x8c1dd33c, movstr_si_odd)
 
-// aw/ — Atomiswave board library (aw/aw_sdk.cpp)
+// Shared board library helper with this build's lookup table (bindings.cpp)
 NATIVE_OVERRIDE(0x8c1ddaba, aw_crc32)
 
-// sys/ — Generic SH-4 system / table / list helpers (sys/table_ops.cpp)
+// Shared SH-4 helpers (bindings.cpp) and game-specific table/list helpers (sys/table_ops.cpp)
 NATIVE_OVERRIDE(0x8c039f52, set_imask)
 NATIVE_OVERRIDE(0x8c03fe00, cb_dispatch_noop)
 NATIVE_OVERRIDE(0x8c02102e, bitmask_slot_find)

@@ -26,16 +26,11 @@ TEST_CASE("native: disabled toggle and divide-by-zero fall back cleanly") {
     DcMemory mem;
     c.r[1] = 100;
     c.r[0] = 7;
-    CHECK(!sdivsi3(c, mem));
-    CHECK(!udivsi3(c, mem));
-    CHECK(!smodsi3(c, mem));
-    CHECK(!umodsi3(c, mem));
-    CHECK(!movstr_si_even(c, mem));
-    CHECK(!movstr_si_odd(c, mem));
-    CHECK(!aw_crc32(c, mem));
-    CHECK(!obj_table_find(c, mem));
-    CHECK(!obj_table_alloc(c, mem));
-    CHECK(!sprite_slot_alloc(c, mem));
+    const auto original = c;
+#define NATIVE_OVERRIDE(addr, name) CHECK_FALSE(name(c, mem));
+#include "game/native/overrides.def"
+#undef NATIVE_OVERRIDE
+    CHECK(std::memcmp(&original, &c, sizeof(c)) == 0);
 
     set_enabled(true);
     c.r[0] = 0;

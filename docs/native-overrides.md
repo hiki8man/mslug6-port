@@ -7,14 +7,21 @@ This document describes the `game/native/` native reimplementation architecture 
 ## 1. Architecture & Policy
 
 - **Clean-room boundary (ADR 1)**: No proprietary Sega/Sammy SDK source code or headers may be committed. All native functions are clean-room C++ reimplementations written strictly from observed SH-4 disassembly and memory layout, using neutral module names.
-- **Directory layout (`game/native/`)**:
-  - `native.h` — unified declarations and runtime toggle (`set_enabled()` / `is_enabled()`, enabled by default; pass `--no-native` on the CLI for A/B comparison against pure recompiled SH-4 code).
-  - `overrides.def` — **single source of truth** X-macro manifest (`NATIVE_OVERRIDE(<guest_entry_hex>, <cpp_handler_name>)`). Included by `native.h` and parsed directly by `dream-translate --hle-defs` (no duplicate TOML mapping).
-  - `crt/shc_crt.cpp` — Hitachi SHC compiler runtime helpers (integer division/modulo, word-aligned block copy).
-  - `aw/aw_sdk.cpp` — Atomiswave board library helpers (table-driven CRC32).
-  - `sys/table_ops.cpp` — generic SH-4 system, callback, bitmask, table, and linked-list helpers.
-  - `game/render_ops.cpp` — *Metal Slug 6* game-specific hot loops (sprite radix sort, map object hit check).
-- **Zero-overhead dispatch & incremental rebuilds**:
+- The [AW native library](native-helpers.md) implements nine reusable routines in
+  [framework/native/helpers.cpp](../framework/native/helpers.cpp). The library has
+  no title-specific addresses.
+- The game registers all 18 entry addresses in
+  [game/native/overrides.def](../game/native/overrides.def). Both the declarations
+  and `dream-translate --hle-defs` consume this manifest.
+  - [bindings.cpp](../game/native/bindings.cpp) forwards nine entries to the shared
+    library and supplies the guest CRC table address.
+  - [sys/table_ops.cpp](../game/native/sys/table_ops.cpp) owns the seven callbacks,
+    bitmask, object and sprite helpers tied to this game's memory layout.
+  - [game/render_ops.cpp](../game/native/game/render_ops.cpp) implements sprite
+    sorting and map collision.
+  - [native.h](../game/native/native.h) exposes the shared `set_enabled()` and
+    `is_enabled()` switch. All 18 handlers honor `--no-native`.
+- **Direct dispatch & incremental rebuilds**:
   - `dream-translate` emits the forward declaration and guard locally beside each overridden function wrapper (rather than in the shared preamble), so both direct C++ calls and indirect `jsr` calls hit the native handler with zero hash-table lookup.
   - `game/CMakeLists.txt` passes `HLE_DEFS` and `HLE_NAMESPACE` to `aw_add_game()`. `tools/translate.py` runs `game/hooks/apply.py` on the complete main unit before splitting. See [translation hooks](single-game.md#translation-hooks-run-before-splitting).
   - `tools/split_generated_unit.py` only overwrites a shard (`mslug6_part_XX.cpp`) when its content actually changes, so adding a new override in `overrides.def` only recompiles the affected shard(s).
@@ -61,24 +68,24 @@ This document describes the `game/native/` native reimplementation architecture 
 
 | Guest Addr | Handler | File | Role & Verification Notes |
 | --- | --- | --- | --- |
-| `0x8c1dd004` | `sdivsi3` | `crt/shc_crt.cpp` | Signed 32-bit div (`r1 / r0 -> r0, r1`), handles `INT32_MIN / -1`; falls back on `r0 == 0` |
-| `0x8c1dd0b8` | `udivsi3` | `crt/shc_crt.cpp` | Unsigned 32-bit div (`r1 / r0 -> r0, r1`); falls back on `r0 == 0` |
-| `0x8c1dd1b0` | `smodsi3` | `crt/shc_crt.cpp` | Signed 32-bit mod (`r1 % r0 -> r0`), handles `INT32_MIN % -1 = 0`; falls back on `r0 == 0` |
-| `0x8c1dd278` | `umodsi3` | `crt/shc_crt.cpp` | Unsigned 32-bit mod (`r1 % r0 -> r0`); falls back on `r0 == 0` |
-| `0x8c1dd330` | `movstr_si_even` | `crt/shc_crt.cpp` | SHC block copy jump table for even word counts (`r0 ∈ {0, 8, ..., 64}`), reverse word order |
-| `0x8c1dd33c` | `movstr_si_odd` | `crt/shc_crt.cpp` | SHC block copy jump table for odd word counts (`r0 ∈ {4, 12, ..., 60}`), reverse word order |
-| `0x8c1ddaba` | `aw_crc32` | `aw/aw_sdk.cpp` | Table-driven CRC32 reading guest lookup table at `0x8ceb9f08` (length `uint16_t(r5)`) |
-| `0x8c039f52` | `set_imask` | `sys/table_ops.cpp` | Sets SH-4 `SR` IMASK bits `[7:4]` to `r4 & 0xF`, returns previous 4-bit mask in `r0` |
-| `0x8c03fe00` | `cb_dispatch_noop` | `sys/table_ops.cpp` | Fast-paths callback table (`0x8c370a04 + r4*8`) when target is `0x8c03eb40` (`rts; nop`); falls back otherwise |
-| `0x8c02102e` | `bitmask_slot_find` | `sys/table_ops.cpp` | `std::countr_one` free-slot scan on `0x8c37274c`; fast-forwards `c.cycles` to `c.next_event` when spinning in `fn_8c0213fe` (`c.pr == 0x8c021588`) with no-op callback slot 7 (`0x8c370a3c == 0x8c03eb40`) |
-| `0x8c01b904` | `deref_u32` | `sys/table_ops.cpp` | 3-instruction getter `r0 = *r4` |
-| `0x8c01d516` | `obj_mask_check` | `sys/table_ops.cpp` | Checks whether `(r4 >> 8) & 0xFF` is in `[5..8]` or `[19..22]` |
-| `0x8c01d5dc` | `obj_table_find` | `sys/table_ops.cpp` | Linear scan of 24-byte table (`*0x8c3656c0`, count `*0x8c3656c4`) matching `**(entry+12) == r4` |
-| `0x8c01d614` | `obj_table_alloc` | `sys/table_ops.cpp` | Allocates first free 24-byte object entry (and optional 40-byte aux entry if `r5 != 0`); sets `*0x8c3656e0 = 7` on failure |
-| `0x8c050364` | `sprite_slot_alloc` | `sys/table_ops.cpp` | Allocates first 24-byte slot with `(flags & 1) == 0` in `*(0x8c25ea20)` |
-| `0x8c050430` | `sprite_list_push_front` | `sys/table_ops.cpp` | Doubly-linked list head insertion (`head_ptr=r4, tail_ptr=r5, node=r6`) |
-| `0x8c05e6ce` | `sprite_radix_sort` | `game/render_ops.cpp` | 2-pass 8-bit LSD radix sort (see Section 2) |
-| `0x8c0cdc8c` | `map_obj_hit_check` | `game/render_ops.cpp` | 72-entry map object screen-space hit test (`PR=0, SZ=0` fast path; falls back if `PR`/`SZ` set) |
+| `0x8c1dd004` | `sdivsi3` | `framework/native/helpers.cpp` | Signed 32-bit div (`r1 / r0 -> r0, r1`), handles `INT32_MIN / -1`; falls back on `r0 == 0` |
+| `0x8c1dd0b8` | `udivsi3` | `framework/native/helpers.cpp` | Unsigned 32-bit div (`r1 / r0 -> r0, r1`); falls back on `r0 == 0` |
+| `0x8c1dd1b0` | `smodsi3` | `framework/native/helpers.cpp` | Signed 32-bit mod (`r1 % r0 -> r0`), handles `INT32_MIN % -1 = 0`; falls back on `r0 == 0` |
+| `0x8c1dd278` | `umodsi3` | `framework/native/helpers.cpp` | Unsigned 32-bit mod (`r1 % r0 -> r0`); falls back on `r0 == 0` |
+| `0x8c1dd330` | `movstr_si_even` | `framework/native/helpers.cpp` | SHC block copy jump table for even word counts (`r0 ∈ {0, 8, ..., 64}`), reverse word order |
+| `0x8c1dd33c` | `movstr_si_odd` | `framework/native/helpers.cpp` | SHC block copy jump table for odd word counts (`r0 ∈ {4, 12, ..., 60}`), reverse word order |
+| `0x8c1ddaba` | `aw_crc32` | `framework/native/helpers.cpp` | Table-driven CRC32 reading guest lookup table at `0x8ceb9f08` (length `uint16_t(r5)`) |
+| `0x8c039f52` | `set_imask` | `framework/native/helpers.cpp` | Sets SH-4 `SR` IMASK bits `[7:4]` to `r4 & 0xF`, returns previous 4-bit mask in `r0` |
+| `0x8c03fe00` | `cb_dispatch_noop` | `game/native/sys/table_ops.cpp` | Fast-paths callback table (`0x8c370a04 + r4*8`) when target is `0x8c03eb40` (`rts; nop`); falls back otherwise |
+| `0x8c02102e` | `bitmask_slot_find` | `game/native/sys/table_ops.cpp` | `std::countr_one` free-slot scan on `0x8c37274c`; fast-forwards `c.cycles` to `c.next_event` when spinning in `fn_8c0213fe` (`c.pr == 0x8c021588`) with no-op callback slot 7 (`0x8c370a3c == 0x8c03eb40`) |
+| `0x8c01b904` | `deref_u32` | `framework/native/helpers.cpp` | 3-instruction getter `r0 = *r4` |
+| `0x8c01d516` | `obj_mask_check` | `game/native/sys/table_ops.cpp` | Checks whether `(r4 >> 8) & 0xFF` is in `[5..8]` or `[19..22]` |
+| `0x8c01d5dc` | `obj_table_find` | `game/native/sys/table_ops.cpp` | Linear scan of 24-byte table (`*0x8c3656c0`, count `*0x8c3656c4`) matching `**(entry+12) == r4` |
+| `0x8c01d614` | `obj_table_alloc` | `game/native/sys/table_ops.cpp` | Allocates first free 24-byte object entry (and optional 40-byte aux entry if `r5 != 0`); sets `*0x8c3656e0 = 7` on failure |
+| `0x8c050364` | `sprite_slot_alloc` | `game/native/sys/table_ops.cpp` | Allocates first 24-byte slot with `(flags & 1) == 0` in `*(0x8c25ea20)` |
+| `0x8c050430` | `sprite_list_push_front` | `game/native/sys/table_ops.cpp` | Doubly-linked list head insertion (`head_ptr=r4, tail_ptr=r5, node=r6`) |
+| `0x8c05e6ce` | `sprite_radix_sort` | `game/native/game/render_ops.cpp` | 2-pass 8-bit LSD radix sort (see Section 2) |
+| `0x8c0cdc8c` | `map_obj_hit_check` | `game/native/game/render_ops.cpp` | 72-entry map object screen-space hit test (`PR=0, SZ=0` fast path; falls back if `PR`/`SZ` set) |
 
 ---
 

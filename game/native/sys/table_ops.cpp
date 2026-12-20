@@ -82,28 +82,6 @@ bool bitmask_slot_find(dream::sh4::Ctx& c, dream::Memory& m) noexcept {
     return true;
 }
 
-// 0x8c039f52: set SH-4 SR interrupt mask bits (bits 7..4) to (r4 & 0xF), returning the previous
-// 4-bit mask in r0.
-bool set_imask(dream::sh4::Ctx& c, dream::Memory&) noexcept {
-    if (!is_enabled())
-        return false;
-    const std::uint32_t sr = dream::sh4::read_sr(c);
-    const std::uint32_t prev = (sr >> 4) & 0xFu;
-    dream::sh4::write_sr(c, (sr & ~0xF0u) | ((c.r[4] & 0xFu) << 4));
-    c.r[0] = prev;
-    c.cycles += 20u;
-    return true;
-}
-
-// 0x8c01b904: 3-instruction getter `return *reinterpret_cast<uint32_t*>(r4)`.
-bool deref_u32(dream::sh4::Ctx& c, dream::Memory& m) noexcept {
-    if (!is_enabled())
-        return false;
-    c.r[0] = m.read32(c.r[4]);
-    c.cycles += 2u;
-    return true;
-}
-
 // 0x8c01d516: checks whether ((r4 & 0xFF00) >> 8) is in [5..8] or [19..22].
 bool obj_mask_check(dream::sh4::Ctx& c, dream::Memory&) noexcept {
     if (!is_enabled())
