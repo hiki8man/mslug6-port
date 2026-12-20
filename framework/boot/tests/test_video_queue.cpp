@@ -343,4 +343,19 @@ TEST_CASE("video: VRAM snapshots share clean pages and preserve previous frame c
     CHECK((*(*next)[page])[0] == 0x34);
     CHECK(snapshots.capture(memory) == next);
 }
+
+TEST_CASE("video: taking one machine's snapshot cannot consume another's dirty pages") {
+    dream::mem::DcMemory a, b;
+    VideoSnapshots first, second;
+    const auto old_a = first.capture(a);
+    const auto old_b = second.capture(b);
+    a.write8(0x04000000u, 1);
+    b.write8(0x04000000u + kVideoPageSize, 2);
+    const auto new_a = first.capture(a);
+    const auto new_b = second.capture(b);
+    CHECK((*new_a)[1] == (*old_a)[1]);
+    CHECK((*new_b)[0] == (*old_b)[0]);
+    CHECK((*(*new_a)[0])[0] == 1);
+    CHECK((*(*new_b)[1])[0] == 2);
+}
 }  // namespace

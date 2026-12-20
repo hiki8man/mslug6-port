@@ -22,7 +22,7 @@
 
 namespace dream::boot {
 
-constexpr unsigned kVideoPageSize = 4096;
+constexpr unsigned kVideoPageSize = dream::mem::DcMemory::kVramPage;
 constexpr std::size_t kRenderTargetCount = 8;
 using VideoPage = std::array<std::uint8_t, kVideoPageSize>;
 using VideoPages =

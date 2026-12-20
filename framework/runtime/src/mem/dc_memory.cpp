@@ -12,33 +12,19 @@ namespace dream::mem {
 
 namespace {
 unsigned g_utlb_last_hit = 0;
-
-// 4 KB page dirty bitmap for the 8 MB VRAM (2048 pages = 32 x 64-bit words).
-// Updated on every CPU store, store-queue flush, and CH2 DMA write into VRAM so the
-// renderer's TextureCache can invalidate only the overwritten ranges.
-std::uint64_t g_vram_dirty_pages[32]{};
-
-inline void mark_vram_dirty_page(std::uint32_t vram_off) noexcept {
-    const std::uint32_t page = (vram_off & (DcMemory::kVramSize - 1u)) >> 12;
-    g_vram_dirty_pages[page >> 6] |= (1ull << (page & 63u));
-}
 }  // namespace
 
-bool consume_vram_dirty_pages(std::uint64_t out[32]) noexcept {
-    std::uint64_t any = 0;
-    for (unsigned i = 0; i < 32; ++i) {
-        out[i] = g_vram_dirty_pages[i];
-        any |= out[i];
-        g_vram_dirty_pages[i] = 0;
-    }
-    return any != 0;
+DcMemory::DirtyVramPages DcMemory::take_vram_pages() noexcept {
+    const auto pages = pending_vram_;
+    pending_vram_.reset();
+    return pages;
 }
 
-void mark_vram_dirty_range(std::uint32_t begin, std::uint32_t end) noexcept {
-    const auto limit = std::min(end, DcMemory::kVramSize);
+void DcMemory::mark_vram_dirty_range(std::uint32_t begin, std::uint32_t end) noexcept {
+    const auto limit = std::min(end, kVramSize);
     if (begin >= limit)
         return;
-    for (auto at = begin & ~0xFFFu; at < limit; at += 4096u) mark_vram_dirty_page(at);
+    for (auto i = begin / kVramPage; i <= (limit - 1) / kVramPage; ++i) pending_vram_[i] = true;
 }
 
 void RegisterFile::capture(Checkpoint& slot) {
@@ -118,6 +104,8 @@ void DcMemory::capture(Checkpoint& slot) {
         slot.bytes(ram_.get(), kRamSize);
         slot.bytes(vram_.get(), kVramSize);
         slot.bytes(aram_.get(), kAramSize);
+        // A device-only restore never copies VRAM. History marks the ranges it undoes.
+        slot.on_restore([this] { pending_vram_.set(); });
 #ifdef DREAM_NETPLAY
         slot.on_restore([this] { invalidate_audio_pages(); });
 #endif
@@ -129,8 +117,6 @@ void DcMemory::capture(Checkpoint& slot) {
     slot.bytes(ccn_, sizeof ccn_);
     slot.keep(tra, expevt, intevt);
     utlb_.capture(slot);
-    // Restoring bytes bypasses the normal store paths. No cached page from a later frame is valid.
-    slot.on_restore([] { mark_vram_dirty_range(0, kVramSize); });
 }
 
 // ---- FaultLog ----------------------------------------------------------------------------------
@@ -391,11 +377,10 @@ DcMemory::Target DcMemory::resolve(std::uint32_t a, unsigned size, bool write) {
         case 1: {  // area 1: VRAM, 64-bit view at +0x0000000, 32-bit view at +0x1000000, mirrors
             const std::uint32_t off = phys & 0x007FFFFFu;
             const std::uint32_t voff = (phys & 0x01000000u) ? vram_map32(off) : off;
-            if (write)
-                mark_vram_dirty_page(voff);
             t.kind = Target::kBytes;
             t.bytes = vram_.get() + voff;
             if (write) {
+                mark_vram_dirty_range(voff, voff + size);
                 WriteWatch::before(Bank::Vram, vram_.get(), voff, size);
 #ifdef DREAM_NETPLAY
                 // Uploads can also arrive as ordinary SH-4 stores.
@@ -683,7 +668,7 @@ void DcMemory::sq_flush(std::uint32_t a) {
                 WriteWatch::active->upload(voff);
 #endif
             std::memcpy(vram_.get() + voff, words, 32);
-            mark_vram_dirty_page(voff);
+            pending_vram_[voff / kVramPage] = true;
             return;
         }
     }
@@ -699,7 +684,7 @@ void DcMemory::sq_flush(std::uint32_t a) {
             }
             WriteWatch::before(Bank::Vram, vram_.get(), voff, 4);
             std::memcpy(vram_.get() + voff, &words[i], 4);
-            mark_vram_dirty_page(voff);
+            pending_vram_[voff / kVramPage] = true;
         }
         if (tracing_writes())
             for (unsigned i = 0; i < 8; ++i) note_ram_write(dest + 4 * i, words[i], 4);

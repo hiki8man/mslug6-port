@@ -10,10 +10,6 @@
 
 #include "dream/render/background.h"
 
-namespace dream::mem {
-void mark_vram_dirty_range(std::uint32_t begin, std::uint32_t end) noexcept;
-}  // namespace dream::mem
-
 namespace dream::boot {
 
 Live::Live(render::Window& host_window) : window(host_window) {}
@@ -303,7 +299,7 @@ void Live::write_back(const dream::render::FramebufferInfo& target, const std::u
         ++written_back;
     const std::uint32_t bytes =
         (target.width + target.modulus) * target.height * bytes_per_written_pixel(target);
-    dream::mem::mark_vram_dirty_range(target.address, target.address + bytes);
+    memory.mark_vram_dirty_range(target.address, target.address + bytes);
     if (to_texture || !std::getenv("DREAM_NO_WRITEBACK_INVALIDATE"))
         invalidate_textures(target.address, target.address + bytes);
 }

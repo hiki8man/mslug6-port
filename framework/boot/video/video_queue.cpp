@@ -5,10 +5,6 @@
 #include <cstring>
 #include <utility>
 
-namespace dream::mem {
-bool consume_vram_dirty_pages(std::uint64_t out[32]) noexcept;
-}
-
 namespace dream::boot {
 
 namespace {
@@ -87,12 +83,12 @@ bool SlotFrame::decode(const SlotBytes& data, std::vector<std::uint32_t>* pixels
 }
 
 std::shared_ptr<const VideoPages> VideoSnapshots::capture(dream::mem::DcMemory& memory) {
-    std::uint64_t dirty[32];
-    if (!dream::mem::consume_vram_dirty_pages(dirty) && pages_)
+    const auto dirty = memory.take_vram_pages();
+    if (pages_ && dirty.none())
         return pages_;
     auto next = pages_ ? std::make_shared<VideoPages>(*pages_) : std::make_shared<VideoPages>();
     for (std::size_t i = 0; i < next->size(); ++i) {
-        if (pages_ && !(dirty[i / 64] & (1ull << (i % 64))))
+        if (pages_ && !dirty[i])
             continue;
         auto page = std::make_shared<VideoPage>();
         std::memcpy(page->data(), memory.vram() + i * kVideoPageSize, kVideoPageSize);

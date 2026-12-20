@@ -176,6 +176,9 @@ struct History::Impl : mem::WriteWatch {
                 memory.invalidate_audio_page(rec.offset);
             if (!save) {
                 std::memcpy(base, rec.bytes, block);
+                // A runahead draw can consume the dirty bits before the preview is undone.
+                if (rec.bank == Bank::Vram)
+                    memory.mark_vram_dirty_range(rec.offset, rec.offset + block);
                 continue;
             }
             for (Word n = 0; n < block; n += chunk) {
@@ -273,11 +276,15 @@ Checkpoint::Image History::rewind(Ticket target) {
     while (current() != target) {
         const auto& step = h.entries.back();
         // All references point into RAM at the END of this particular step.
-        for (const auto& ref : step.references)
+        for (const auto& ref : step.references) {
             std::memcpy(h.banks[1] + ref.vram, h.banks[0] + ref.ram, chunk);
+            h.memory.mark_vram_dirty_range(ref.vram, ref.vram + chunk);
+        }
         for (const auto& r : step.raw) {
             if (r.bank == Bank::Aram)
                 h.memory.invalidate_audio_page(r.offset);
+            if (r.bank == Bank::Vram)
+                h.memory.mark_vram_dirty_range(r.offset, r.offset + chunk);
             std::memcpy(h.banks[static_cast<unsigned>(r.bank)] + r.offset, r.bytes, chunk);
         }
         h.entries.pop_back();

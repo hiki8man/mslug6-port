@@ -5,10 +5,7 @@
 // log shows what it touched.
 #pragma once
 
-#ifdef DREAM_NETPLAY
 #include <bitset>
-#endif
-
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -144,6 +141,14 @@ public:
     std::uint8_t* ram() noexcept { return ram_.get(); }
     std::uint8_t* vram() noexcept { return vram_.get(); }
     std::uint8_t* aram() noexcept { return aram_.get(); }
+
+    // Host-side invalidation belongs to this machine, outside its checkpoint image.
+    // Writers bypassing the guest bus must report the physical byte range [begin, end).
+    static constexpr unsigned kVramPage = 4096;
+    using DirtyVramPages = std::bitset<kVramSize / kVramPage>;
+    DirtyVramPages take_vram_pages() noexcept;
+    void mark_vram_dirty_range(std::uint32_t begin, std::uint32_t end) noexcept;
+
 #ifdef DREAM_NETPLAY
     // A wave page covers exactly one 64-bit word in the first-write bitmap.
     // Undo writes bypass the bus. Retain those separately until the next packet.
@@ -329,6 +334,7 @@ private:
                                // INTEVT, QACR aliased)
     Utlb utlb_;
     FaultLog faults_;
+    DirtyVramPages pending_vram_{};
 };
 
 }  // namespace dream::mem

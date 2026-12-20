@@ -1,3 +1,5 @@
+#include <ostream>
+
 #include "dream/runtime/mem/dc_memory.h"
 
 #include "doctest.h"
@@ -78,7 +80,73 @@ TEST_CASE("wave snapshots include rewound pages and cancel unsampled previews") 
     CHECK(m.take_audio_pages().all());
 }
 
-TEST_CASE("a full restore invalidates the audio view independently of device rewind") {
+TEST_CASE("runahead restores only touched VRAM pages after preview draws consumed them") {
+    mem::DcMemory m;
+    constexpr auto page = mem::DcMemory::kVramPage;
+    constexpr auto boundary = 0x04000000u + 64 * page;
+    Checkpoint devices({}, 0, Checkpoint::Scope::Devices);
+    m.capture(devices);
+    History h(m);
+    h.reset(-1, devices.image());
+    h.begin();
+    m.write32(boundary - 2, 0x12345678);
+    const auto first = m.take_vram_pages();
+    CHECK(first.count() == 2);
+    CHECK(first[63]);
+    CHECK(first[64]);
+    // The 32-bit view maps byte offset 4096 onto physical page 2.
+    m.write8(0x05000000u + page, 1);
+    const auto second = m.take_vram_pages();
+    CHECK(second.count() == 1);
+    CHECK(second[2]);
+    Checkpoint undo(h.discard(), 0, Checkpoint::Scope::Devices);
+    m.capture(undo);
+    undo.restore();
+    CHECK(m.take_vram_pages() == (first | second));
+    CHECK(m.read32(boundary - 2) == 0);
+    CHECK(m.read8(0x05000000u + page) == 0);
+    undo.restore();
+    CHECK(m.take_vram_pages().none());
+}
+
+TEST_CASE("a rewind marks both referenced and raw VRAM pages and keeps pending writes") {
+    mem::DcMemory m;
+    constexpr auto base = 0x04000000u;
+    constexpr auto page = mem::DcMemory::kVramPage;
+    History h(m, [](unsigned dest) -> std::optional<Upload> {
+        if (!dest)
+            return Upload{512, 64};
+        return std::nullopt;
+    });
+    h.reset(-1, empty_devices());
+    h.begin();
+    m.set_qacr(0, 4);
+    m.write32(0xe0000000, 0xcafe);
+    m.sq_flush(0xe0000000);
+    const auto target = h.commit(empty_devices());
+    h.begin();
+    m.write32(base, 9);
+    m.write32(0x8c000200, 0xcafe);
+    h.commit(empty_devices());
+    REQUIRE(h.references() == 1);
+    h.begin();
+    m.write8(base + mem::DcMemory::kVramSize - 1, 17);
+    h.commit(empty_devices());
+    CHECK(m.take_vram_pages().count() == 2);
+    m.mark_vram_dirty_range(page, 2 * page);
+    h.rewind(target);
+    const auto dirty = m.take_vram_pages();
+    CHECK(dirty.count() == 3);
+    CHECK(dirty[0]);
+    CHECK(dirty[1]);
+    CHECK(dirty[dirty.size() - 1]);
+    CHECK(m.read32(base) == 0xcafe);
+    CHECK(m.read8(base + mem::DcMemory::kVramSize - 1) == 0);
+    h.rewind(target);
+    CHECK(m.take_vram_pages().none());
+}
+
+TEST_CASE("a full restore invalidates audio and VRAM independently of device rewind") {
     mem::DcMemory m;
     History h(m);
     h.reset(-1, empty_devices());
@@ -86,6 +154,8 @@ TEST_CASE("a full restore invalidates the audio view independently of device rew
     m.capture(full);
     h.begin();
     m.write8(0x00800010, 19);
+    m.write8(0x04000010, 20);
+    CHECK(m.take_vram_pages().count() == 1);
     CHECK(m.take_audio_pages().all());
     h.commit(empty_devices());
     Checkpoint load(full.image());
@@ -93,7 +163,9 @@ TEST_CASE("a full restore invalidates the audio view independently of device rew
     load.restore();
     h.begin();
     CHECK(m.take_audio_pages().all());
+    CHECK(m.take_vram_pages().all());
     CHECK(m.read8(0x00800010) == 0);
+    CHECK(m.read8(0x04000010) == 0);
     h.discard();
 }
 }  // namespace
