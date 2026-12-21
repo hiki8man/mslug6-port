@@ -114,12 +114,12 @@ omit the inactive [console memory banks](runtime-memory.md#atomiswave-console-me
 
 On a paired rollback load and advance, the driver can keep the first step's
 result if Maple has not read the changed pad since its input latch. Both
-seats must use only directions and A/B/C. The driver checks both stored
+seats may use directions, buttons 1–6 and Start. The driver checks both stored
 latches, copies only the affected device pages, keeps the pending audio
 packet and issues a fresh history handle. A six-VBlank correction can then
 require only five guest steps.
 
-Loading, speculative previews, coin/start, system buttons, extra buttons,
+Loading, speculative previews, coin (including the recording alias), system buttons,
 opposed directions or a failed latch check force normal replay. A window
 also requires replay if that step submitted a draw. This avoids keeping
 another VRAM image for every such step. Set `DREAM_NETPLAY_DISABLE_REUSE=1`

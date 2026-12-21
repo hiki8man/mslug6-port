@@ -212,7 +212,7 @@ TEST_CASE("first-step reuse checks consumption per seat and rejects special keys
     const auto child = h.commit(original, step);
     CHECK_FALSE(h.reuse(parent, {}).has_value());
     CHECK_FALSE(h.reuse(parent, {0, maple::kC}).has_value());
-    for (auto key : {coin, unsigned(maple::kStart), 1u << 14, 1u << 15, 1u << 24,
+    for (auto key : {coin, unsigned(maple::kD), 1u << 14, 1u << 15, 1u << 24,
                      unsigned(maple::kUp | maple::kDown), unsigned(maple::kLeft | maple::kRight)})
         CHECK_FALSE(h.reuse(parent, {key, 0}).has_value());
     for (auto gate : {Load::Begin, Load::BeginNoPrediction, Load::End}) {
@@ -224,6 +224,46 @@ TEST_CASE("first-step reuse checks consumption per seat and rejects special keys
         h.rewind(child);
     }
     CHECK(h.reuse(parent, {maple::kA, 0}).has_value());
+}
+
+TEST_CASE("unread corrections cover both panels, all six buttons and start") {
+    mem::DcMemory m;
+    for (unsigned seat : {0u, 1u}) {
+        History h(m);
+        StepInfo step{{}, {}, {true, true}, {128, 16384}};
+        const auto neutral = pads(step);
+        const auto parent = h.reset(-1, neutral);
+        h.begin();
+        h.commit(neutral, step);
+        for (auto key : {maple::kUp, maple::kDown, maple::kLeft, maple::kRight, maple::kA,
+                         maple::kB, maple::kC, maple::kX, maple::kY, maple::kZ, maple::kStart}) {
+            step.keys[seat] = key;
+            const auto press = h.reuse(parent, step.keys);
+            REQUIRE(press.has_value());
+            CHECK(*press->devices == *pads(step));
+            step.keys[seat] = 0;
+            const auto release = h.reuse(parent, step.keys);
+            REQUIRE(release.has_value());
+            CHECK(*release->devices == *neutral);
+        }
+        step.keys = {maple::kStart | maple::kRight | maple::kY,
+                     maple::kLeft | maple::kX | maple::kZ};
+        const auto combo = h.reuse(parent, step.keys);
+        REQUIRE(combo.has_value());
+        CHECK(*combo->devices == *pads(step));
+        CHECK_FALSE(h.reuse(parent, {coin, maple::kStart}).has_value());
+        CHECK(*h.rewind(parent) == *neutral);
+
+        step.unread[seat] = false;
+        h.begin();
+        const auto child = h.commit(pads(step), step);
+        for (auto key : {maple::kX, maple::kY, maple::kZ, maple::kStart}) {
+            auto read = step.keys;
+            read[seat] ^= key;
+            CHECK_FALSE(h.reuse(parent, read).has_value());
+        }
+        CHECK(*h.rewind(child) == *pads(step));
+    }
 }
 
 TEST_CASE("invalid or stale pad layout falls back without touching either seat") {

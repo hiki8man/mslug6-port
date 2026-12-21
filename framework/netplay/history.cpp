@@ -48,9 +48,10 @@ struct Devices {
     }
 
     bool correct_buttons(const StepInfo& step, Inputs corrected) {
-        // Only the original digital panel inputs verified through GetCondition.
-        // Coin, start, system switches and additional buttons always execute.
-        constexpr Word allowed = maple::kA | maple::kB | maple::kC | maple::kUp | maple::kDown |
+        // Both pads expose these bits only through GetCondition. Coin mutates
+        // board state at the latch (including the kD recording alias).
+        constexpr Word allowed = maple::kA | maple::kB | maple::kC | maple::kX | maple::kY |
+                                 maple::kZ | maple::kStart | maple::kUp | maple::kDown |
                                  maple::kLeft | maple::kRight;
         constexpr Word lr = maple::kLeft | maple::kRight;
         constexpr Word ud = maple::kUp | maple::kDown;
