@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 
+#include "dream/log_settings.h"
 #include "dream/render/ui/overlay.h"
 
 #include "doctest.h"
@@ -326,6 +327,30 @@ TEST_CASE_FIXTURE(MenuTest, "LAN settings stay local and match menus have no boa
     const std::string unchanged((std::istreambuf_iterator<char>(saved)), {});
     CHECK(unchanged == original);
     saved.close();
+    std::filesystem::remove(name);
+}
+
+TEST_CASE_FIXTURE(MenuTest, "menu saves keep optional per-profile logging preferences") {
+    ui.set_audio_menu(AudioMenu::Master);
+    const auto name = "menu-logging-" +
+                      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                      ".toml";
+    std::ofstream(name) << "[audio]\nmaster = 70\n[logging]\nenabled = false\nlevel = 'warn'\n"
+                           "[logging.modules]\nnetplay = 'debug'\n";
+    ui.set_config_path(name);
+    ui.save_config_toml();
+    const auto saved = log::read_settings(name);
+    CHECK_FALSE(saved.enabled);
+    CHECK_FALSE(saved.crash_dump);
+    CHECK(saved.level == log::Level::Warn);
+    CHECK(saved.modules[static_cast<std::size_t>(log::Module::Netplay)] == log::Level::Debug);
+    ui.set_config_path(name);
+    CHECK(ui.audio_levels().master == 70);
+
+    std::ofstream(name) << "[audio]\nmaster = 95\n";
+    ui.set_config_path(name);
+    ui.save_config_toml();
+    CHECK_FALSE(log::read_settings_if_present(name).has_value());
     std::filesystem::remove(name);
 }
 

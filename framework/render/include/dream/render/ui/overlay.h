@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "dream/log.h"
 #include "dream/render/arcade_input.h"
 #include "dream/render/backend.h"
 #include "dream/render/presentation.h"
@@ -193,6 +194,7 @@ private:
     ArcadeInputMap arcade_map_ = ArcadeInputMap::defaults();
     std::string title_;
     std::string config_path_;
+    std::optional<log::Settings> logging_;
     std::function<void(float)> custom_menu_;
     bool lobby_available_ = false;
     bool match_mode_ = false;

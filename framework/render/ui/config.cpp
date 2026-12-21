@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iterator>
 
+#include "dream/log_settings.h"
 #include "dream/render/ui/overlay.h"
 #include "dream/runtime/i18n.h"
 
@@ -33,6 +34,7 @@ std::string crop_key(VerticalCrop crop) {
 void ImGuiOverlay::set_config_path(std::string path) {
     std::lock_guard lock(mutex_);
     config_path_ = std::move(path);
+    logging_.reset();
     audio_levels_ = {};
     crop_enabled_ = false;
     stretch_ = false;
@@ -144,6 +146,9 @@ void ImGuiOverlay::load_config_toml() {
     std::error_code ec;
     const fs::path cfg_p(config_path_);
     if (fs::is_regular_file(cfg_p, ec)) {
+        // Logging is configured at launch. Keep its preferences when rewriting the other tables.
+        if (!match_mode_)
+            logging_ = log::read_settings_if_present(cfg_p);
         std::ifstream in(cfg_p, std::ios::binary);
         if (in) {
             const std::string text((std::istreambuf_iterator<char>(in)), {});
@@ -208,6 +213,8 @@ void ImGuiOverlay::save_config_toml() const {
         }
         out << "\n";
     }
+    if (logging_)
+        log::write_settings(out, *logging_);
     out << "[patches]\n";
     for (const auto& item : patches_) {
         if (!item.menu.persistent())
