@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "boot/window_renderer.h"
+#include "dream/log.h"
 #include "netplay/lobby_window.h"
 #include "netplay/playback.h"
 #include "netplay/room.h"
@@ -348,6 +349,7 @@ int play_window(boot::Live& live, const SessionProfile& session, unsigned volume
     std::string shown_timing;
     const auto poll = [&] {
         if (!menu.poll(closed)) {
+            DREAM_LOG_INFO(Netplay, "Local player left match");
             bridge.closing = true;
             bridge.queue.close(true);
             return false;
@@ -380,6 +382,7 @@ int play_window(boot::Live& live, const SessionProfile& session, unsigned volume
                 render::sleep_precise_ns(2'000'000);
         }
     } catch (...) {
+        DREAM_LOG_ERROR(Video, "Match window stopped unexpectedly");
         bridge.closing = true;
         bridge.queue.close(true);
         throw;
@@ -387,8 +390,15 @@ int play_window(boot::Live& live, const SessionProfile& session, unsigned volume
     guest.join();
     if (graphics.joinable())
         graphics.join();
-    if (graphics_error)
+    if (graphics_error) {
+        DREAM_LOG_ERROR(Video, "Match rendering failed");
         std::rethrow_exception(graphics_error);
+    }
+    DREAM_LOG_INFO(Video,
+                   "Match published=%u preview=%u shown=%llu replaced=%llu retried=%u repeat=%u",
+                   bridge.pictures.published, bridge.pictures.previews, live.presented,
+                   bridge.queue.skipped_renders + bridge.queue.skipped_presents + stats.superseded,
+                   stats.retried, bridge.pictures.repeats);
     std::fprintf(stderr,
                  "AV published=%u preview=%u replaced=%llu shown=%llu decoded=%llu stalls=%llu "
                  "repeat=%u rendered=%llu retried=%u superseded=%u\n",

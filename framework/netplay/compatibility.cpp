@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "dream/log.h"
 #include "dream/translator/config/game_config.h"
 
 #include "boot/boot.h"
@@ -90,24 +91,32 @@ Compatibility linked_compatibility(const boot::GameProfile& game, std::uint32_t 
 
 void verify_session_data(const boot::GameProfile& game, const translator::GameConfig& config,
                          const Compatibility& expected) {
-    if (cartridge_id(game, config) != expected.cartridge)
+    if (cartridge_id(game, config) != expected.cartridge) {
+        DREAM_LOG_ERROR(Netplay, "Local game settings differ from the linked cartridge");
         throw std::runtime_error("local game settings differ from the linked cartridge");
+    }
     std::string error;
     if (!rom::verify_prepared(config.atomiswave->cart_dir, *game.cartridge, config.binary_path,
-                              expected.program_crc, error))
+                              expected.program_crc, error)) {
+        DREAM_LOG_ERROR(Netplay, "Local cartridge verification failed");
         throw std::runtime_error(error);
+    }
 }
 
 void require_compatible(const Compatibility& local, const Compatibility& peer) {
+    const auto reject = [](const char* reason) {
+        DREAM_LOG_ERROR(Netplay, "%s", reason);
+        throw std::runtime_error(reason);
+    };
     if (local.protocol != peer.protocol)
-        throw std::runtime_error("netplay protocol mismatch");
+        reject("netplay protocol mismatch");
     if (local.core != peer.core || local.mode != peer.mode)
-        throw std::runtime_error("simulation core or mode mismatch");
+        reject("simulation core or mode mismatch");
     if (!local.game || local.game != peer.game || local.program_crc != peer.program_crc ||
         local.cartridge != peer.cartridge)
-        throw std::runtime_error("game revision or cartridge mismatch");
+        reject("game revision or cartridge mismatch");
     if (!local.rules || local.rules != peer.rules || local.patches != peer.patches)
-        throw std::runtime_error("netplay rules or patches mismatch");
+        reject("netplay rules or patches mismatch");
 }
 
 }  // namespace dream::netplay

@@ -8,9 +8,11 @@
 #include <map>
 #include <random>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <vector>
 
+#include "dream/log.h"
 #include "netplay/lobby.h"
 
 // clang-format off
@@ -62,6 +64,15 @@ struct Point {
     std::int32_t frame;
     std::uint32_t kind;
 };
+// Report all four digests together even though the CLI diagnoses the first
+// mismatch only. Never dump the input stream or any machine memory.
+void log_desync(const Point& local, const Point& peer) {
+    DREAM_LOG_ERROR(Netplay,
+                    "Desync frame=%d/%d kind=%u/%u local/peer inputs=%016llx/%016llx "
+                    "TA=%016llx/%016llx PCM=%016llx/%016llx state=%016llx/%016llx",
+                    local.frame, peer.frame, local.kind, peer.kind, local.inputs, peer.inputs,
+                    local.ta, peer.ta, local.pcm, peer.pcm, local.state, peer.state);
+}
 struct Comparison {
     Point local{}, peer{};
     Clock::time_point retry{};
@@ -72,6 +83,7 @@ struct Comparison {
             return;
         auto same = [&](const char* field, std::uint64_t a, std::uint64_t b) {
             if (a != b) {
+                log_desync(local, peer);
                 std::fprintf(stderr, "LAN desync frame=%d field=%s local=%016llx peer=%016llx\n",
                              local.frame, field, a, b);
                 throw std::runtime_error("confirmed frame mismatch");
@@ -83,6 +95,7 @@ struct Comparison {
         same("state", local.state, peer.state);
         compared = true;
         ++passed;
+        DREAM_LOG_DEBUG(Netplay, "Confirmed checkpoint frame=%d passed=%u", local.frame, passed);
     }
 };
 static_assert(sizeof(Header) == 20 && sizeof(Hello) == 88 && sizeof(Point) == 40);
@@ -91,8 +104,14 @@ static_assert(sizeof(Compatibility) == 40 && sizeof(Offer) == 96);
 static_assert(offsetof(Hello, rule0) == 56 && offsetof(Hello, rule1) == 80);
 static_assert(offsetof(Offer, rule0) == 72 && offsetof(Offer, rule1) == 76);
 void check(bool ok, const char* reason) {
-    if (!ok)
+    if (!ok) {
+        // Only fixed protocol diagnostics are passed here, never endpoints.
+        if (std::string_view(reason) == "peer left")
+            DREAM_LOG_INFO(Netplay, "Peer left");
+        else
+            DREAM_LOG_ERROR(Netplay, "%s", reason);
         throw std::runtime_error(reason);
+    }
 }
 unsigned room_ra(unsigned delay, unsigned ra) {
     check(delay <= 8 && ra <= 3, "invalid P2P settings");
@@ -192,6 +211,7 @@ struct Room::Link {
             const auto error = WSAGetLastError();
             check(await_guest && (error == WSAEADDRINUSE || error == WSAEACCES),
                   "cannot open UDP port");
+            DREAM_LOG_INFO(Netplay, "Host port unavailable, requesting a free UDP port");
             closesocket(fd);
             here.sin_port = 0;  // Ask the OS to allocate an available ephemeral port.
             check(bind_here(), "cannot open UDP port");
@@ -264,6 +284,7 @@ struct Room::Link {
                     break;
                 if (e == WSAEMSGSIZE)
                     continue;
+                DREAM_LOG_ERROR(Netplay, "UDP control receive failed code=%d", e);
                 throw std::runtime_error("control receive failed");
             }
             if (n < static_cast<int>(sizeof(Header)))
@@ -463,6 +484,7 @@ struct Lobby::Impl {
             }
             link.remote = h.from;
             state.connected = true;
+            DREAM_LOG_INFO(Netplay, "Lobby peer connected");
         }
         if (h.seq != seen)
             next = {};
@@ -506,6 +528,7 @@ struct Lobby::Impl {
                     break;
                 if (error == WSAEMSGSIZE)
                     continue;
+                DREAM_LOG_ERROR(Netplay, "Lobby receive failed code=%d", error);
                 throw std::runtime_error("control receive failed");
             }
             const auto& h = p.header;
@@ -521,6 +544,7 @@ struct Lobby::Impl {
                     pong(h.seq);
                 if (h.code == Leave) {
                     link.left = true;
+                    DREAM_LOG_INFO(Netplay, "Peer left the lobby");
                     throw std::runtime_error("peer left");
                 }
                 if (host && starting && h.code == StartAck && h.seq == serial)
@@ -591,12 +615,14 @@ std::unique_ptr<Room> Lobby::poll(unsigned timeout_ms) {
     l.link.settings.rules = l.state.rules;
     l.link.settings.ready = true;
     l.link.reviewed = {{l.state.delay, l.state.delay}, l.state.ra};
+    DREAM_LOG_INFO(Netplay, "Both players ready D=%u RA=%u", l.state.delay, l.state.ra);
     return std::move(l.room);
 }
 
 Room::Room(const RoomOptions& o) : Room(o, false) {}
 Room::Room(const RoomOptions& o, bool lobby) : link_(std::make_unique<Link>(o)) {
     link_->open(lobby);
+    DREAM_LOG_INFO(Netplay, "UDP opened seat=%u lobby=%d", o.seat, lobby);
 }
 Room::~Room() = default;
 void Room::finish_poll() {
@@ -645,8 +671,10 @@ void Room::check_confirmed(int frame, std::uint64_t state, std::uint64_t inputs,
     entry.local = {state, inputs, output.ta, output.pcm, frame, 1};
     l.send_checks();
     entry.compare(l.passed);
-    if (frame == 2 * check_interval - 1 && !l.passed)
+    if (frame == 2 * check_interval - 1 && !l.passed) {
+        DREAM_LOG_WARN(Netplay, "Still awaiting periodic checks frame=%d", frame);
         std::fprintf(stderr, "LAN awaiting periodic checks (older peer or packet loss)\n");
+    }
 }
 unsigned Room::checks_passed() const {
     return link_->passed;
@@ -695,6 +723,10 @@ void Room::negotiate(Boot& boot, Parameters& p, unsigned steps) {
     }
     boot.rules = {owner.rule0, owner.rule1};
     boot.rtc = owner.rtc;
+    DREAM_LOG_INFO(Netplay,
+                   "Negotiated seat=%u D=%u/%u RA=%u RB=%u protocol=%u core=%u nvram=fresh",
+                   o.seat, p.delay[0], p.delay[1], p.effective_ra(), mine.rb,
+                   mine.compatibility.protocol, mine.compatibility.core);
     std::printf("LAN ready seat=%u D=%u/%u RA=%u nvram=fresh", o.seat, p.delay[0], p.delay[1],
                 p.effective_ra());
     for (std::size_t i = 0; i < o.definitions.size(); ++i)
@@ -711,6 +743,8 @@ int Room::align_load(int marker, Load kind, int simulated, const std::function<v
     check(other[2] >= marker && other[2] <= marker + History::depth,
           "invalid peer prediction tail");
     const auto target = std::max(simulated, other[2]);
+    DREAM_LOG_INFO(Netplay, "Load %s trigger=%d local=%d peer=%d target=%d",
+                   kind == Load::End ? "end" : "begin", marker, simulated, other[2], target);
     std::fprintf(stderr, "load trigger=%d local=%d peer=%d target=%d\n", marker, simulated,
                  other[2], target);
     return target;
@@ -718,13 +752,20 @@ int Room::align_load(int marker, Load kind, int simulated, const std::function<v
 
 void Room::barrier(unsigned kind, int frame, std::uint64_t state, std::uint64_t inputs,
                    const Output& output, const std::function<void()>& pump) {
-    auto peer = link_->swap(Point{state, inputs, output.ta, output.pcm, frame, kind}, pump);
+    const Point local{state, inputs, output.ta, output.pcm, frame, kind};
+    const auto started = Clock::now();
+    const auto peer = link_->swap(local, pump);
     std::fprintf(stderr, "barrier=%u frame=%d state=%016llx peer=%016llx\n", kind, frame, state,
                  peer.state);
+    if (peer.frame != frame || peer.kind != kind || peer.inputs != inputs || peer.ta != output.ta ||
+        peer.pcm != output.pcm || peer.state != state)
+        log_desync(local, peer);
     check(peer.frame == frame && peer.kind == kind, "LAN boundary mismatch");
     check(peer.inputs == inputs, "confirmed inputs differ");
     check(peer.ta == output.ta, "confirmed draw commands differ");
     check(peer.pcm == output.pcm, "confirmed guest PCM differs");
     check(peer.state == state, "board memory or devices differ");
+    DREAM_LOG_INFO(Netplay, "Barrier passed kind=%u frame=%d wait_ms=%.2f", kind, frame,
+                   std::chrono::duration<double, std::milli>(Clock::now() - started).count());
 }
 }  // namespace dream::netplay

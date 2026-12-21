@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "dream/audio/sink.h"
+#include "dream/log.h"
 #include "dream/runtime/aica/aica.h"
 #include "dream/runtime/aica/write_listener.h"
 #include "dream/runtime/checkpoint.h"
@@ -67,6 +68,7 @@ struct Playback::Impl final : aica::WriteListener {
     Packet* collecting = nullptr;
     Waves latest{};
     int next = 0;
+    std::uint64_t last_underflows = 0;
     std::mutex lock;
     std::deque<Packet> ready;
     AudioLevels levels{};
@@ -194,6 +196,11 @@ Playback::~Playback() {
     if (p.worker.joinable()) {
         p.worker.request_stop();
         p.worker.join();
+        // Only after the mixer has stopped may we read its non-atomic counters.
+        DREAM_LOG_INFO(Audio,
+                       "Match confirmed=%d played=%llu extended_samples=%llu "
+                       "underflows=%llu dropped=%llu",
+                       p.next, p.played, p.extended, p.device.underflow_requests(), p.device.dropped);
         std::fprintf(stderr,
                      "AV volume=%u confirmed_audio=%d played=%llu writes=%llu audible=%llu "
                      "extended=%llu underflows=%llu dropped=%llu\n",
@@ -215,8 +222,10 @@ void Playback::attach(aica::Aica& guest) {
     Checkpoint restore(save.image());
     p.mixer.capture(restore);
     restore.restore();
-    if (!p.device.open())
+    if (!p.device.open()) {
+        DREAM_LOG_ERROR(Audio, "Could not open match audio output");
         throw std::runtime_error(p.device.error());
+    }
     p.device.set_paused(true);
     p.worker = std::jthread([&p](std::stop_token stop) {
         try {
@@ -257,13 +266,26 @@ void Playback::confirm(int frame) {
     if (frame != p.next || pending.frame != frame)
         throw std::logic_error("out-of-order confirmed audio");
     ++p.next;
+    // Sample the callback's atomic counter on the simulation thread only.
+    if (p.next % 60 == 0) {
+        const auto count = p.device.underflow_requests();
+        if (count != p.last_underflows) {
+            DREAM_LOG_WARN(Audio, "Match underflows=%llu total=%llu confirmed=%d",
+                           count - p.last_underflows, count, p.next);
+            p.last_underflows = count;
+        }
+    }
     std::lock_guard guard(p.lock);
-    if (p.ready.size() >= 32)
+    if (p.ready.size() >= 32) {
+        DREAM_LOG_ERROR(Audio, "Match playback stalled frame=%d", frame);
         throw std::runtime_error("audio playback stalled");
+    }
     p.ready.push_back(std::move(pending));
 }
 void Playback::check() const {
-    if (impl_->failed)
+    if (impl_->failed) {
+        DREAM_LOG_ERROR(Audio, "Match audio worker failed");
         throw std::runtime_error("audio worker failed");
+    }
 }
 }  // namespace dream::netplay

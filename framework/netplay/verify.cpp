@@ -7,8 +7,10 @@
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
+#include "dream/log.h"
 #include "dream/runtime/system.h"
 
 #include "boot/boot.h"
@@ -35,12 +37,16 @@ struct Session {
     }
 };
 void require(bool valid, const char* reason) {
-    if (!valid)
+    if (!valid) {
+        // Keep user-supplied option values and paths out of the support log.
+        DREAM_LOG_ERROR(Netplay, "%s", reason);
         throw std::runtime_error(reason);
+    }
 }
 void compare(const Checkpoint::Image& a, const Checkpoint::Image& b, int frame) {
     if (*a == *b)
         return;
+    DREAM_LOG_ERROR(Rollback, "Full memory/device comparison failed frame=%d", frame);
     const auto pos = std::mismatch(a->begin(), a->end(), b->begin(), b->end());
     std::fprintf(stderr, "frame=%d first differing byte=%zu sizes=%zu/%zu\n", frame,
                  static_cast<std::size_t>(pos.first - a->begin()), a->size(), b->size());
@@ -132,6 +138,8 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
         require(handle == i, "invalid Gekko seat");
     }
     const auto ra = static_cast<unsigned char>(params.effective_ra());
+    DREAM_LOG_INFO(Netplay, "Session start seat=%u D=%u RA=%u first=%u realtime=%d",
+                   pair.seat, params.delay[seat], static_cast<unsigned>(ra), first, pair.realtime);
     unsigned char active_ra = 0;
     auto set_ra = [&](unsigned char value) {
         gekko_set_runahead(g, value);
@@ -179,6 +187,9 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
         GekkoRollbackStats rb{};
         gekko_network_stats(g, 1 - seat, &net);
         gekko_rollback_stats(g, &rb);
+        DREAM_LOG_DEBUG(Netplay,
+                        "Timing confirmed=%d RTT_ms=%.1f jitter_ms=%.1f rollbacks=%u stalls=%u",
+                        confirmed, net.avg_ping, net.jitter, rb.total_count, rb.total_stalls);
         m.sink()->set_timing(timing.sample(now, net, rb, gekko_peer_receive_idle_ms(g, 1 - seat),
                                            params.delay[seat], active_ra));
     };
@@ -193,8 +204,10 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
         const auto list = gekko_session_events(g, &count);
         for (int i = 0; i < count; ++i) {
             const auto& notice = *list[i];
-            if (notice.type == GekkoSessionStarted)
+            if (notice.type == GekkoSessionStarted) {
                 started = true;
+                DREAM_LOG_INFO(Netplay, "Gekko session ready");
+            }
             if (notice.type == GekkoTimeSync && pair.realtime && !loads.loading())
                 extra = notice.data.time_sync.extra_us;
             require(notice.type != GekkoPlayerDisconnected && notice.type != GekkoDesyncDetected,
@@ -247,6 +260,15 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
         return -1;
     };
     const auto began = Clock::now();
+    auto log_summary = [&](const char* status, double elapsed, const GekkoRollbackStats& stats) {
+        DREAM_LOG_INFO(Netplay,
+                       "Session %s seat=%u confirmed=%d checks=%u barriers=%u lockstep=%u "
+                       "rollbacks=%u depth=%u stalls=%u elapsed_s=%.3f",
+                       status, pair.seat, confirmed + 1, room ? room->checks_passed() : 0u,
+                       barriers, locked, stats.total_count, stats.max_frames, stats.total_stalls,
+                       elapsed);
+        driver.log_replays();
+    };
     try {
         while (confirmed < last || gate() >= 0) {
             poll();
@@ -335,14 +357,21 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     } catch (...) {
+        GekkoRollbackStats stats{};
+        gekko_rollback_stats(g, &stats);
+        log_summary("interrupted", std::chrono::duration<double>(Clock::now() - began).count(),
+                    stats);
         // A link failure must not leave a speculative machine for a future caller.
         // Preserve the original error if the VM itself stopped during advance.
         try {
             const auto from = driver.frame();
             driver.abandon();
+            DREAM_LOG_DEBUG(Rollback, "Abandoned frame=%d restored=%d confirmed=%d", from,
+                            driver.frame(), confirmed);
             std::fprintf(stderr, "abandoned frame=%d restored=%d confirmed=%d\n", from,
                          driver.frame(), confirmed);
         } catch (const std::exception& error) {
+            DREAM_LOG_ERROR(Rollback, "Discarding stopped machine confirmed=%d", confirmed);
             std::fprintf(stderr, "discarding stopped machine: %s\n", error.what());
         }
         throw;
@@ -369,6 +398,7 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
     }
     GekkoRollbackStats stats{};
     gekko_rollback_stats(g, &stats);
+    log_summary("complete", elapsed, stats);
     const auto traffic = link.counts();
     std::printf(
         "PASS seat=%u confirmed=%d rollbacks=%u depth=%u inputs=%016llx TA=%016llx PCM=%016llx "
@@ -438,8 +468,8 @@ boot::LobbyExit open_lobby(boot::Live& live, const std::string& config, boot::St
 }
 #endif
 
-int headless(int argc, char** argv, const boot::GameProfile& game,
-             const std::function<UploadProbe(System&)>& make_probe, Adapter adapter) try {
+static int run_driver(int argc, char** argv, const boot::GameProfile& game,
+                      const std::function<UploadProbe(System&)>& make_probe, Adapter adapter) try {
     Boot boot;
     // Use the same CPU boundaries for local replay and network sessions.
     boot.adapter.safe_pause = adapter.safe_pause;
@@ -701,8 +731,15 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
         groups ? replay_ms / groups : 0.0);
     return 0;
 } catch (const std::exception& error) {
+    DREAM_LOG_ERROR(Netplay, "Netplay driver stopped with an error");
     std::fprintf(stderr, "netplay: %s\n", error.what());
     return 1;
+}
+
+int headless(int argc, char** argv, const boot::GameProfile& game,
+             const std::function<UploadProbe(System&)>& make_probe, Adapter adapter) {
+    log::Session logging;
+    return run_driver(argc, argv, game, make_probe, std::move(adapter));
 }
 
 }  // namespace dream::netplay

@@ -7,6 +7,7 @@
 #include <cstring>
 #include <stdexcept>
 
+#include "dream/log.h"
 #include "dream/runtime/system.h"
 
 namespace dream::netplay {
@@ -65,6 +66,13 @@ void Driver::boundary(GekkoSession& session) {
     history_.trim();
 }
 
+void Driver::log_replays() const {
+    DREAM_LOG_INFO(Rollback,
+                   "Corrections=%u reused=%u previews=%u total_ms=%.3f max_ms=%.3f over_16.67ms=%u",
+                   corrections_, reused_, previews_, static_cast<double>(total_ns_) / 1e6,
+                   static_cast<double>(peak_ns_) / 1e6, late_);
+}
+
 void Driver::process(GekkoGameEvent* const* events, int count) {
     // Time only the correction, from the real LOAD through the last replay
     // SAVE. Exclude the next forward step, local runahead and network waits.
@@ -88,9 +96,19 @@ void Driver::process(GekkoGameEvent* const* events, int count) {
                 *save.checksum = 0;  // Local handles are never peer checksums.
                 if (depth && save.frame == last && !save.speculative) {
                     const auto elapsed = Clock::now() - started;
-                    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed);
-                    std::fprintf(stderr, "LAN replay end_frame=%d rb_steps=%d first_reused=%u ns=%lld\n",
-                                 last, depth, reused_ - reuse_before, static_cast<long long>(ns.count()));
+                    const std::int64_t ns =
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+                    ++corrections_;
+                    total_ns_ += ns;
+                    peak_ns_ = std::max(peak_ns_, ns);
+                    if (ns > 1'000'000'000 / 60)
+                        ++late_;
+                    if (profile)
+                        std::fprintf(stderr,
+                                     "LAN replay end_frame=%d rb_steps=%d first_reused=%u ns=%lld\n",
+                                     last, depth, reused_ - reuse_before, static_cast<long long>(ns));
+                    DREAM_LOG_DEBUG(Rollback, "Correction end_frame=%d steps=%d reused=%u ns=%lld",
+                                    last, depth, reused_ - reuse_before, static_cast<long long>(ns));
                     depth = 0;
                 }
                 if (save.speculative) {
@@ -112,7 +130,8 @@ void Driver::process(GekkoGameEvent* const* events, int count) {
                         throw std::logic_error("stale runahead state");
                     break;
                 }
-                if (profile && id.frame < frame()) {
+                if (id.frame < frame() &&
+                    (profile || log::enabled(log::Module::Rollback, log::Level::Info))) {
                     last = frame();
                     depth = last - id.frame;
                     reuse_before = reused_;

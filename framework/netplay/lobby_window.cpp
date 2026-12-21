@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "dream/log.h"
 #include "dream/runtime/i18n.h"
 
 #include "boot/boot_video.h"
@@ -24,8 +25,10 @@ void join_address(RoomOptions& o, const std::string& address) {
         return;
     const auto* end = address.data() + address.size();
     const auto port = std::from_chars(address.data() + pos + 1, end, o.port);
-    if (port.ec != std::errc{} || port.ptr != end || o.port < 1024 || o.port > 65535)
+    if (port.ec != std::errc{} || port.ptr != end || o.port < 1024 || o.port > 65535) {
+        DREAM_LOG_WARN(Netplay, "Invalid UDP port");
         throw std::invalid_argument("invalid UDP port");
+    }
 }
 
 std::string explain(std::string_view what) {
@@ -80,6 +83,7 @@ std::unique_ptr<Room> wait_for_room(boot::Live& live, LobbyView& view, const Boo
                                     const RoomOptions& defaults, RoomOptions& options,
                                     Parameters& p, bool& closed) {
     auto& host = live.window;
+    DREAM_LOG_INFO(Netplay, "Lobby opened");
     view.definitions = defaults.definitions;
     view.rules = defaults.rules;
     LobbyEvents events(live, view);
@@ -153,8 +157,10 @@ std::unique_ptr<Room> wait_for_room(boot::Live& live, LobbyView& view, const Boo
             view.page = LobbyPage::Error;
             std::fprintf(stderr, "LAN lobby: %s\n", e.what());
         }
-        if (!live.error.empty())
+        if (!live.error.empty()) {
+            DREAM_LOG_ERROR(Video, "Lobby redraw failed");
             throw std::runtime_error(live.error);
+        }
         if (!lobby)
             render::sleep_precise_ns(12'000'000);
     }
@@ -222,6 +228,8 @@ bool lobby_loop(render::Window& host, Visit& visit, const char* executable,
         } catch (const std::exception& e) {
             std::fprintf(stderr, "LAN match: %s\n", e.what());
             if (std::string_view(e.what()) != "local player left") {
+                if (std::string_view(e.what()) != "peer left")
+                    DREAM_LOG_ERROR(Netplay, "Match failed, returning to lobby");
                 view.error = explain(e.what());
                 view.page = LobbyPage::Error;
             }

@@ -36,6 +36,7 @@ public:
     int frame() const { return history_.current().frame; }
     unsigned previews() const { return previews_; }
     unsigned reused() const { return reused_; }
+    void log_replays() const;
     const History& history() const { return history_; }
     void confirm(int frame);
     void lockstep(bool enable) { lockstep_ = enable; }
@@ -51,6 +52,9 @@ private:
     bool allow_reuse_ = true;
     unsigned reused_ = 0;
     unsigned previews_ = 0;
+    // Host diagnostics only. Never stored in a checkpoint or exchanged with a peer.
+    unsigned corrections_ = 0, late_ = 0;
+    std::int64_t total_ns_ = 0, peak_ns_ = 0;
 };
 
 struct Parameters {
