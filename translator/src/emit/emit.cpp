@@ -366,6 +366,10 @@ private:
             std::uint32_t pc = start;
             pending_cycles_ = 0;
             mode_ = block_mode_.at(start);
+#ifdef DREAM_DEV_INTERPRETER
+            out << "    if (m.observer) m.observer->code(" << hexu(start) << ", " << hexu(stop)
+                << ", false);\n";
+#endif
             out << "    // block " << hex(start)
                 << " fp mode pr=" << (mode_.pr == kUnknown ? "?" : std::to_string(mode_.pr))
                 << " sz=" << (mode_.sz == kUnknown ? "?" : std::to_string(mode_.sz)) << "\n";
@@ -1055,6 +1059,7 @@ private:
                 if (constant && known_.count(direct)) {
                     out << "        c.pr = " << hexu(pc + 4) << ";\n";
                     emit_slot();
+                    observe_transfer(out, pc, hexu(direct), 'c');
                     out << "        c.pc = " << hexu(pc) << "; " << call_target_expr(direct)
                         << "\n";
                     ++result_.direct_calls;
@@ -1067,6 +1072,7 @@ private:
                     out << "        const std::uint32_t target = " << R(ins.m) << ";\n";
                 out << "        c.pr = " << hexu(pc + 4) << ";\n";
                 emit_slot();
+                observe_transfer(out, pc, "target", 'c');
                 out << "        c.pc = " << hexu(pc) << "; call_indirect(c, m, target);\n";
                 break;
             }
@@ -1078,6 +1084,7 @@ private:
                 else
                     out << "        const std::uint32_t target = " << R(ins.m) << ";\n";
                 emit_slot();
+                observe_transfer(out, pc, "target", 'j');
                 auto it = switches_.find(pc);
                 if (it != switches_.end()) {
                     ++result_.switches_recovered;
@@ -1111,6 +1118,7 @@ private:
                 // and run_guest re-enters the target. A resumed body returns to run_guest anyway.
                 out << "        const std::uint32_t rts_target = c.pr;\n";
                 emit_slot();
+                observe_transfer(out, pc, "rts_target", 'r');
                 if (opt_.trace)
                     out << "        trace_return(c, m, " << hexu(pc) << ");\n";
                 out << "        if (!resume_pc && rts_target != entry_pr) nonlocal_return(c, m, "
@@ -1119,6 +1127,7 @@ private:
                 break;
             case Op::RTE:
                 emit_slot();
+                observe_transfer(out, pc, "c.spc", 'e');
                 // Closing a delivered exception: unwind to the delivery point. Otherwise the RTE
                 // is a jump and control continues at SPC (docs/emitter-design.md).
                 out << "        c.pc = " << hexu(pc)
@@ -1176,6 +1185,16 @@ private:
         // load with sign extension: r = (uint32)(int32)(castT)(expr)
         (void)bytes;
         return r + " = " + U32(S32("static_cast<" + cast + ">(" + expr + ")")) + ";";
+    }
+
+    static void observe_transfer([[maybe_unused]] std::ostringstream& out,
+                                 [[maybe_unused]] std::uint32_t pc,
+                                 [[maybe_unused]] const std::string& target,
+                                 [[maybe_unused]] char kind) {
+#ifdef DREAM_DEV_INTERPRETER
+        out << "        if (m.observer) m.observer->transfer(" << hexu(pc) << ", " << target
+            << ", '" << kind << "');\n";
+#endif
     }
 
     std::uint32_t current_block_start(std::uint32_t pc) const {

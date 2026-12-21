@@ -1,9 +1,11 @@
 """Run the public diagnostics commands on small synthetic traces."""
 
+import csv
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 
@@ -77,6 +79,76 @@ class Diagnostics(unittest.TestCase):
                     TRACE + row(1, pcm=""), TRACE + "1,2\n", valid.replace("irq", "cpu")]:
             with self.subTest(bad=bad):
                 self.compare(valid, bad, "--columns", "cpu", status=2)
+
+    def merge(self, *paths, status=0):
+        return self.command("merge_coverage.py", *paths, "--out", self.out,
+                            "--report", self.report, status=status)
+
+    def test_restarts_and_runs_merge_ranges_and_keep_earliest_frames(self):
+        self.a.write_text(COVERAGE + """block 0x8c010000 0x8c010008 12
+block 0x8c010004 0x8c01000c 10
+seed 0x8c01000a 0x8c010002 12
+""" + COVERAGE + """interp 0x8c010008 0x8c010010 5
+seed 0x8c01000a 0x8c010002 7
+""")
+        self.b.write_text(COVERAGE.lower() + """block 0x8c010000 0x8c010008 4
+interp 0x8c010010 0x8c010014 8
+interp 0x8c010020 0x8c010024 9
+seed 0x8c01000a 0x8c010004 3
+seed 0x8c010000 0x8c010002 6
+""")
+        message = self.merge(self.a, self.b)
+        table = {r[0]: r[1:] for r in map(str.split, message.splitlines())}
+        self.assertEqual(table["block"], ["2", "4", "1", "6"])
+        self.assertEqual(table["interp"], ["3", "5", "2", "8"])
+        self.assertEqual(table["union"], ["-", "-", "2", "12"])
+        text = self.out.read_text()
+        self.assertEqual(tomllib.loads(text)["functions"]["extra"], [0x8C010000, 0x8C01000A])
+        self.assertIn("0x8C01000A,  # first frame 3", text)
+        with self.report.open(newline="") as stream:
+            records = list(csv.DictReader(stream))
+        self.assertEqual(len(records), 8)
+        self.assertEqual(records[0]["first_frame"], "4")
+        self.assertIn({"kind": "seed", "address": "0x8C01000A", "end_or_from": "0x8C010002",
+                       "first_frame": "7"}, records)
+        self.merge(self.b, self.a)
+        self.assertEqual(self.out.read_text(), text)
+
+    def test_no_other_transfer_is_a_seed(self):
+        kinds = "call jump return rte exception missing resume".split()
+        self.a.write_text(COVERAGE + "".join(f"{k} 0x8c010004 0x8c010000 8\n" for k in kinds))
+        self.merge(self.a)
+        self.assertEqual(tomllib.loads(self.out.read_text())["functions"]["extra"], [])
+        self.assertEqual(len(self.report.read_text().splitlines()), 1 + len(kinds))
+
+    def test_mismatched_files_or_restart_headers_never_replace_output(self):
+        event = "block 0x8c010000 0x8c010004 0\n"
+        self.a.write_text(COVERAGE + event)
+        self.out.write_text("unchanged")
+        for before, after in [("demo", "other"), ("8C01", "8C02"), ("0x100", "0x200"),
+                              ("7788", "7799")]:
+            with self.subTest(before=before):
+                wrong = COVERAGE.replace(before, after)
+                self.b.write_text(wrong + event)
+                self.merge(self.a, self.b, status=2)
+                self.b.write_text(COVERAGE + event + wrong + event)
+                self.merge(self.b, status=2)
+                self.assertEqual(self.out.read_text(), "unchanged")
+                self.assertFalse(self.report.exists())
+
+    def test_malformed_coverage_and_overlapping_output_paths(self):
+        for bad in ["", COVERAGE, "call 0x20 0x40 3\n", COVERAGE + "bad 0x2 0x4 0\n",
+                    COVERAGE + "block 0x3 0x6 0\n", COVERAGE + "interp 0x4 0x2 1\n",
+                    COVERAGE + "seed 0x0 0x0 0\n", COVERAGE + "seed 0x8c010001 0x0 0\n",
+                    COVERAGE + "jump 0x8c010000 20 2\n", COVERAGE + "jump 0x20 0x4 -1\n"]:
+            with self.subTest(bad=bad):
+                self.a.write_text(bad)
+                self.merge(self.a, status=2)
+        good = COVERAGE + "jump 0x20 0x4 4\n"
+        self.a.write_text(good)
+        self.command("merge_coverage.py", self.a, "--out", self.a, status=2)
+        self.assertEqual(self.a.read_text(), good)
+
 
 if __name__ == "__main__":
     unittest.main()

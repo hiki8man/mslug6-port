@@ -84,6 +84,10 @@ void System::enter_exception(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t vect
     c.sgr = c.r[15];
     sh4::write_sr(c, c.ssr | sh4::SR_BL | sh4::SR_MD | sh4::SR_RB);
     const std::uint32_t handler = c.vbr + vector_offset;
+#ifdef DREAM_DEV_INTERPRETER
+    if (m.observer)
+        m.observer->transfer(c.spc, handler, 'x');
+#endif
     c.pc = handler;
     ++nesting;
     max_nesting = std::max(max_nesting, nesting);

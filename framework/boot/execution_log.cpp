@@ -8,6 +8,7 @@
 
 #include "boot/boot_machine.h"
 #include "boot/boot_profile.h"
+#include "boot/discovery.h"
 
 namespace dream::boot {
 namespace {
@@ -40,6 +41,18 @@ bool ExecutionLog::attach(BootMachine& machine, [[maybe_unused]] const BootProfi
     machine_ = &machine;
     prior_ = prior_frames;
     const auto mode = restart ? std::ios::app : std::ios::trunc;
+#ifdef DREAM_DEV_INTERPRETER
+    if (!opt.coverage.empty()) {
+        coverage_.open(opt.coverage, mode);
+        if (!coverage_)
+            return false;
+        link_ = profile.config.link_address;
+        coverage_ << "# aw-coverage-v1 " << profile.config.id << " 0x" << std::hex << link_ << " 0x"
+                  << machine.bytes.size() << " 0x"
+                  << fingerprint(machine.bytes.data(), machine.bytes.size()) << '\n';
+        machine.sys.memory.observer = this;
+    }
+#endif
     if (opt.frame_trace.empty())
         return true;
     trace_.open(opt.frame_trace, mode);
@@ -92,13 +105,73 @@ void ExecutionLog::frame(U64 cycles) {
            << std::hex << ta_ << ',' << std::dec << samples_ << ',' << std::hex << pcm_ << '\n';
 }
 
+#ifdef DREAM_DEV_INTERPRETER
+void ExecutionLog::event(unsigned index, std::uint32_t a, std::uint32_t b) {
+    constexpr const char* names[] = {"block", "interp",    "call",    "jump",   "return",
+                                     "rte",   "exception", "missing", "resume", "seed"};
+    if (index < 2 && Memory::is_fast_ram(a)) {
+        b = image_address(a, link_) + (b - a);
+    } else if (Memory::is_fast_ram(b)) {
+        b = image_address(b, link_);
+    }
+    if (Memory::is_fast_ram(a))
+        a = image_address(a, link_);
+    if (seen_[index].insert((U64{a} << 32) | b).second)
+        coverage_ << names[index] << " 0x" << std::hex << a << " 0x" << b << ' ' << std::dec
+                  << prior_ + machine_->sys.spg.frames() << '\n';
+}
+
+void ExecutionLog::code(std::uint32_t pc, std::uint32_t end, bool interpreted) {
+    event(interpreted ? 1 : 0, pc, end);
+}
+
+void ExecutionLog::transfer(std::uint32_t from, std::uint32_t to, char kind) {
+    switch (kind) {
+        case 'c':
+            event(2, to, from);
+            break;
+        case 'j':
+            event(3, to, from);
+            break;
+        case 'r':
+            event(4, to, from);
+            break;
+        case 'e':
+            event(5, to, from);
+            break;
+        case 'x':
+            event(6, to, from);
+            break;
+        case 'm':
+            event(7, to, from);
+            break;
+        case 'u':
+            event(8, to, from);
+            break;
+        case 's':
+            event(9, to, from);
+            break;
+    }
+}
+#endif
 
 bool ExecutionLog::finish() {
     if (trace_.is_open())
         trace_.close();
+#ifdef DREAM_DEV_INTERPRETER
+    if (coverage_.is_open())
+        coverage_.close();
+    if (!coverage_)
+        return false;
+#endif
     return !!trace_;
 }
 
-ExecutionLog::~ExecutionLog() = default;
+ExecutionLog::~ExecutionLog() {
+#ifdef DREAM_DEV_INTERPRETER
+    if (machine_ && machine_->sys.memory.observer == this)
+        machine_->sys.memory.observer = nullptr;
+#endif
+}
 
 }  // namespace dream::boot

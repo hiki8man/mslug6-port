@@ -100,6 +100,7 @@ void print_usage(const char* argv0, std::FILE* out) {
         "  --mask-segment         ignore pointer segment bits when hashing and logging\n"
         "\n"
         "Development build only:\n"
+        "  --coverage FILE        record SH-4 block and transfer coverage\n"
         "  --interpret            run everything through the interpreter\n"
         "  --replay               check each translated call against the interpreter\n"
         "  --replay-self-check    check the replay harness against itself\n"
@@ -228,6 +229,10 @@ ParseResult parse_boot_args(int argc, char** argv, BootOptions& opt) {
             opt.frame_trace = argv[++i];
         else if (!std::strcmp(argv[i], "--trace-from") && i + 1 < argc)
             opt.trace_from = std::strtoull(argv[++i], nullptr, 0);
+#ifdef DREAM_DEV_INTERPRETER
+        else if (!std::strcmp(argv[i], "--coverage") && i + 1 < argc)
+            opt.coverage = argv[++i];
+#endif
         else if (!std::strcmp(argv[i], "--write-hash") && i + 1 < argc)
             opt.write_hash = argv[++i];
         else if (!std::strcmp(argv[i], "--write-log") && i + 1 < argc)

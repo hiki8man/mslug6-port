@@ -4,6 +4,7 @@
 #include <exception>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -83,7 +84,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
     ExecutionLog execution;
     if (!execution.attach(machine, profile, opt, session.prior_frames, session.prior_cycles,
                           session.rtc_seconds.has_value())) {
-        std::fprintf(stderr, "cannot open frame trace output\n");
+        std::fprintf(stderr, "cannot open frame trace or coverage output\n");
         return 2;
     }
 #ifdef DREAM_WITH_RENDERER
@@ -107,8 +108,13 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
 
 #ifdef DREAM_DEV_INTERPRETER
     DiscoveryLog discovery;
-    if (opt.window_mode || !opt.suggest_config.empty())
-        discovery.attach(machine.sys, game, profile, machine.bytes.size(), session.prior_frames);
+    if (opt.window_mode || !opt.suggest_config.empty() || !opt.coverage.empty()) {
+        std::optional<std::filesystem::path> location;
+        if (!opt.window_mode && !opt.coverage.empty())
+            location = std::filesystem::path(opt.coverage).parent_path();
+        discovery.attach(machine.sys, game, profile, machine.bytes.size(), session.prior_frames,
+                         location);
+    }
 #endif
     GuestRun guest;
 #ifdef DREAM_WITH_RENDERER
@@ -140,7 +146,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
         session.atomiswave->report();
     int rc = guest.rc;
     if (!execution.finish()) {
-        std::fprintf(stderr, "failed to write frame trace output\n");
+        std::fprintf(stderr, "failed to write frame trace or coverage output\n");
         rc = 1;
     }
     if (opt.stop_on_ta && !machine.reached_ta && rc == 0)

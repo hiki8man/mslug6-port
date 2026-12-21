@@ -57,6 +57,8 @@ struct Machine {
 
     Instr fetch(std::uint32_t pc) {
         const Instr ins = sh4::decode(m.read16(pc));
+        if (m.observer)
+            m.observer->code(pc, pc + 2, true);
         if (st.instructions < trace_budget())
             std::fprintf(stderr,
                          "  interp %08x  %04x  %-28s r0=%08x r15=%08x pr=%08x sr=%08x spc=%08x "
@@ -985,6 +987,16 @@ Stop run(Ctx& c, ::dream::Memory& m, std::uint32_t return_to, const Options& opt
         if (sh4::has_delay_slot(slot.op) || slot.op == Op::BT || slot.op == Op::BF)
             sh4::unimplemented(c, slot.raw, pc + 2);  // illegal slot instruction, as the emitter
         mc.exec(pc + 2, slot);
+        if (m.observer) {
+            if (ins.op == Op::JSR || ins.op == Op::BSRF)
+                m.observer->transfer(pc, t, 'c');
+            else if (ins.op == Op::JMP || ins.op == Op::BRAF)
+                m.observer->transfer(pc, t, 'j');
+            else if (ins.op == Op::RTS)
+                m.observer->transfer(pc, t, 'r');
+            else if (ins.op == Op::RTE)
+                m.observer->transfer(pc, c.spc, 'e');
+        }
 
         if (flow == Flow::Rte) {
             // rte() restores SR from SSR and sets PC = SPC through the runtime hook. Whether that

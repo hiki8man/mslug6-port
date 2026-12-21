@@ -31,6 +31,7 @@ struct BootOptions {
     std::string suggest_config;
     std::string write_hash;
     std::string frame_trace;
+    std::string coverage;
     std::uint64_t trace_from = 0;
     std::string write_log;
     std::string replay_only;

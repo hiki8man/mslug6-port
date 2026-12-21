@@ -128,6 +128,14 @@ public:
     bool hash_writes = false;
     bool journaling = false;
 
+#ifdef DREAM_DEV_INTERPRETER
+    struct ExecutionObserver {
+        virtual void code(std::uint32_t pc, std::uint32_t end, bool interpreted) = 0;
+        virtual void transfer(std::uint32_t from, std::uint32_t to, char kind) = 0;
+    };
+    ExecutionObserver* observer = nullptr;
+#endif
+
 protected:
     virtual std::uint8_t read8_slow(std::uint32_t addr) = 0;
     virtual std::uint16_t read16_slow(std::uint32_t addr) = 0;
