@@ -117,7 +117,7 @@ void LobbyView::draw_room(float scale) {
     ImGui::Separator();
 
     const auto* input_delay = label("Input Delay (D)", "输入延迟 (D)", "輸入延遲 (D)");
-    const auto* ahead = label("Run-Ahead (RA)", "预执行 (RA)", "預執行 (RA)");
+    const auto* ahead = label("Run-Ahead (RA)", "延时抵消 (RA)", "延時抵消 (RA)");
     const bool editing = host && !room.local_ready;
     if (editing) {
         if (number(nav_, scale, "##delay", input_delay, delay, 0, 8, 2)) {
