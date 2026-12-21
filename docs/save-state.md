@@ -106,6 +106,25 @@ and presence of sprite state. Native register layouts make this a build-dependen
 format. Bump the machine schema when their layout, serialized order or meaning
 changes. File compatibility across releases is not guaranteed.
 
+### Upgrading a compatible x64 save
+
+The x64 build recognizes the earlier MSVC save profile from before the
+Mission 5-06 translation entry was added. The game registers that specific
+source and destination pair. Unknown profiles and cross-architecture saves
+still fail the compatibility check.
+
+Loading an approved old slot restores the game first. After the machine and
+video both pass validation, the worker backs up the original file beside it
+as `slotN.state.bak`, verifies the copy byte for byte and replaces the same
+slot with the current format. The slot number stays selected. A matching
+backup can be reused after an interrupted upgrade. A different backup or a
+write failure leaves the old slot intact and displays an upgrade warning.
+Opening the menu or prefetching a slot never starts an upgrade.
+
+To recover the original, close the game, keep a copy of the current slot
+and copy the backup back to `slotN.state` for the earlier build. A normal
+save with F7 still overwrites the selected slot.
+
 ## Validation of the full snapshot
 
 A standalone test linked against the headless, x64 window and x86 window builds
