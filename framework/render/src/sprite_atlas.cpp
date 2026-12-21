@@ -51,10 +51,10 @@ void SpriteAtlas::prepare(const Frame& frame, std::span<const std::uint8_t> vram
     std::array<std::uint32_t, kTile * kTile> pixels;
     std::size_t count = 0;
     for (auto& [id, entry] : entries_) {
-        TextureInfo info;
-        if (entry.tiled || !describe_texture(entry.tcw, entry.tsp, 0, info) ||
-            info.width != kTile || info.height != kTile || info.format != PixelFormat::Palette4 ||
-            !info.twiddled || info.vq || info.mipmapped ||
+        auto& info = entry.info;
+        entry.valid = describe_texture(entry.tcw, entry.tsp, frame.texture_stride, info);
+        if (!entry.valid || entry.tiled || info.width != kTile || info.height != kTile ||
+            info.format != PixelFormat::Palette4 || !info.twiddled || info.vq || info.mipmapped ||
             static_cast<std::size_t>(info.address) + pixels.size() / 2 > vram.size())
             continue;
 

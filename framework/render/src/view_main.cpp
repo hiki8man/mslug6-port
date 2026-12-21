@@ -17,6 +17,7 @@
 #include "dream/render/background.h"
 #include "dream/render/display_list.h"
 #include "dream/render/framebuffer.h"
+#include "dream/render/texture.h"
 #include "dream/render/tsp.h"
 #include "dream/render/vk/renderer.h"
 #include "dream/render/vk/swapchain.h"
@@ -218,6 +219,8 @@ int main(int argc, char** argv) {
         if (rf) {
             pvr_regs.assign(0x2000 / 4, 0);
             rf.read(reinterpret_cast<char*>(pvr_regs.data()), 0x2000);
+            decoder.frame().texture_stride =
+                dream::render::texture_stride_from_regs(pvr_regs.data());
             // PAL_RAM_CTRL is at +0x108 and palette memory at +0x1000.
             palette_format = static_cast<dream::render::PaletteFormat>(pvr_regs[0x108 / 4] & 3u);
             palette_ram = pvr_regs.data() + 0x1000 / 4;

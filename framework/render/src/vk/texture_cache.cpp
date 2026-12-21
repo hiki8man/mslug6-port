@@ -750,19 +750,15 @@ void TextureCache::prepare_frame(VkCommandBuffer cmd, const Frame& frame,
             bindings[key] = {atlas_pages_[entry.page].set, entry.hash, entry.tile};
             ++decoded;
         } else {
-            bindings[key] = get(cmd, entry.tcw, entry.tsp, entry.tiled);
+            bindings[key] = get(cmd, entry);
         }
     }
 }
 
-TextureCache::Binding TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::uint32_t tsp,
-                                        bool tiled) {
+TextureCache::Binding TextureCache::get(VkCommandBuffer cmd, const SpriteAtlas::Entry& source) {
     if (!vram_ || !ctx_)
         return {};
-    // The size lives in the TSP word, the rest in the TCW; together they identify the texture, and
-    // the addressing the polygons need decides the sampler bound with it.
-    const std::uint64_t key =
-        (static_cast<std::uint64_t>(tcw) << 32) | (tsp & 0x3Fu) | (tiled ? 0x40u : 0u);
+    const std::uint64_t key = source.cache_key() | (source.tiled ? 0x40u : 0u);
     if (auto it = entries_.find(key); it != entries_.end()) {
         auto& e = it->second;
         if (auto dit = g_dirty_keys.find(key); dit != g_dirty_keys.end()) {
@@ -792,7 +788,9 @@ TextureCache::Binding TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, 
     }
 
     Entry e;
-    if (!describe_texture(tcw, tsp, 0, e.info)) {
+    e.info = source.info;
+    const auto tcw = source.tcw, tsp = source.tsp;
+    if (!source.valid) {
         if (std::getenv("DREAM_TEX_TRACE"))
             std::fprintf(stderr, "tex tcw=%08x tsp=%08x: describe failed\n", tcw, tsp);
         ++failed;
@@ -834,7 +832,7 @@ TextureCache::Binding TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, 
         entries_.emplace(key, std::move(e));
         return {};
     }
-    e.sampler = sampler_for(tsp, tiled);
+    e.sampler = sampler_for(tsp, source.tiled);
 
     VkDescriptorSetAllocateInfo dsai{};
     dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;

@@ -277,12 +277,15 @@ void Renderer::set_sampler(DWORD slot, std::uint32_t tsp, bool tiled) {
                              address_mode(tsp_clamp_v(tsp) != 0, tsp_flip_v(tsp) != 0, tiled));
 }
 
-Renderer::Binding Renderer::texture(std::uint32_t tcw, std::uint32_t tsp, bool tiled) {
-    auto [it, inserted] = textures_.try_emplace(SpriteAtlas::key(tcw, tsp));
+Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
+    auto [it, inserted] = textures_.try_emplace(source.cache_key());
     auto& entry = it->second;
-    if (inserted && !describe_texture(tcw, tsp, 0, entry.info)) {
-        entry.dirty = false;
-        ++failed;
+    if (inserted) {
+        entry.info = source.info;
+        if (!source.valid) {
+            entry.dirty = false;
+            ++failed;
+        }
     }
     if (entry.dirty) {
         const auto& info = entry.info;
@@ -313,7 +316,7 @@ Renderer::Binding Renderer::texture(std::uint32_t tcw, std::uint32_t tsp, bool t
         }
         entry.dirty = false;
     }
-    return {entry.image.Get(), tiled, entry.hash};
+    return {entry.image.Get(), source.tiled, entry.hash};
 }
 
 bool Renderer::prepare_textures(const Frame& frame) {
@@ -346,7 +349,7 @@ bool Renderer::prepare_textures(const Frame& frame) {
     }
     for (const auto& [key, entry] : atlas_.entries()) {
         if (!entry.packed()) {
-            bindings_[key] = texture(entry.tcw, entry.tsp, entry.tiled);
+            bindings_[key] = texture(entry);
             continue;
         }
         bindings_[key] = {sprite_atlases_[entry.page].Get(), false, entry.hash, entry.tile};

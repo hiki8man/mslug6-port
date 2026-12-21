@@ -23,12 +23,20 @@ public:
 
     struct Entry {
         std::uint32_t tcw = 0, tsp = 0;
+        TextureInfo info;
+        bool valid = false;
         bool tiled = false;
         std::size_t page = 0;
         std::uint64_t hash = 0;
         // Pixel origin, inverse page side, tile side. Zero for standalone textures.
         std::array<float, 4> tile{};
         bool packed() const noexcept { return tile[3] != 0; }
+        // TEXT_CONTROL is constant within a frame, but a persistent texture
+        // can be reused with a different pitch next frame. Vulkan uses bit 6
+        // for its sampler's tiling mode.
+        std::uint64_t cache_key() const noexcept {
+            return SpriteAtlas::key(tcw, tsp) | (static_cast<std::uint64_t>(info.stride) << 7);
+        }
     };
 
     // Texture size lives in TSP. Filtering and blending are per-draw state.

@@ -113,6 +113,10 @@ std::uint32_t twiddle_index(std::uint32_t x, std::uint32_t y, std::uint32_t widt
 }
 
 std::uint32_t TextureInfo::size_bytes() const noexcept {
+    // The last scan line contributes only the sampled width. A smaller pitch
+    // makes adjacent lines overlap, while a larger pitch leaves gaps.
+    if (stride != 0 && height != 0)
+        return ((height - 1u) * stride + width) * 2u;
     u32 texels = width * height;
     // A mipmapped texture is followed by its whole chain, each level a quarter of the last, which
     // converges on a third more texels, plus up to three texels of padding. Rounded up: this
@@ -145,7 +149,14 @@ std::string TextureInfo::describe() const {
     std::snprintf(buf, sizeof buf, "%ux%u %s%s%s%s at 0x%06x", width, height,
                   kFormats[static_cast<unsigned>(format) & 7u], twiddled ? " twiddled" : " linear",
                   vq ? " vq" : "", mipmapped ? " mipmapped" : "", address);
+    if (stride)
+        return std::string(buf) + " stride " + std::to_string(stride);
     return buf;
+}
+
+std::uint32_t texture_stride_from_regs(const std::uint32_t* pvr_regs) noexcept {
+    constexpr std::size_t kTextControl = 0x0E4 / 4;
+    return pvr_regs ? (pvr_regs[kTextControl] & 31u) * 32u : 0;
 }
 
 bool describe_texture(std::uint32_t tcw, std::uint32_t tsp, std::uint32_t stride_width,
@@ -154,16 +165,17 @@ bool describe_texture(std::uint32_t tcw, std::uint32_t tsp, std::uint32_t stride
     out.address = tcw_address(tcw);
     out.format = static_cast<PixelFormat>(tcw_pixel_format(tcw));
     out.vq = tcw_vq(tcw) != 0;
-    out.mipmapped = tcw_mipmapped(tcw) != 0;
-    out.stride = tcw_stride_sel(tcw) != 0;
     out.width = 8u << tsp_tex_u(tsp);
     out.height = 8u << tsp_tex_v(tsp);
-    // Only non-palette, non-compressed textures may be in scan order; the bit is ignored
-    // otherwise, and a stride texture is always in scan order.
-    const bool can_be_linear = !out.vq && !out.indexed();
-    out.twiddled = !(can_be_linear && (tcw_scan_order(tcw) != 0 || out.stride));
-    if (out.stride && stride_width != 0)
-        out.width = stride_width;
+    // TCW bits 25 and 26 select a palette bank for indexed formats. Only
+    // uncompressed scan-order textures use StrideSel and ignore the mip bit.
+    out.twiddled = out.indexed() || out.vq || tcw_scan_order(tcw) == 0;
+    out.mipmapped = out.twiddled && tcw_mipmapped(tcw) != 0;
+    if (!out.twiddled && tcw_stride_sel(tcw)) {
+        if (stride_width > 31u * 32u || stride_width % 32u != 0)
+            return false;
+        out.stride = stride_width;
+    }
 
     if (out.format == PixelFormat::Palette4)
         out.palette_base = tcw_palette_select(tcw) << 4;
@@ -254,7 +266,7 @@ u32 unpack_16(PixelFormat format, u16 p) {
 
 bool decode_texture(const TextureInfo& info, const std::uint8_t* vram, std::size_t vram_size,
                     const std::uint32_t* palette, std::vector<std::uint32_t>& out) {
-    const u32 w = info.width, h = info.height;
+    const u32 w = info.width, h = info.height, pitch = info.row_pitch();
     out.assign(static_cast<std::size_t>(w) * h, 0);
     if (info.format == PixelFormat::Reserved)
         return false;
@@ -319,14 +331,14 @@ bool decode_texture(const TextureInfo& info, const std::uint8_t* vram, std::size
             return true;
         }
         case PixelFormat::Yuv422: {
-            if (!in_range(base, w * h * 2))
+            if (!in_range(base, info.stride ? info.size_bytes() : w * h * 2))
                 return false;
             // Two texels per four bytes. Twiddled YUV is stored as pairs, so the pair index is
             // twiddled over half the width.
             for (u32 y = 0; y < h; ++y)
                 for (u32 x = 0; x < w; x += 2) {
                     const u32 pair =
-                        info.twiddled ? twiddle_index(x / 2, y, w / 2, h) : (y * w + x) / 2;
+                        info.twiddled ? twiddle_index(x / 2, y, w / 2, h) : (y * pitch + x) / 2;
                     const u8* p = vram + base + static_cast<std::size_t>(pair) * 4;
                     const s32 u = p[0], y0 = p[1], v = p[2], y1 = p[3];
                     out[static_cast<std::size_t>(y) * w + x] = yuv_to_rgba(y0, u, v);
@@ -339,11 +351,11 @@ bool decode_texture(const TextureInfo& info, const std::uint8_t* vram, std::size
         case PixelFormat::Rgb565:
         case PixelFormat::Argb4444:
         case PixelFormat::BumpMap: {
-            if (!in_range(base, w * h * 2))
+            if (!in_range(base, info.stride ? info.size_bytes() : w * h * 2))
                 return false;
             for (u32 y = 0; y < h; ++y)
                 for (u32 x = 0; x < w; ++x) {
-                    const u32 index = info.twiddled ? twiddle_index(x, y, w, h) : y * w + x;
+                    const u32 index = info.twiddled ? twiddle_index(x, y, w, h) : y * pitch + x;
                     out[static_cast<std::size_t>(y) * w + x] = unpack_16(
                         info.format, read16(vram + base + static_cast<std::size_t>(index) * 2));
                 }
@@ -374,8 +386,16 @@ std::uint64_t texture_content_hash(const TextureInfo& info, const std::uint8_t* 
         }
     };
     const std::uint32_t bytes = info.size_bytes();
-    if (bytes > 0 && static_cast<std::size_t>(info.address) + bytes <= vram_size)
-        mix(vram + info.address, bytes);
+    if (bytes > 0 && static_cast<std::size_t>(info.address) + bytes <= vram_size) {
+        const auto* source = vram + info.address;
+        if (info.stride > info.width) {
+            // Row gaps can contain unrelated data on the same dirty pages.
+            for (u32 y = 0; y < info.height; ++y)
+                mix(source + y * info.stride * 2u, info.width * 2u);
+        } else {
+            mix(source, bytes);
+        }
+    }
     if (info.format == PixelFormat::Palette4)
         mix(palette + info.palette_base, 16 * sizeof(std::uint32_t));
     else if (info.format == PixelFormat::Palette8)

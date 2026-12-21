@@ -86,7 +86,7 @@ private:
                         const std::uint32_t* pixels);
     bool update_fog_table(const FogSettings& fog);
     bool prepare_textures(const Frame& frame);
-    Binding texture(std::uint32_t tcw, std::uint32_t tsp, bool tiled);
+    Binding texture(const SpriteAtlas::Entry& source);
     void set_sampler(DWORD slot, std::uint32_t tsp, bool tiled);
     bool read_surface(IDirect3DSurface9* surface, std::vector<std::uint32_t>& pixels);
     bool check(HRESULT result, const char* operation);

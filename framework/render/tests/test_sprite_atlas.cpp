@@ -100,6 +100,41 @@ TEST_CASE("sprite atlas: standalone and invalid textures do not allocate pages")
     for (const auto& item : atlas.entries()) CHECK_FALSE(item.second.packed());
 }
 
+TEST_CASE("sprite atlas: persistent keys track frame pitch only for stride textures") {
+    Frame frame;
+    constexpr u32 scan = (1u << 27) | (1u << 26);
+    const auto strided = add_draw(frame, scan | (1u << 25));
+    frame.vertices[strided.first].u = 2.0f;  // Tiled textures also use the frame pitch.
+    const auto plain = add_draw(frame, scan);
+    const auto indexed = add_draw(frame, kPal4 | (63u << 21));
+    std::array<std::uint8_t, 128> vram{};
+    SpriteAtlas atlas;
+    const auto entry = [&](const Polygon& p) -> const auto& {
+        return atlas.entries().at(SpriteAtlas::key(p));
+    };
+    frame.texture_stride = 320;
+    atlas.prepare(frame, vram, Palette{}, {});
+    REQUIRE(entry(strided).valid);
+    CHECK(entry(strided).tiled);
+    CHECK(entry(strided).info.width == 16u);
+    CHECK(entry(strided).info.stride == 320u);
+    CHECK(entry(indexed).packed());
+    const auto key = entry(strided).cache_key();
+    CHECK((key & 0x40u) == 0);  // Reserved for the Vulkan sampler.
+    const auto plain_key = entry(plain).cache_key();
+    const auto indexed_key = entry(indexed).cache_key();
+
+    frame.texture_stride = 640;
+    atlas.prepare(frame, vram, Palette{}, {});
+    CHECK(entry(strided).info.stride == 640u);
+    CHECK(entry(strided).cache_key() != key);
+    CHECK(entry(plain).cache_key() == plain_key);
+    CHECK(entry(indexed).cache_key() == indexed_key);
+    CHECK(entry(indexed).packed());
+    frame.clear();
+    CHECK(frame.texture_stride == 0);
+}
+
 TEST_CASE("sprite atlas: 257 tiles cross the page boundary and update on reuse") {
     Frame frame;
     Palette palette{};

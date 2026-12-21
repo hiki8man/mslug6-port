@@ -214,7 +214,7 @@ std::optional<std::pair<int, int>> find_join(const Part& first, const Part& seco
 bool describe_tile(const Frame& frame, const Polygon& poly, Tile& tile) {
     if (poly.count != 4 || !(poly.pcw & 8u) || poly.first > frame.vertices.size() ||
         frame.vertices.size() - poly.first < 4 ||
-        !describe_texture(poly.tcw, poly.tsp, 0, tile.texture) ||
+        !describe_texture(poly.tcw, poly.tsp, frame.texture_stride, tile.texture) ||
         tile.texture.format != PixelFormat::Palette4 || tile.texture.vq || tile.texture.mipmapped)
         return false;
     const auto* v = frame.vertices.data() + poly.first;

@@ -116,6 +116,7 @@ void Frame::clear() {
     for (auto& l : lists) l.clear();
     modifiers.clear();
     sprite_layout = nullptr;
+    texture_stride = 0;
     min_z = 0;
     max_z = 0;
     strips = 0;

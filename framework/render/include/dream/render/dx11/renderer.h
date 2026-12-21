@@ -97,7 +97,7 @@ private:
     bool create_states();
     bool update_vertices(std::span<const Vertex> vertices);
     bool prepare_textures(const Frame& frame);
-    Binding texture(std::uint32_t tcw, std::uint32_t tsp, bool tiled);
+    Binding texture(const SpriteAtlas::Entry& source);
     ID3D11SamplerState* sampler(std::uint32_t tsp, bool tiled);
     ID3D11BlendState* blend_state(unsigned src, unsigned dst);
     bool read_texture(ID3D11Texture2D* texture, std::vector<std::uint32_t>& pixels);

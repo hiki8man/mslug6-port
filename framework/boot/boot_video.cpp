@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "dream/render/background.h"
+#include "dream/render/texture.h"
 
 namespace dream::boot {
 
@@ -92,6 +93,7 @@ bool Live::render(VideoRender& job) {
     decoder.reset();
     decoder.feed_stream(stream.data(), stream.size(), job.sprite_groups);
     auto& frame = decoder.frame();
+    frame.texture_stride = render::texture_stride_from_regs(regs);
     const bool has_background =
         dream::render::add_background(frame, regs, vram_.data(), vram_.size());
     if (has_background)

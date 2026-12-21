@@ -81,6 +81,8 @@ struct Frame {
 
     // Display metadata supplied by the active game, never produced by TA decoding.
     const SpriteLayout* sprite_layout = nullptr;
+    // Global TEXT_CONTROL row pitch, in texels, sampled for this render.
+    std::uint32_t texture_stride = 0;
 
     void clear();
     std::size_t polygon_count() const noexcept;

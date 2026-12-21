@@ -12,6 +12,7 @@ namespace {
 
 using namespace dream::render;
 using u32 = std::uint32_t;
+constexpr u32 kStrideSel = 1u << 25;
 
 std::vector<std::uint8_t> vram(std::size_t bytes = 64 * 1024) {
     return std::vector<std::uint8_t>(bytes, 0);
@@ -102,6 +103,96 @@ TEST_CASE("texture: the word pair describes size, format and layout") {
 
     // The reserved format is refused rather than guessed at.
     CHECK_FALSE(describe_texture(make_tcw(0, 7), make_tsp(0, 0), 0, info));
+}
+
+TEST_CASE("texture: only scan-order StrideSel uses TEXT_CONTROL bits 4..0") {
+    u32 regs[0x100 / 4]{};
+    CHECK(texture_stride_from_regs(nullptr) == 0);
+    CHECK(texture_stride_from_regs(regs) == 0);
+    regs[0x0E4 / 4] = 0xFFFFFFFFu;
+    CHECK(texture_stride_from_regs(regs) == 992);
+    regs[0x0E4 / 4] = 0xFFFFFFF4u;
+    const auto pitch = texture_stride_from_regs(regs);
+    REQUIRE(pitch == 640);
+    const auto tsp = make_tsp(7, 6);
+    TextureInfo info;
+    const auto scan = make_tcw(0, 1, false);
+    REQUIRE(describe_texture(scan | kStrideSel | (1u << 31), tsp, pitch, info));
+    CHECK_FALSE(info.twiddled);
+    CHECK_FALSE(info.mipmapped);
+    CHECK(info.width == 1024);
+    CHECK(info.height == 512);
+    CHECK(info.row_pitch() == 640);
+    REQUIRE(describe_texture(scan | kStrideSel, tsp, 0, info));
+    CHECK(info.row_pitch() == 1024);
+    REQUIRE(describe_texture(scan, tsp, pitch, info));
+    CHECK(info.stride == 0);
+    REQUIRE(describe_texture(make_tcw(0, 1) | kStrideSel, tsp, pitch, info));
+    CHECK(info.twiddled);
+    CHECK(info.stride == 0);
+    REQUIRE(describe_texture(make_tcw(0, 1, false, true) | kStrideSel, tsp, pitch, info));
+    CHECK(info.twiddled);
+    CHECK(info.stride == 0);
+
+    // Both control bits belong to the palette selector on indexed textures.
+    for (u32 format : {5u, 6u}) {
+        const auto tcw = make_tcw(0, format, true, false, false, 63);
+        REQUIRE(describe_texture(tcw, make_tsp(1, 1), pitch, info));
+        CHECK(info.twiddled);
+        CHECK(info.stride == 0);
+        CHECK(info.width == 16);
+        CHECK(info.palette_base == (format == 5 ? 1008u : 768u));
+        CHECK(info.size_bytes() == (format == 5 ? 128u : 256u));
+    }
+}
+
+TEST_CASE("texture: short scan-order pitch overlaps rows and preserves the full UV width") {
+    TextureInfo info;
+    REQUIRE(describe_texture(make_tcw(8, 1, false) | kStrideSel, make_tsp(3, 0), 32, info));
+    REQUIRE(info.size_bytes() == (7 * 32 + 64) * 2);
+    auto v = vram(info.address + info.size_bytes());
+    put16(v, info.address + 32 * 2, 0xF800u);
+    put16(v, v.size() - 2, 0x07E0u);
+    std::vector<u32> pixels;
+    REQUIRE(decode_texture(info, v.data(), v.size(), nullptr, pixels));
+    REQUIRE(pixels.size() == 64 * 8);
+    CHECK(pixels[32] == 0xFF0000FFu);
+    CHECK(pixels[64] == pixels[32]);
+    CHECK(pixels.back() == 0xFF00FF00u);
+    CHECK_FALSE(decode_texture(info, v.data(), v.size() - 1, nullptr, pixels));
+}
+
+TEST_CASE("texture: wide pitch covers the last dirty page and skips padding for content hashes") {
+    TextureInfo info;
+    REQUIRE(describe_texture(make_tcw(8, 2, false) | kStrideSel, make_tsp(0, 0), 640, info));
+    REQUIRE(info.size_bytes() == (7 * 640 + 8) * 2);
+    auto v = vram(info.address + info.size_bytes());
+    const auto hash = [&] { return texture_content_hash(info, v.data(), v.size(), nullptr); };
+    const auto initial = hash();
+    put16(v, info.address + 8 * 2, 0xFFFFu);
+    CHECK(hash() == initial);
+    put16(v, v.size() - 2, 0x8F00u);
+    CHECK(hash() != initial);
+    std::vector<u32> pixels;
+    REQUIRE(decode_texture(info, v.data(), v.size(), nullptr, pixels));
+    REQUIRE(pixels.size() == 8 * 8);
+    CHECK(pixels[8] == 0u);
+    CHECK(pixels.back() == 0x880000FFu);
+    CHECK_FALSE(decode_texture(info, v.data(), v.size() - 1, nullptr, pixels));
+}
+
+TEST_CASE("texture: linear YUV422 advances by the pitch in texels between rows") {
+    TextureInfo info;
+    REQUIRE(describe_texture(make_tcw(0, 3, false) | kStrideSel, make_tsp(0, 0), 32, info));
+    auto v = vram((7 * 32 + 8) * 2);
+    put16(v, v.size() - 4, 0x4080u);
+    put16(v, v.size() - 2, 0xC080u);
+    std::vector<u32> pixels;
+    REQUIRE(decode_texture(info, v.data(), v.size(), nullptr, pixels));
+    REQUIRE(pixels.size() == 8 * 8);
+    CHECK(pixels[62] == 0xFF404040u);
+    CHECK(pixels[63] == 0xFFC0C0C0u);
+    CHECK_FALSE(decode_texture(info, v.data(), v.size() - 1, nullptr, pixels));
 }
 
 TEST_CASE("texture: the three 16-bit formats expand to full-range RGBA") {

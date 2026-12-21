@@ -73,7 +73,7 @@ private:
 
     bool create_shaders();
     void prepare_textures(const Frame& frame);
-    Binding texture(std::uint32_t tcw, std::uint32_t tsp, bool tiled);
+    Binding texture(const SpriteAtlas::Entry& source);
     unsigned sampler(std::uint32_t tsp, bool tiled);
     void read_pixels(std::uint32_t width, std::uint32_t height, std::vector<std::uint32_t>& pixels);
 

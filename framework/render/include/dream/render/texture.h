@@ -37,26 +37,30 @@ enum class PixelFormat : unsigned {
 // How palette memory itself is encoded (the PAL_RAM_CTRL register).
 enum class PaletteFormat : unsigned { Argb1555 = 0, Rgb565 = 1, Argb4444 = 2, Argb8888 = 3 };
 
-// Everything the decoder needs, worked out from the two hardware words.
+// Everything the decoder needs, worked out from the two hardware words and TEXT_CONTROL.
 struct TextureInfo {
-    std::uint32_t address = 0;  // byte offset into the 64-bit view of video memory
-    std::uint32_t width = 8, height = 8;
+    std::uint32_t address = 0;            // byte offset into the 64-bit view of video memory
+    std::uint32_t width = 8, height = 8;  // logical size for UVs and the uploaded image
     PixelFormat format = PixelFormat::Argb1555;
     bool twiddled = true;
     bool vq = false;
     bool mipmapped = false;
-    bool stride = false;
+    std::uint32_t stride = 0;        // scan-order row pitch in texels, zero uses width
     std::uint32_t palette_base = 0;  // first palette entry for an indexed texture
 
     bool indexed() const noexcept {
         return format == PixelFormat::Palette4 || format == PixelFormat::Palette8;
     }
+    std::uint32_t row_pitch() const noexcept { return stride ? stride : width; }
     // Bytes the texture occupies, for the cache's invalidation range. Zero when unknown.
     std::uint32_t size_bytes() const noexcept;
     std::string describe() const;
 };
 
-// `stride_width` is the width in texels from the TEXT_CONTROL register, used only by stride
+// TEXT_CONTROL bits 0..4 count blocks of 32 texels.
+std::uint32_t texture_stride_from_regs(const std::uint32_t* pvr_regs) noexcept;
+
+// `stride_width` is the row pitch in texels from the TEXT_CONTROL register, used only by stride
 // textures. Returns false when the words describe something the decoder cannot handle.
 bool describe_texture(std::uint32_t tcw, std::uint32_t tsp, std::uint32_t stride_width,
                       TextureInfo& out);

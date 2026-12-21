@@ -122,7 +122,7 @@ private:
 
     void free_entry(Entry& e);
     void clear_guest_textures();
-    Binding get(VkCommandBuffer cmd, std::uint32_t tcw, std::uint32_t tsp, bool tiled);
+    Binding get(VkCommandBuffer cmd, const SpriteAtlas::Entry& source);
     bool upload_page(VkCommandBuffer cmd, std::size_t index);
     VkSampler sampler_for(std::uint32_t tsp, bool tiled);
     bool decode(const TextureInfo& info, std::uint64_t content_hash);
