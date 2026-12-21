@@ -1,9 +1,9 @@
 # P2P netplay
 
-The Windows x64 DX11 build with `DREAM_NETPLAY=ON` starts in single-player
-mode. Open **Tab → P2P Play** in `mslug6_boot.exe` to [host or join a match](#play-from-the-lobby)
+The Windows x64 package starts in single-player mode. Open **Tab → P2P Play** in `mslug6_boot.exe` to [host or join a match](#play-from-the-lobby)
 in the same window. The game uses the [pinned GekkoNet sources](../third_party/GekkoNet/UPSTREAM.txt)
-and direct IPv4 UDP. The default build leaves `DREAM_NETPLAY` off.
+and direct IPv4 UDP. Each player keeps the renderer active in their own window.
+The x64 package supports Direct3D 11, Vulkan, Direct3D 9Ex and OpenGL.
 
 ## Port registration
 
@@ -23,16 +23,22 @@ runahead resumes at each load exit. These markers keep the protocol 2 values.
 
 ## Build the game with P2P play
 
-Use an x64 Developer PowerShell for Visual Studio with MSVC, CMake, Ninja,
+The [x64 Windows build](../README.md#windows)
+and the DX11-only configuration enable `DREAM_NETPLAY` by default in new MSVC build
+directories. Use `-DDREAM_NETPLAY=ON` for an older cache, or
+`-DDREAM_NETPLAY=OFF` for offline play. Headless tests require explicit opt-in.
+
+For the DX11-only example below, use an x64 Developer PowerShell for Visual Studio with MSVC, CMake, Ninja,
 Python 3.11 or newer and the Windows SDK's `fxc`. Prepare your own legally
 dumped game data with the [local preparation steps](../README.md). Set
 `SDL3_ROOT` to the SDL3 development package directory. From the repository
 root, use a separate build directory for the translation with netplay hooks
-and guest write tracking. Keep the console entry point enabled.
+and guest write tracking. The game supports `DREAM_WIN32_GUI=ON`.
+The separate `mslug6_lan` diagnostic driver keeps its console.
 
 ```powershell
 cmake -S . -B build-netwin -G Ninja -DCMAKE_BUILD_TYPE=Release `
-  -DDREAM_NETPLAY=ON -DDREAM_RENDERER=ON -DDREAM_DX11=ON -DDREAM_WIN32_GUI=OFF `
+  -DDREAM_RENDERER=ON -DDREAM_DX11=ON -DDREAM_WIN32_GUI=ON `
   -DCMAKE_DEPENDS_USE_COMPILER=OFF "-DSDL3_DIR=$env:SDL3_ROOT/cmake"
 cmake --build build-netwin --target mslug6_boot
 .\build-netwin\game\mslug6_boot.exe
@@ -257,9 +263,9 @@ same `--port BASE` (1024–65534) on both machines. Each process uses a single s
   holds this peer at each load exit while still servicing network traffic.
   These options do not alter the emulated clock.
 
-## DX11 and audio diagnostics
+## Window and audio diagnostics
 
-For scripted window tests, build the [DX11 diagnostic executable](#build-the-game-with-p2p-play)
+For scripted window tests, build the [diagnostic executable](#build-the-game-with-p2p-play)
 and start one command on each PC.
 
 ```powershell
@@ -267,7 +273,7 @@ and start one command on each PC.
 .\build-netwin\game\mslug6_lan.exe --join 192.168.1.10 --ready --window --volume 45
 ```
 
-`--window` enables DX11, SDL3 playback and real-time pacing. It defaults
+`--window` enables the local renderer, SDL3 playback and real-time pacing. It defaults
 to a one-million-step limit. Both peers use their local **P1** keyboard,
 controller and combo bindings from the same `config.toml` as offline play.
 The host controls seat 1 and the guest controls seat 2. With the default
@@ -286,13 +292,15 @@ is the latest rollback depth. All three use VBlanks. The title samples twice
 per second. RB clears after two seconds without a new correction. RTT and J
 show question marks after 1.5 seconds without peer traffic.
 
-Both entry points share the offline input mapper, video queue and DX11
-renderer. Cropping starts at 640×448. Stretch follows the local profile.
+Both entry points share the offline input mapper, video queue and renderer
+selection. Cropping starts at 640×448. Stretch follows the local profile.
 The filter stays on Original to keep local sprite tagging out of synchronized state.
-The SDL event thread polls independently of rendering and simulation. It
-latches short digital presses until the next input sample and clears pending
+Direct3D 11 and Vulkan present on a dedicated thread. Direct3D 9Ex and
+OpenGL draw on the SDL window thread, which polls events while waiting for
+new frames. Simulation runs independently in both cases. The input mapper
+latches short digital presses until the next sample and clears pending
 presses on focus loss or controller removal. The session resolves opposing
-directions once per new local input. Additional backends remain pending.
+directions once per new local input.
 
 Audio uses an independent AICA mixer. The guest records slot and mixer
 writes at sample offsets and shares unchanged 16 KiB pages of wave memory
@@ -322,6 +330,15 @@ python -B framework/netplay/tests/lan.py build-net/game/mslug6_lan.exe --lag-ms 
 python -B framework/netplay/tests/lan.py build-net/game/mslug6_lan.exe --lag-ms 24 --ra 2
 python -B framework/netplay/tests/lan.py build-netwin/game/mslug6_lan.exe --window --wait-ms 850 --lag-ms 43 --difficulty 8 --blood 0
 python -B framework/netplay/tests/lan.py build-a/game/mslug6_lan.exe --guest-executable build-b/game/mslug6_lan.exe --window --pulse --lag-ms 43 --require-rollback
+```
+
+For a four-renderer build, select the host and guest renderers independently.
+The test checks the active backend on each peer and fails on a fallback.
+Valid keys are `dx11`, `vulkan`, `dx9`, `dx9classic` and `opengl`. If `--guest-backend` is
+omitted, `--backend` applies to both.
+
+```powershell
+python -B framework/netplay/tests/lan.py build-win/game/mslug6_lan.exe --window --backend vulkan --guest-backend opengl --start 3200 --steps 360 --pulse --lag-ms 43 --jitter-ms 6 --net-seed 42 --require-rollback
 ```
 
 Pass the same `--replay-input FILE` to each check to exercise credit, start

@@ -1,14 +1,16 @@
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
 
-#include "boot/boot_video.h"
+#include "boot/window_renderer.h"
 #include "netplay/lobby_window.h"
 #include "netplay/playback.h"
 #include "netplay/room.h"
@@ -198,18 +200,36 @@ struct MatchMenu {
     }
 };
 
-void display(boot::Live& live, boot::VideoQueue& queue, MatchMenu& menu) {
+struct PresentStats {
+    unsigned retried = 0;
+    unsigned superseded = 0;
+};
+
+void display(boot::Live& live, boot::VideoQueue& queue, MatchMenu& menu, PresentStats& stats,
+             const std::function<bool()>& poll = {}) {
+    using Clock = std::chrono::steady_clock;
     boot::VideoWork work;
+    std::optional<boot::VideoState> pending;
     bool shown = false;
     int timeout_ms = 16;
-    for (;;) {
+    auto redraw_at = Clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (!poll || poll()) {
         using Status = boot::VideoQueue::TakeStatus;
-        const auto status = queue.take_or_timeout(work, timeout_ms);
-        if (status == Status::Closed)
+        // GL and D3D9Ex share the event thread. Keep polling during network
+        // waits without raising the overlay refresh rate to the input rate.
+        const auto status = queue.take_or_timeout(work, pending || poll ? 2 : timeout_ms);
+        if (pending && status == Status::Work) {
+            ++stats.superseded;
+            pending.reset();
+        }
+        if (status == Status::Closed && !pending)
             break;
         const bool visible = menu.open;
-        if (status == Status::Timeout) {
+        if (status == Status::Timeout && !pending) {
+            if (poll && Clock::now() < redraw_at)
+                continue;
             timeout_ms = 16;
+            redraw_at = Clock::now() + std::chrono::milliseconds(timeout_ms);
             // Keep Tab usable at a load barrier, including the first cold boot.
             if (visible || shown) {
                 // The match keeps running. Dimming only these redraws would
@@ -223,7 +243,7 @@ void display(boot::Live& live, boot::VideoQueue& queue, MatchMenu& menu) {
             shown = visible;
             continue;
         }
-        const boot::VideoState* scanout = std::get_if<boot::VideoState>(&work);
+        const boot::VideoState* scanout = pending ? &*pending : std::get_if<boot::VideoState>(&work);
         if (!scanout) {
             auto& job = std::get<boot::VideoRender>(work);
             const auto before = live.rendered;
@@ -234,10 +254,22 @@ void display(boot::Live& live, boot::VideoQueue& queue, MatchMenu& menu) {
             job.state.regs[0x050 / 4] = job.address;
             scanout = &job.state;
         }
+        // A busy swapchain can miss the acquire deadline. Keep the GPU image
+        // until a newer frame arrives, without repeating a draw or guest step.
+        if (pending)
+            ++stats.retried;
+        const auto before = live.presented;
         const auto actions = live.present(*scanout, queue.requests.exchange(0), visible);
+        if (live.have_frame && live.presented == before && status != Status::Closed) {
+            if (!pending)
+                pending.emplace(*scanout);
+        } else {
+            pending.reset();
+        }
         // A 16 ms timeout can beat the next 60 Hz scan-out. Give it one
         // missed refresh before falling back to UI-only redraws during waits.
         timeout_ms = visible ? 32 : 16;
+        redraw_at = Clock::now() + std::chrono::milliseconds(timeout_ms);
         if (visible)
             menu.apply(actions);
         shown = visible;
@@ -255,36 +287,43 @@ int run_window(const SessionProfile& session, bool window, unsigned volume,
         return run(audio);
     }
     render::Window host;
-    boot::Live live(host);
-    start_window(live, session);
+    auto live = start_window(host, session);
     bool closed = false;
-    return play_window(live, session, volume, run, closed);
+    return play_window(*live, session, volume, run, closed);
 }
 
-void start_window(boot::Live& live, const SessionProfile& session) {
-    auto& host = live.window;
+std::unique_ptr<boot::Live> start_window(render::Window& host, const SessionProfile& session) {
     const std::string title = std::string(session.game.title) + " - P2P";
-    const bool hidden = SDL_getenv("DREAM_LAN_HIDDEN") != nullptr;
-    // Offline first-run migration may create config.toml. A match only
-    // reads an existing profile and otherwise uses the built-in defaults.
-    std::error_code ec;
-    live.imgui.set_crop(session.game.crop);
-    live.imgui.set_match_mode(session.crop_enabled);
-    live.imgui.set_game_menu(title, {});
-    live.imgui.set_audio_menu(session.game.audio_menu());
-    if (std::filesystem::is_regular_file(session.profile.settings_path, ec))
-        live.imgui.set_config_path(session.profile.settings_path.string());
-    live.imgui.set_sprite_filters_available(false);
-    live.show_fps = false;
-    if (hidden && !host.is_open() &&
-        !host.create(title.c_str(), 960, 720, false, 0.f, render::kDefaultBackend, true))
-        throw std::runtime_error(host.error());
-    if (!live.start(0, false, title, session.patches))
-        throw std::runtime_error(live.error);
+    boot::RendererOptions options;
+    options.hidden = SDL_getenv("DREAM_LAN_HIDDEN") != nullptr;
+    if (options.hidden) {
+        if (const char* backend = SDL_getenv("DREAM_LAN_BACKEND"))
+            options.preferred = render::parse_backend(backend);
+    }
+    // The match reads the local settings without migrating or saving them.
+    const auto make_live = [&] {
+        auto candidate = std::make_unique<boot::Live>(host);
+        candidate->imgui.set_crop(session.game.crop);
+        candidate->imgui.set_match_mode(session.crop_enabled);
+        candidate->imgui.set_game_menu(title, {});
+        candidate->imgui.set_audio_menu(session.game.audio_menu());
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(session.profile.settings_path, ec))
+            candidate->imgui.set_config_path(session.profile.settings_path.string());
+        // Keep sprite tagging out of synchronized state on both peers.
+        candidate->imgui.set_sprite_filters_available(false);
+        candidate->show_fps = false;
+        return candidate;
+    };
+    std::string failures;
+    auto live = boot::open_renderer(make_live, title, session.patches, options, failures);
+    if (!live)
+        throw std::runtime_error("No available renderer\n" + failures);
+    std::fprintf(stderr, "LAN backend=%s\n", render::backend_key(host.backend()));
     SDL_SetWindowTitle(host.sdl_window(), title.c_str());
-    // Keep sprite tagging out of synchronized state on both peers.
-    live.update_presentation();
-    host.set_arcade_input(live.imgui.take_arcade_input());
+    live->update_presentation();
+    host.set_arcade_input(live->imgui.take_arcade_input());
+    return live;
 }
 
 int play_window(boot::Live& live, const SessionProfile& session, unsigned volume,
@@ -306,35 +345,39 @@ int play_window(boot::Live& live, const SessionProfile& session, unsigned volume
         }
         bridge.queue.close();
     });
-    // The LAN target uses DX11. As in offline play, keep SDL event polling
-    // responsive even when drawing or presenting is blocked by the driver.
-    static_assert(!render::requires_window_thread(render::kDefaultBackend));
+    std::string shown_timing;
+    const auto poll = [&] {
+        if (!menu.poll(closed)) {
+            bridge.closing = true;
+            bridge.queue.close(true);
+            return false;
+        }
+        auto timing = bridge.take_timing();
+        if (!timing.empty() && timing != shown_timing &&
+            SDL_SetWindowTitle(host.sdl_window(), (prefix + timing).c_str())) {
+            shown_timing = std::move(timing);
+            if (hidden)
+                std::fprintf(stderr, "LAN title %s\n", SDL_GetWindowTitle(host.sdl_window()));
+        }
+        return true;
+    };
+    PresentStats stats;
     std::jthread graphics;
     try {
-        graphics = std::jthread([&] {
-            try {
-                display(live, bridge.queue, menu);
-            } catch (...) {
-                graphics_error = std::current_exception();
-                bridge.closing = true;
-            }
-            graphics_done = true;
-        });
-        std::string shown_timing;
-        while (!graphics_done) {
-            if (!menu.poll(closed)) {
-                bridge.closing = true;
-                bridge.queue.close(true);
-                break;
-            }
-            auto timing = bridge.take_timing();
-            if (!timing.empty() && timing != shown_timing &&
-                SDL_SetWindowTitle(host.sdl_window(), (prefix + timing).c_str())) {
-                shown_timing = std::move(timing);
-                if (hidden)
-                    std::fprintf(stderr, "LAN title %s\n", SDL_GetWindowTitle(host.sdl_window()));
-            }
-            render::sleep_precise_ns(2'000'000);
+        if (render::requires_window_thread(host.backend())) {
+            display(live, bridge.queue, menu, stats, poll);
+        } else {
+            graphics = std::jthread([&] {
+                try {
+                    display(live, bridge.queue, menu, stats);
+                } catch (...) {
+                    graphics_error = std::current_exception();
+                    bridge.closing = true;
+                }
+                graphics_done = true;
+            });
+            while (!graphics_done && poll())
+                render::sleep_precise_ns(2'000'000);
         }
     } catch (...) {
         bridge.closing = true;
@@ -342,15 +385,17 @@ int play_window(boot::Live& live, const SessionProfile& session, unsigned volume
         throw;
     }
     guest.join();
-    graphics.join();
+    if (graphics.joinable())
+        graphics.join();
     if (graphics_error)
         std::rethrow_exception(graphics_error);
     std::fprintf(stderr,
                  "AV published=%u preview=%u replaced=%llu shown=%llu decoded=%llu stalls=%llu "
-                 "repeat=%u rendered=%llu\n",
+                 "repeat=%u rendered=%llu retried=%u superseded=%u\n",
                  bridge.pictures.published, bridge.pictures.previews,
-                 bridge.queue.skipped_renders + bridge.queue.skipped_presents, live.presented,
-                 live.decoded_frames, live.stress.stalls, bridge.pictures.repeats, live.rendered);
+                 bridge.queue.skipped_renders + bridge.queue.skipped_presents + stats.superseded,
+                 live.presented, live.decoded_frames, live.stress.stalls, bridge.pictures.repeats,
+                 live.rendered, stats.retried, stats.superseded);
     if (error)
         std::rethrow_exception(error);
     return result;

@@ -10,13 +10,14 @@ Presenter::Result Presenter::present_vulkan(vk::Presenter& presenter, VkImageVie
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     auto& swapchain = window.vulkan();
     using FrameStatus = vk::Swapchain::FrameStatus;
-    const auto status =
-        swapchain.begin_frame(image, cmd, state.dim_background ? 16'000'000 : 5'000'000);
-    if (status != FrameStatus::Ready) {
-        if (status == FrameStatus::Recreate)
-            swapchain.recreate_swapchain();
+    const auto timeout = state.dim_background ? 16'000'000 : 5'000'000;
+    auto status = swapchain.begin_frame(image, cmd, timeout);
+    // A size change can coincide with the first frame of a session. Retry it
+    // once on the new swapchain, without waiting again on a busy GPU.
+    if (status == FrameStatus::Recreate && swapchain.recreate_swapchain())
+        status = swapchain.begin_frame(image, cmd, timeout);
+    if (status != FrameStatus::Ready)
         return std::nullopt;
-    }
     bool draw_frame = false;
     if (view) {
         draw_frame = presenter.bind_external(view, width, height);

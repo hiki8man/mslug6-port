@@ -19,7 +19,7 @@ jobs:
           - { os: ubuntu-latest,  name: linux-x64,   devinterp: "ON",  renderer: "OFF" }
           - { os: windows-latest, name: windows-x64, devinterp: "OFF", renderer: "OFF", cmake_args: "-A x64" }
           - { os: windows-latest, name: netplay-headless, devinterp: "OFF", renderer: "OFF", cmake_args: "-A x64 -DDREAM_NETPLAY=ON" }
-          - { os: windows-latest, name: netplay-dx11, devinterp: "OFF", renderer: "ON", cmake_args: "-A x64 -DDREAM_NETPLAY=ON -DDREAM_DX11=ON" }
+          - { os: windows-latest, name: netplay-dx11, devinterp: "OFF", renderer: "ON", cmake_args: "-A x64 -DDREAM_DX11=ON -DDREAM_WIN32_GUI=ON" }
           - { os: windows-latest, name: windows-x86, devinterp: "OFF", renderer: "OFF", cmake_args: "-A Win32 -DDREAM_WINDOWS_COMPAT=xp" }
     steps:
       - uses: actions/checkout@v4

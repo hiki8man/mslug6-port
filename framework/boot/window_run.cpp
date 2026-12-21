@@ -14,6 +14,7 @@
 #include "boot/boot_profile.h"
 #include "boot/guest_run.h"
 #include "boot/session.h"
+#include "boot/window_renderer.h"
 
 namespace dream::boot {
 
@@ -30,54 +31,34 @@ bool WindowRun::open(const BootProfile& profile) {
         arcade->on_machine_ready(*session.atomiswave);
     }
     dream::i18n::global().load_directory(profile_dir / "locales");
-    using dream::render::Backend;
     if (!session.renderer_options_loaded) {
         session.renderer_override = opt.renderer_override;
         session.renderer_options_loaded = true;
     }
     const auto make_live = [&] {
-        live = std::make_unique<Live>(session.window);
-        live->imgui.set_lobby_available(game.open_lobby != nullptr);
-        live->imgui.set_game_menu(game.title, patches.menu_entries());
-        live->imgui.set_crop(game.crop);
-        live->imgui.set_audio_menu(game.audio_menu());
+        auto candidate = std::make_unique<Live>(session.window);
+        candidate->imgui.set_lobby_available(game.open_lobby != nullptr);
+        candidate->imgui.set_game_menu(game.title, patches.menu_entries());
+        candidate->imgui.set_crop(game.crop);
+        candidate->imgui.set_audio_menu(game.audio_menu());
         if (game.enable_sprite_tags && game.capture_sprite_tags && game.sprite_layout &&
             game.sprite_layout->valid()) {
-            live->sprite_layout = game.sprite_layout;
-            live->enable_sprite_tags = game.enable_sprite_tags;
+            candidate->sprite_layout = game.sprite_layout;
+            candidate->enable_sprite_tags = game.enable_sprite_tags;
         }
-        live->imgui.set_sprite_filters_available(live->sprite_layout != nullptr);
+        candidate->imgui.set_sprite_filters_available(candidate->sprite_layout != nullptr);
         if (arcade)
-            live->imgui.set_arcade_settings(arcade->entries());
-        live->imgui.set_config_path(settings_path.string());
-        live->show_fps = session.show_fps.value_or(opt.start_with_fps);
-        live->shot_presented = opt.shot_presented;
-        live->window.set_present_mode(opt.present_mode);
+            candidate->imgui.set_arcade_settings(arcade->entries());
+        candidate->imgui.set_config_path(settings_path.string());
+        candidate->show_fps = session.show_fps.value_or(opt.start_with_fps);
+        candidate->shot_presented = opt.shot_presented;
+        candidate->window.set_present_mode(opt.present_mode);
+        return candidate;
     };
-    make_live();
-    const auto preferred = session.renderer_override.value_or(live->imgui.preferred_backend());
-    // Reuse the working driver on a guest reset. Applying a new renderer destroys the
-    // window first, so it probes the newly selected driver even after a previous failure.
-    const auto first = session.window.is_open() ? session.window.backend() : preferred;
     const auto& title = cfg.title.empty() ? game.title : cfg.title;
     std::string failures;
-    for (const auto backend : dream::render::backend_order(first, dream::render::kBackends)) {
-        if (!live)
-            make_live();
-        if (live->start(opt.scale_steps, opt.validation, title, patches, backend)) {
-            const auto requested =
-                preferred == Backend::Automatic ? dream::render::kDefaultBackend : preferred;
-            live->imgui.set_active_backend(backend, backend != requested);
-            std::printf("renderer: %s%s\n", dream::render::backend_name(backend),
-                        backend != requested ? " (fallback)" : "");
-            break;
-        }
-        std::fprintf(stderr, "%s unavailable: %s\n", dream::render::backend_name(backend),
-                     live->error.c_str());
-        failures += std::string(dream::render::backend_name(backend)) + ": " + live->error + "\n";
-        live.reset();
-        session.window.destroy();
-    }
+    live = open_renderer(make_live, title, patches,
+                         {session.renderer_override, opt.scale_steps, opt.validation}, failures);
     if (!live) {
         std::fprintf(stderr, "window: no available renderer\n");
         // Windowed builds have no console. Keep bounded diagnostic runs unattended.

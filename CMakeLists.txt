@@ -18,11 +18,6 @@ option(DREAM_BUILD_TESTS "Build unit tests and register them with CTest" ON)
 option(DREAM_WERROR "Treat warnings as errors in project targets" ON)
 option(DREAM_RENDERER
   "Build the SDL3 window and chosen graphics backend." ON)
-option(DREAM_NETPLAY "Build x64 rollback diagnostics and add P2P play to the DX11 game menu" OFF)
-if(DREAM_NETPLAY AND (NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8
-    OR NOT MSVC_CXX_ARCHITECTURE_ID STREQUAL "x64" OR (DREAM_RENDERER AND NOT DREAM_DX11) OR DREAM_WIN32_GUI))
-  message(FATAL_ERROR "DREAM_NETPLAY requires Windows x64 MSVC, a console entry point and either headless or DREAM_DX11 rendering")
-endif()
 option(DREAM_DX11 "Use Direct3D 11 instead of Vulkan for the Windows build" OFF)
 # Keep the original option name for existing build directories and packaging scripts.
 option(DREAM_VULKAN_DX11 "Build the switchable Vulkan, D3D11, D3D9Ex and OpenGL window on Windows" OFF)
@@ -31,6 +26,20 @@ if(DREAM_VULKAN_DX11 AND (NOT MSVC OR NOT WIN32 OR NOT DREAM_RENDERER OR DREAM_D
 endif()
 if(DREAM_DX11 AND (NOT DREAM_RENDERER OR NOT WIN32))
   message(FATAL_ERROR "DREAM_DX11 requires a Windows build with DREAM_RENDERER enabled")
+endif()
+# Enable P2P in the Windows release and DX11 configurations. Leave the
+# generic, optional Vulkan probe usable without a desktop SDK.
+set(_netplay_default OFF)
+if(WIN32 AND MSVC AND MSVC_CXX_ARCHITECTURE_ID STREQUAL "x64" AND DREAM_RENDERER
+    AND (DREAM_VULKAN_DX11 OR DREAM_DX11))
+  set(_netplay_default ON)
+endif()
+option(DREAM_NETPLAY "Build rollback diagnostics and P2P play for supported games" ${_netplay_default})
+if(DREAM_NETPLAY AND (NOT WIN32 OR NOT MSVC OR NOT MSVC_CXX_ARCHITECTURE_ID STREQUAL "x64"))
+  message(FATAL_ERROR "DREAM_NETPLAY requires Windows x64 MSVC")
+endif()
+if(DREAM_NETPLAY AND DREAM_WIN32_GUI AND NOT DREAM_RENDERER)
+  message(FATAL_ERROR "The headless netplay driver requires a console entry point")
 endif()
 
 include(cmake/WindowsCompat.cmake)

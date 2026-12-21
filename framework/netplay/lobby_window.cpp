@@ -204,21 +204,20 @@ bool lobby_loop(render::Window& host, Visit& visit, const char* executable,
         SessionProfile session(executable, game, start.config, start.adapter);
         if (session.cancelled)
             return false;
-        boot::Live live(host);
-        start_window(live, session);
+        auto live = start_window(host, session);
         bool closed = false;
         if (!room) {
             host.set_aspect_ratio(0, 0);
-            room = wait_for_room(live, view, start, defaults, opts, p, closed);
+            room = wait_for_room(*live, view, start, defaults, opts, p, closed);
         }
         if (!room)
             return !closed;
-        live.update_presentation();
+        live->update_presentation();
         view.page = LobbyPage::Home;
         view.room = {};
         try {
             play_window(
-                live, session, opts.volume,
+                *live, session, opts.volume,
                 [&](OutputSink& sink) { return play(session, *room, opts, p, &sink); }, closed);
         } catch (const std::exception& e) {
             std::fprintf(stderr, "LAN match: %s\n", e.what());

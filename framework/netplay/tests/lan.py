@@ -35,9 +35,15 @@ def main():
         game["add_arguments"](parser)
     parser.add_argument("--audio", action="store_true")
     parser.add_argument("--window", action="store_true")
+    backends = ("dx11", "vulkan", "dx9", "dx9classic", "opengl")
+    parser.add_argument("--backend", choices=backends, help="require this renderer on both peers")
+    parser.add_argument("--guest-backend", choices=backends, help="override the renderer on seat 2")
     parser.add_argument("--replay-input", type=Path)
     parser.add_argument("--pulse", action="store_true")
     args = parser.parse_args()
+    if (args.backend or args.guest_backend) and not args.window:
+        parser.error("renderer selection requires --window")
+    renderers = (args.backend, args.guest_backend or args.backend)
     common = ["--ready", "--fixed-clock", "--steps", str(args.steps),
               "--ra", str(args.ra), "--port", str(args.port),
               *network_options(args), "--d1", str(args.d1), "--d2", str(args.d2)]
@@ -87,8 +93,10 @@ def main():
                 cmd = [str(exe.resolve()), *common, *extra, "--config", "game.toml"]
                 env = dict(os.environ, SDL_AUDIO_DRIVER="dummy", SDL_AUDIODRIVER="dummy",
                            DREAM_LAN_HIDDEN="1")
+                if renderers[guest]:
+                    env["DREAM_LAN_BACKEND"] = renderers[guest]
                 jobs.append((subprocess.Popen(cmd, cwd=work, stdout=log, stderr=subprocess.STDOUT, env=env), log))
-            for child, log in jobs:
+            for (child, log), backend in zip(jobs, renderers):
                 code = child.wait(timeout=180)
                 log.seek(0)
                 text = log.read().decode(errors="replace")
@@ -105,6 +113,8 @@ def main():
                     ready = next(line for line in text.splitlines() if line.startswith("LAN ready "))
                     assert "nvram=fresh" in ready.split(), ready
                     if args.window:
+                        if backend:
+                            assert f"LAN backend={backend}" in text.splitlines(), text[-1100:]
                         titles = [line for line in text.splitlines() if line.startswith("LAN title ")]
                         delay = args.d2 if "PASS seat=2 " in text else args.d1
                         ra = min(args.d1, args.d2, args.ra)
@@ -144,6 +154,8 @@ def main():
                     limit = args.steps + int(peer["barriers"]) + 1
                     assert 0 < int(peer["shown"]) <= int(peer["published"]) <= limit
                     assert int(peer["shown"]) + int(peer["replaced"]) == int(peer["published"])
+                    if args.backend or args.guest_backend:
+                        assert int(peer["rendered"]) > 0, peer
                     assert peer["decoded"] == "0"  # Present the selected GPU buffer directly.
             assert a["writes"] == b["writes"]
         print("PASS isolated board files, identical confirmed streams and final state")
