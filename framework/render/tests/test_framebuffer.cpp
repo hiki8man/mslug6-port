@@ -299,11 +299,16 @@ TEST_CASE("framebuffer: ARGB4444 survives the round trip") {
     FramebufferInfo info;
     REQUIRE(describe_write_framebuffer(r.words.data(), 2, 2, info));
 
-    const std::vector<u32> rendered{0xFF0000FFu, 0xFF00FF00u, 0xFFFF0000u, 0xFFFFFFFFu};
+    const std::vector<u32> rendered{0x000000FFu, 0x7F00FF00u, 0x80FF0000u, 0xFFFFFFFFu};
     REQUIRE(encode_framebuffer(info, rendered.data(), 2, 2, vram.data(), vram.size()));
+    CHECK(vram[0x41] == 0x0F);
+    CHECK(vram[0x43] == 0x70);
     std::vector<u32> pixels;
     REQUIRE(decode_framebuffer(info, vram.data(), vram.size(), pixels));
     REQUIRE(pixels.size() == 4);
+    CHECK((pixels[0] >> 24) == 0u);
+    CHECK((pixels[1] >> 24) == 0x77u);
+    CHECK((pixels[2] >> 24) == 0x88u);
     CHECK((pixels[0] & 0xFFu) == 255u);          // four bits of red, widened back to full
     CHECK(((pixels[1] >> 8) & 0xFFu) == 255u);   // green
     CHECK(((pixels[2] >> 16) & 0xFFu) == 255u);  // blue
@@ -343,7 +348,7 @@ TEST_CASE("framebuffer: a render to texture writes its region with ARGB1555's al
     // renders a 256x256 ARGB1555 texture this way between its frames.
     std::vector<std::uint8_t> vram(4096, 0);
     Regs r;
-    r.at(0x048) = 3u | (0x80u << 8);  // ARGB1555, alpha bit where alpha >= 0x80
+    r.at(0x048) = 3u | (0x35u << 8) | (0x80u << 16);  // K and alpha threshold differ
     r.write_address(0x01000040u);
     r.write_clip(3, 1);  // a 4x2 region
     r.write_stride(1);   // 8 bytes: four 16-bit pixels, no gap
@@ -373,6 +378,10 @@ TEST_CASE("framebuffer: a render to texture writes its region with ARGB1555's al
     CHECK(at(0, 0) == (0x8000u | 0x1Fu << 10));
     CHECK(at(1, 0) == (0x1Fu << 10));
     CHECK(at(3, 1) == (0x8000u | 0x1Fu));
+    std::vector<u32> decoded;
+    REQUIRE(decode_framebuffer(info, vram.data(), vram.size(), decoded));
+    CHECK((decoded[1] >> 24) == 0u);
+    CHECK((decoded[7] >> 24) == 255u);
     CHECK(at(2, 0) == 0xFFFFu);
     CHECK(vram[0x40 + 16] == 0);  // nothing past the region
 }

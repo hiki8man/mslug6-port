@@ -147,9 +147,10 @@ bool decode_framebuffer(const FramebufferInfo& info, const std::uint8_t* vram,
                 case FramebufferFormat::Rgb555:
                 case FramebufferFormat::Argb1555: {
                     const u16 p = read16(vram + at);
-                    out[dst++] = pack_rgba((((p >> 10) & 0x1Fu) << 3) | concat,
-                                           (((p >> 5) & 0x1Fu) << 3) | concat,
-                                           ((p & 0x1Fu) << 3) | concat, 255u);
+                    out[dst++] = pack_rgba(
+                        (((p >> 10) & 0x1Fu) << 3) | concat, (((p >> 5) & 0x1Fu) << 3) | concat,
+                        ((p & 0x1Fu) << 3) | concat,
+                        info.format == FramebufferFormat::Rgb555 || (p & 0x8000u) ? 255u : 0u);
                     break;
                 }
                 case FramebufferFormat::Rgb565: {
@@ -162,7 +163,7 @@ bool decode_framebuffer(const FramebufferInfo& info, const std::uint8_t* vram,
                 case FramebufferFormat::Argb4444: {
                     const u16 p = read16(vram + at);
                     const u32 r = (p >> 8) & 0xFu, g = (p >> 4) & 0xFu, b = p & 0xFu;
-                    out[dst++] = pack_rgba(r * 17u, g * 17u, b * 17u, 255u);
+                    out[dst++] = pack_rgba(r * 17u, g * 17u, b * 17u, (p >> 12) * 17u);
                     break;
                 }
                 case FramebufferFormat::Rgb888:
@@ -210,7 +211,8 @@ bool describe_write_framebuffer(const std::uint32_t* pvr_regs, std::uint32_t wid
     if (pack > 6)
         return false;  // 7 is reserved; the hardware does not define what it writes
     out.format = kPack[pack];
-    out.alpha_threshold = (pvr_regs[kFbWCtrl] >> 8) & 0xFFu;
+    // Bits 8..15 are the constant K channel. ARGB1555 uses the next byte.
+    out.alpha_threshold = (pvr_regs[kFbWCtrl] >> 16) & 0xFFu;
     out.texture = (pvr_regs[kFbWSof1] & 0x01000000u) != 0;
     out.address = pvr_regs[kFbWSof1] & 0x00FFFFFFu;
     out.width = width;
@@ -266,8 +268,8 @@ bool encode_framebuffer(const FramebufferInfo& info, const std::uint32_t* rgba,
                     break;
                 }
                 case FramebufferFormat::Argb4444: {
-                    const u16 v =
-                        static_cast<u16>(0xF000u | ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4));
+                    const u16 v = static_cast<u16>(((p >> 28) << 12) | ((r >> 4) << 8) |
+                                                   ((g >> 4) << 4) | (b >> 4));
                     std::memcpy(vram + at, &v, 2);
                     break;
                 }
