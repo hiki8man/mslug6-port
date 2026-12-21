@@ -161,6 +161,8 @@ to run the game. The two launch modes use separate data directories.
 
 Quick saves use `states/slot1.state` through `states/slot9.state` beside the `nvram/` directory in each launch mode. Wait for the disk confirmation before copying a file.
 
+Each launch writes a separate [runtime log](docs/logging.md) under `logs/` beside the executable. Windows crash dumps are disabled by default.
+
 For a development build, see [finding untranslated SH-4 functions](docs/discovery.md).
 It describes the optional interpreter fallback and the automatic discovery logs.
 
