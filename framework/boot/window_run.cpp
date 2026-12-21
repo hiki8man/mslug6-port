@@ -40,7 +40,7 @@ bool WindowRun::open(const BootProfile& profile) {
         live->imgui.set_lobby_available(game.open_lobby != nullptr);
         live->imgui.set_game_menu(game.title, patches.menu_entries());
         live->imgui.set_crop(game.crop);
-        live->imgui.set_audio_groups_available(game.audio_sources != nullptr);
+        live->imgui.set_audio_menu(game.audio_menu());
         if (game.enable_sprite_tags && game.capture_sprite_tags && game.sprite_layout &&
             game.sprite_layout->valid()) {
             live->sprite_layout = game.sprite_layout;

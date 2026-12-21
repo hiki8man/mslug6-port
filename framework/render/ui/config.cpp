@@ -195,11 +195,19 @@ void ImGuiOverlay::save_config_toml() const {
         out << crop_key(crop_) << " = " << (crop_enabled_ ? "true" : "false") << "\n";
     const auto filter = std::ranges::find(kVideoFilters, video_filter_, &VideoFilterOption::mode);
     out << "filter = \"" << filter->key << "\"\n\n";
-    out << "[audio]\n";
-    out << "master = " << audio_levels_.master << "\n";
-    out << "music = " << audio_levels_.music << "\n";
-    out << "effects = " << audio_levels_.effects << "\n";
-    out << "voice = " << audio_levels_.voice << "\n\n";
+    // Preserve inactive preferences across builds without adding unsupported
+    // controls to a fresh configuration.
+    if (audio_menu_ != AudioMenu::Hidden || audio_levels_ != AudioLevels{}) {
+        out << "[audio]\n";
+        out << "master = " << audio_levels_.master << "\n";
+        if (audio_menu_ == AudioMenu::Groups ||
+            audio_levels_ != AudioLevels{audio_levels_.master}) {
+            out << "music = " << audio_levels_.music << "\n";
+            out << "effects = " << audio_levels_.effects << "\n";
+            out << "voice = " << audio_levels_.voice << "\n";
+        }
+        out << "\n";
+    }
     out << "[patches]\n";
     for (const auto& item : patches_) {
         if (!item.menu.persistent())

@@ -86,7 +86,8 @@ void ImGuiOverlay::draw_main_page(Actions& actions, float scale) {
     }
     if (nav().row("##video", dream::i18n::tr("menu.video"), scale, ">"))
         page_ = Page::Video;
-    if (nav().row("##audio", dream::i18n::tr("menu.audio"), scale, ">"))
+    if (audio_menu_ != AudioMenu::Hidden &&
+        nav().row("##audio", dream::i18n::tr("menu.audio"), scale, ">"))
         page_ = Page::Audio;
     if (match_mode_)
         draw_language_row(actions, scale);

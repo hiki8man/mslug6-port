@@ -71,7 +71,7 @@ struct MenuTest {
     void open_more() {
         REQUIRE(page() == Page::Main);
         key(ImGuiKey_Home);
-        for (int i = 0; i < 3; ++i) key(ImGuiKey_DownArrow);
+        for (int i = 0; i < 2; ++i) key(ImGuiKey_DownArrow);
         key(ImGuiKey_Enter);
         REQUIRE(page() == Page::More);
     }
@@ -274,7 +274,7 @@ TEST_CASE_FIXTURE(MenuTest, "LAN settings stay local and match menus have no boa
     ui.set_match_mode();
     CHECK_FALSE(ui.presentation().crop.available());
     ui.set_match_mode(true);
-    ui.set_audio_groups_available(true);
+    ui.set_audio_menu(AudioMenu::Groups);
     ui.set_lobby_available(true);  // Match mode must suppress even a registered launcher.
     ui.set_sprite_filters_available(false);
     ui.set_game_menu("LAN", {{"example", "Example", "Example", MenuOption::toggle(true)}});
@@ -383,7 +383,7 @@ TEST_CASE_FIXTURE(MenuTest, "stretch changes live, persists and stays independen
 
     ImGuiOverlay restarted;
     restarted.set_crop({16, 16});
-    restarted.set_audio_groups_available(true);
+    restarted.set_audio_menu(AudioMenu::Groups);
     restarted.set_config_path(name);
     CHECK(restarted.presentation().stretch);
     CHECK(restarted.presentation().crop.available());
@@ -401,7 +401,7 @@ TEST_CASE_FIXTURE(MenuTest, "stretch changes live, persists and stays independen
 
 TEST_CASE_FIXTURE(MenuTest,
                   "audio levels apply independently, clamp, reset and survive a restart") {
-    ui.set_audio_groups_available(true);
+    ui.set_audio_menu(AudioMenu::Groups);
     const auto name = "menu-audio-" +
                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
                       ".toml";
@@ -430,7 +430,7 @@ TEST_CASE_FIXTURE(MenuTest,
     back();
     ImGuiOverlay restarted;
     restarted.set_crop({16, 16});
-    restarted.set_audio_groups_available(true);
+    restarted.set_audio_menu(AudioMenu::Groups);
     restarted.set_config_path(name);
     const auto saved = restarted.audio_levels();
     CHECK(restarted.presentation().crop.available());
@@ -595,6 +595,21 @@ TEST_CASE_FIXTURE(MenuTest, "explicit arcade options preserve the operator reque
     CHECK_FALSE(restart_notice());
 }
 
+TEST_CASE_FIXTURE(MenuTest, "audio settings are opt-in for offline and match menus") {
+    SUBCASE("offline") {
+        open_more();
+    }
+    SUBCASE("match") {
+        ui.set_match_mode(false);
+        reopen();
+        key(ImGuiKey_DownArrow);
+        key(ImGuiKey_DownArrow);
+        key(ImGuiKey_Enter);
+        CHECK(page() == Page::Main);
+        CHECK(choosing());
+    }
+}
+
 TEST_CASE_FIXTURE(MenuTest, "an adapter without groups or sprites retains inactive preferences") {
     const auto name = "menu-capabilities-" +
                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
@@ -604,6 +619,9 @@ TEST_CASE_FIXTURE(MenuTest, "an adapter without groups or sprites retains inacti
     ui.set_sprite_filters_available(false);
     ui.set_config_path(name);
     CHECK(ui.video_filter() == VideoFilter::Original);
+    CHECK(ui.audio_levels() == AudioLevels{});
+    ui.set_audio_menu(AudioMenu::Master);
+    frames();
     CHECK(ui.audio_levels() == AudioLevels{90});
     key(ImGuiKey_DownArrow);
     key(ImGuiKey_Enter);
@@ -625,7 +643,7 @@ TEST_CASE_FIXTURE(MenuTest, "an adapter without groups or sprites retains inacti
     REQUIRE(page() == Page::Main);
     ImGuiOverlay restarted;
     restarted.set_sprite_filters_available(true);
-    restarted.set_audio_groups_available(true);
+    restarted.set_audio_menu(AudioMenu::Groups);
     restarted.set_config_path(name);
     CHECK(restarted.video_filter() == VideoFilter::LinearSoftening);
     const AudioLevels saved{85, 25, 0, 75};

@@ -47,6 +47,12 @@ struct GameProfile {
     void (*capture_state)(Checkpoint&) = nullptr;
     AudioSources (*audio_sources)(Memory&) = nullptr;
 #ifdef DREAM_WITH_RENDERER
+    bool show_master_volume = false;
+    AudioMenu audio_menu() const noexcept {
+        if (audio_sources)
+            return AudioMenu::Groups;
+        return show_master_volume ? AudioMenu::Master : AudioMenu::Hidden;
+    }
     render::VerticalCrop crop{};
     const render::SpriteLayout* sprite_layout = nullptr;
     LobbyExit (*open_lobby)(Live&, const std::string&, StartMatch&) = nullptr;

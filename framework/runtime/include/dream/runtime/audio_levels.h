@@ -15,6 +15,8 @@ struct AudioLevels {
     bool operator==(const AudioLevels&) const = default;
 };
 
+enum class AudioMenu { Hidden, Master, Groups };
+
 enum class AudioGroup { Effects, Music, Voice };
 
 // Classify sound RAM start addresses, since the driver reuses AICA slots.
