@@ -460,5 +460,48 @@ TEST_CASE("direct LAN rematches use a new session and validate before applying h
     }
 }
 
+TEST_CASE("network simulation repeats by seat and packet index and separates burst loss") {
+    NetworkConditions config;
+    config.lag_ms = 17;
+    PacketSimulator clean(config, 0);
+    CHECK(clean.next_delay_ms().value() == 17);
+    config.jitter_ms = 20;
+    config.loss_pct = 7;
+    config.burst_every = 50;
+    config.burst_count = 3;
+    config.seed = 97;
+    PacketSimulator a(config, 0), b(config, 0), other(config, 1);
+    config.jitter_ms = 0;
+    PacketSimulator flat(config, 0);
+    bool independent = false, changed = false;
+    for (unsigned i = 1; i <= 1000; ++i) {
+        const auto delay = a.next_delay_ms();
+        CHECK(delay == b.next_delay_ms());
+        CHECK(delay.has_value() == flat.next_delay_ms().has_value());
+        if (i >= 50 && i % 50 < 3)
+            CHECK_FALSE(delay.has_value());
+        independent |= delay != other.next_delay_ms();
+        if (delay) {
+            CHECK(*delay <= 37);
+            changed |= *delay != 17;
+        }
+    }
+    CHECK(independent);
+    CHECK(changed);
+    CHECK(a.counts().packets == 1000);
+    CHECK(a.counts().burst == 58);
+    CHECK(a.counts().lost > 0);
+    config.burst_count = 50;
+    CHECK_FALSE(config.valid());
+    config.burst_count = 0;
+    CHECK_FALSE(config.valid());
+    config.burst_every = 0;
+    config.loss_pct = 101;
+    CHECK_FALSE(config.valid());
+    config.loss_pct = 0;
+    config.jitter_ms = 251;
+    CHECK_FALSE(config.valid());
+}
+
 }  // namespace
 }  // namespace dream::netplay

@@ -1,5 +1,6 @@
 #include "netplay/loopback.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -36,11 +37,13 @@ struct UdpPair::Link {
     std::uint64_t session{};
     SOCKET fd = INVALID_SOCKET;
     sockaddr_in peer{};
-    std::chrono::milliseconds lag{};
+    PacketSimulator simulator;
     std::deque<Datagram> queue;
     std::array<GekkoNetResult*, 64> results{};
     std::array<GekkoNetResult, 64> batch{};
     std::array<std::array<char, 4096>, 64> buffers{};
+
+    Link(NetworkConditions config, int seat) : simulator(config, static_cast<unsigned>(seat)) {}
 
     ~Link() {
         if (fd != INVALID_SOCKET)
@@ -62,6 +65,21 @@ struct UdpPair::Link {
             }
             queue.pop_front();
         }
+    }
+
+    void enqueue(const char* data, int n) {
+        if (n <= 0 || n > 4096 || queue.size() >= 4096)
+            throw std::runtime_error("UDP packet limit exceeded");
+        if (const auto delay = simulator.next_delay_ms()) {
+            const auto due = Clock::now() + std::chrono::milliseconds(*delay);
+            // A short delay can overtake earlier packets. Preserve FIFO for equal deadlines.
+            auto pos = queue.end();
+            if (!queue.empty() && queue.back().due > due)
+                pos = std::upper_bound(queue.begin(), queue.end(), due,
+                                       [](auto t, const Datagram& d) { return t < d.due; });
+            queue.insert(pos, Datagram{due, std::vector<char>(data, data + n)});
+        }
+        flush();
     }
 
     GekkoNetResult** receive(int* count) {
@@ -89,12 +107,11 @@ struct UdpPair::Link {
 };
 thread_local UdpPair::Link* UdpPair::active_ = nullptr;
 
-UdpPair::UdpPair(unsigned base, int seat, unsigned lag_ms, Room* room)
-    : link_(std::make_unique<Link>()) {
-    if (active_ || (!room && (base < 1024 || base > 65534)) || seat < 0 || seat > 1 || lag_ms > 250)
+UdpPair::UdpPair(unsigned base, int seat, NetworkConditions config, Room* room)
+    : link_(std::make_unique<Link>(config, seat)) {
+    if (active_ || (!room && (base < 1024 || base > 65534)))
         throw std::invalid_argument("invalid UDP settings");
     auto& link = *link_;
-    link.lag = std::chrono::milliseconds(lag_ms);
     if (room) {
         // Gekko only needs a stable opaque peer ID. Room validates both nonces.
         link.room = room;
@@ -119,17 +136,17 @@ UdpPair::UdpPair(unsigned base, int seat, unsigned lag_ms, Room* room)
     active_ = &link;
     address = link.remote;
     adapter.send_data = [](GekkoNetAddress*, const char* data, int n) {
-        if (n <= 0 || n > 4096 || active_->queue.size() >= 4096)
-            throw std::runtime_error("UDP packet limit exceeded");
-        std::vector<char> bytes(data, data + n);
-        active_->queue.push_back({Clock::now() + active_->lag, std::move(bytes)});
-        active_->flush();
+        active_->enqueue(data, n);
     };
     adapter.receive_data = [](int* count) { return active_->receive(count); };
     adapter.free_data = [](void*) {};  // batch storage is owned until the next poll
 }
 UdpPair::~UdpPair() {
     active_ = nullptr;
+}
+
+PacketCounts UdpPair::counts() const {
+    return link_->simulator.counts();
 }
 
 }  // namespace dream::netplay

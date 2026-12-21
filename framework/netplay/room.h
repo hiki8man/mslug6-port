@@ -2,6 +2,7 @@
 #include <span>
 
 #include "netplay/driver.h"
+#include "netplay/network_sim.h"
 
 namespace dream::netplay {
 struct RoomOptions {
@@ -11,7 +12,8 @@ struct RoomOptions {
     RuleList definitions;
     RuleValues rules{};
     std::string peer;
-    unsigned seat = 0, port = 10086, lag = 0;
+    unsigned seat = 0, port = 10086;
+    NetworkConditions network;
     bool ready = false, window = false, audio = false, realtime = false;
     unsigned wait_ms = 0, volume = 100;
     bool fixed_clock = false;

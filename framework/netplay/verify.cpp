@@ -114,7 +114,7 @@ std::uint64_t digest(Machine& m) {
 void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned steps,
                const RoomOptions& pair, const Parameters& params, bool pulse, Room* room) {
     const int seat = static_cast<int>(pair.seat) - 1;
-    UdpPair link(pair.port, seat, pair.lag, room);
+    UdpPair link(pair.port, seat, pair.network, room);
     Session session;
     require(gekko_create(&session.raw, GekkoGameSession), "Gekko creation failed");
     auto* g = session.raw;
@@ -333,7 +333,9 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
         m.sink()->publish(false);
     if (room)
         room->barrier(3, last, state, inputs, sum, pump);
-    const auto until = Clock::now() + std::chrono::milliseconds(100 + 2 * pair.lag);
+    const auto& net = pair.network;
+    const auto until =
+        Clock::now() + std::chrono::milliseconds(100 + 2 * (net.lag_ms + net.jitter_ms));
     while (Clock::now() < until) {
         if (room) {
             room->finish_poll();
@@ -344,11 +346,14 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
     }
     GekkoRollbackStats stats{};
     gekko_rollback_stats(g, &stats);
+    const auto traffic = link.counts();
     std::printf(
         "PASS seat=%u confirmed=%d rollbacks=%u depth=%u inputs=%016llx TA=%016llx PCM=%016llx "
-        "state=%016llx barriers=%u lockstep=%u previews=%u paced=%u elapsed_s=%.3f reused=%u\n",
+        "state=%016llx barriers=%u lockstep=%u previews=%u paced=%u elapsed_s=%.3f reused=%u "
+        "packets=%llu net_lost=%llu burst_lost=%llu net_seed=%u\n",
         pair.seat, confirmed + 1, stats.total_count, stats.max_frames, inputs, sum.ta, sum.pcm,
-        state, barriers, locked, driver.previews(), slowdowns, elapsed, driver.reused());
+        state, barriers, locked, driver.previews(), slowdowns, elapsed, driver.reused(),
+        traffic.packets, traffic.lost, traffic.burst, net.seed);
 }
 
 constexpr unsigned window_steps = 1000000;
@@ -463,7 +468,10 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
             std::puts(
                 "--config game/game.toml --replay-input FILE --start VBLANK --steps N "
                 "--d1 0..8 --d2 0..8 --ra 0..3 --pulse --verify "
-                "--loopback 1|2 --port BASE --lag-ms 0..250\n"
+                "--loopback 1|2 --port BASE\n"
+                "Outbound Gekko simulation (LAN and loopback): --lag-ms 0..250 "
+                "--jitter-ms 0..250 --loss-pct 0..100 --net-seed 0..1000000\n"
+                "--burst-every N --burst-count K (drop K packets starting at N, 2N, ...; K < N)\n"
                 "--lobby (default in window build with no arguments)\n"
                 "--host PEER_IP | --join PEER_IP --ready "
                 "[--fixed-clock] [--realtime] [--window | --audio] [--volume 0..100] "
@@ -501,7 +509,17 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
             loopback = true;
             pair.seat = number(argv[i]);
         } else if (key == "--lag-ms")
-            pair.lag = number(argv[i]);
+            pair.network.lag_ms = number(argv[i]);
+        else if (key == "--jitter-ms")
+            pair.network.jitter_ms = number(argv[i]);
+        else if (key == "--loss-pct")
+            pair.network.loss_pct = number(argv[i]);
+        else if (key == "--net-seed")
+            pair.network.seed = number(argv[i]);
+        else if (key == "--burst-every")
+            pair.network.burst_every = number(argv[i]);
+        else if (key == "--burst-count")
+            pair.network.burst_count = number(argv[i]);
         else if (key == "--port")
             pair.port = number(argv[i]);
         else if (key == "--d1") {
@@ -529,6 +547,7 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
         boot.first = menu || !pair.peer.empty() ? adapter.first_step : adapter.local_start();
     require(steps && boot.first >= Adapter::earliest_step, "VBlanks and step counts start at one");
     require(pair.seat <= 2 && !(pair.seat && check), "select loopback or local verification");
+    require(pair.network.valid(), "invalid network simulation settings");
     const auto ra = params.effective_ra();
     if (menu) {
         require(!pair.seat && !loopback && !check && !pair.ready && !pulse && boot.replay.empty() &&

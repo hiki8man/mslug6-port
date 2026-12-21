@@ -126,7 +126,7 @@ struct Room::Link {
         const auto& o = settings;
         check(lobby || o.ready, "both players must opt in with --ready");
         check(o.seat == 1 || o.seat == 2, "invalid P2P seat");
-        check(o.port >= 1024 && o.port <= (lobby ? 65535u : 65534u) && o.lag <= 250 &&
+        check(o.port >= 1024 && o.port <= (lobby ? 65535u : 65534u) && o.network.valid() &&
                   o.accepts(o.rules) && o.wait_ms <= 10000 && o.volume <= 100,
               "invalid P2P settings");
         sockaddr_in peer{}, here{};

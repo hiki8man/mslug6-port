@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 from contextlib import ExitStack
 
+from network_sim import add_network_options, check_network, network_options
+
 
 def main():
     # Keep assertions about guest settings in the title's test suite.
@@ -22,7 +24,7 @@ def main():
                         help="require both peers to correct at least one predicted step")
     parser.add_argument("--port", type=int, default=39800)
     parser.add_argument("--host-lag-ms", type=int)
-    parser.add_argument("--lag-ms", type=int, default=24)
+    add_network_options(parser)
     parser.add_argument("--wait-ms", type=int, default=300)
     parser.add_argument("--steps", type=int, default=1800)
     parser.add_argument("--start", type=int, help="override the game's session start VBlank")
@@ -38,7 +40,7 @@ def main():
     args = parser.parse_args()
     common = ["--ready", "--fixed-clock", "--steps", str(args.steps),
               "--ra", str(args.ra), "--port", str(args.port),
-              "--lag-ms", str(args.lag_ms), "--d1", str(args.d1), "--d2", str(args.d2)]
+              *network_options(args), "--d1", str(args.d1), "--d2", str(args.d2)]
     if args.start is not None:
         common += ["--start", str(args.start)]
     if args.replay_input:
@@ -122,6 +124,9 @@ def main():
         if game:
             game["check_peers"](logs, args)
         assert a["confirmed"] == b["confirmed"] == str(args.steps)
+        for peer in (a, b):
+            if "net_seed" in peer or not args.guest_executable:
+                check_network(peer, args)
         for key in ("inputs", "TA", "PCM", "state", "nvram", "barriers", "lockstep"):
             assert a[key] == b[key], key
         if args.require_rollback:

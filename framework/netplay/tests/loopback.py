@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from network_sim import add_network_options, check_network, network_options
+
 
 def free_pair():
     for _ in range(32):
@@ -33,7 +35,7 @@ def main():
     parser.add_argument("--start", type=int, default=game.get("LOOPBACK_START"),
                         help="override the game's loopback start VBlank")
     parser.add_argument("--steps", type=int, default=120)
-    parser.add_argument("--lag-ms", type=int, default=24)
+    add_network_options(parser)
     parser.add_argument("--d1", type=int, default=2)
     parser.add_argument("--d2", type=int, default=2)
     parser.add_argument("--ra", type=int, default=1)
@@ -45,7 +47,7 @@ def main():
         common += ["--start", str(args.start)]
     if args.replay_input:
         common.extend(["--replay-input", str(args.replay_input.resolve())])
-    link = ["--port", free_pair(), "--lag-ms", str(args.lag_ms), "--loopback"]
+    link = ["--port", free_pair(), *network_options(args), "--loopback"]
     results = []
     with contextlib.ExitStack() as stack:
         jobs = []
@@ -69,6 +71,7 @@ def main():
                     child.kill()
                 child.wait()
     for peer in results[1:]:
+        check_network(peer, args)
         if int(peer["confirmed"]) != args.steps or int(peer["depth"]) > 6:
             raise RuntimeError("incorrect confirmation or rollback depth")
         for field in ("inputs", "TA", "PCM", "state"):
