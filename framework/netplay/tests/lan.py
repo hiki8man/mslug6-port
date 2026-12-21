@@ -1,14 +1,32 @@
 """Cold start two trusted loopback peers without reading personal board files."""
 import argparse
+import math
 import os
 from pathlib import Path
 import re
 import runpy
+import statistics
 import subprocess
 import tempfile
 from contextlib import ExitStack
 
 from network_sim import add_network_options, check_network, network_options
+
+
+def report_replays(text, peer):
+    # A depth-six correction can reuse its first step. Measure these separately.
+    rows = re.findall(r"^LAN replay end_frame=\d+ rb_steps=(\d+) first_reused=(\d+) ns=(\d+)\r?$",
+                      text, re.MULTILINE)
+    assert len(rows) == int(peer["rollbacks"]), (len(rows), peer["rollbacks"])
+    for reuse in ("0", "1"):
+        times = sorted(int(ns) / 1e6 for d, r, ns in rows if d == "6" and r == reuse)
+        if times:
+            print(f"seat {peer['seat']} RB6 first_reused={reuse} n={len(times)} "
+                  f"median={statistics.median(times):.3f}ms "
+                  f"p95={times[math.ceil(.95 * len(times)) - 1]:.3f}ms "
+                  f"max={times[-1]:.3f}ms over_budget={sum(t > 1000 / 60 for t in times)}")
+    if not any(d == "6" for d, _, _ in rows):
+        print(f"seat {peer['seat']} no six-step corrections")
 
 
 def main():
@@ -22,6 +40,8 @@ def main():
                         help="use a second independent build for seat 2")
     parser.add_argument("--require-rollback", action="store_true",
                         help="require both peers to correct at least one predicted step")
+    parser.add_argument("--profile-rollback", action="store_true",
+                        help="report six-step rollback cost per peer, split by first-step reuse")
     parser.add_argument("--port", type=int, default=39800)
     parser.add_argument("--host-lag-ms", type=int)
     add_network_options(parser)
@@ -93,6 +113,8 @@ def main():
                 cmd = [str(exe.resolve()), *common, *extra, "--config", "game.toml"]
                 env = dict(os.environ, SDL_AUDIO_DRIVER="dummy", SDL_AUDIODRIVER="dummy",
                            DREAM_LAN_HIDDEN="1")
+                if args.profile_rollback:
+                    env["DREAM_NETPLAY_PROFILE"] = "1"
                 if renderers[guest]:
                     env["DREAM_LAN_BACKEND"] = renderers[guest]
                 jobs.append((subprocess.Popen(cmd, cwd=work, stdout=log, stderr=subprocess.STDOUT, env=env), log))
@@ -103,6 +125,8 @@ def main():
                 logs.append(text)
                 print("exit", code, flush=True)
                 for line in text.splitlines():
+                    if args.profile_rollback and line.startswith("LAN replay "):
+                        continue
                     if line.startswith(("LAN ", "load trigger=", "barrier=",
                                         "PASS ", "netplay:", "AV ")):
                         print(line, flush=True)
@@ -141,6 +165,9 @@ def main():
             assert a["checks"] == b["checks"] == str(args.steps // 60), results
         for key in ("inputs", "TA", "PCM", "state", "nvram", "barriers", "lockstep"):
             assert a[key] == b[key], key
+        if args.profile_rollback:
+            for text, peer in zip(logs, results):
+                report_replays(text, peer)
         if args.require_rollback:
             for peer in (a, b):
                 assert int(peer["rollbacks"]) > 0 and 0 < int(peer["depth"]) <= 6, peer

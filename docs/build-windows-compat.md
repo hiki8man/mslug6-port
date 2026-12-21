@@ -62,7 +62,7 @@ cmake --build build-xp --target mslug6_boot --parallel 4
 pwsh -File tools/package_release.ps1 -BuildDir build-xp -OutDir dist/MetalSlug6-x86-release
 ```
 
-The x86 window includes [P2P play](netplay.md#build-the-game-with-p2p-play)
+The x86 window includes [P2P play](netplay.md#cross-architecture-rollback-timing)
 by default. Pass `-DDREAM_NETPLAY=ON` when reusing an older offline cache.
 To omit netplay, use `-DDREAM_NETPLAY=OFF`. Keep the XP-compatible SDL3 DLL
 next to both executables if you also build the `mslug6_lan` test driver.

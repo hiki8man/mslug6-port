@@ -1,6 +1,8 @@
 #include "netplay/driver.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
@@ -64,6 +66,13 @@ void Driver::boundary(GekkoSession& session) {
 }
 
 void Driver::process(GekkoGameEvent* const* events, int count) {
+    // Time only the correction, from the real LOAD through the last replay
+    // SAVE. Exclude the next forward step, local runahead and network waits.
+    using Clock = std::chrono::steady_clock;
+    static const bool profile = std::getenv("DREAM_NETPLAY_PROFILE") != nullptr;
+    Clock::time_point started;
+    int last = -1, depth = 0;
+    unsigned reuse_before = 0;
     bool preview = false, blocked = false, forward = false;
     int ahead = 0;
     for (int i = 0; i < count; ++i) {
@@ -77,6 +86,13 @@ void Driver::process(GekkoGameEvent* const* events, int count) {
                 std::memcpy(save.state, &id, sizeof(id));
                 *save.state_len = sizeof(id);
                 *save.checksum = 0;  // Local handles are never peer checksums.
+                if (depth && save.frame == last && !save.speculative) {
+                    const auto elapsed = Clock::now() - started;
+                    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed);
+                    std::fprintf(stderr, "LAN replay end_frame=%d rb_steps=%d first_reused=%u ns=%lld\n",
+                                 last, depth, reused_ - reuse_before, static_cast<long long>(ns.count()));
+                    depth = 0;
+                }
                 if (save.speculative) {
                     history_.begin();
                     preview = true;
@@ -95,6 +111,12 @@ void Driver::process(GekkoGameEvent* const* events, int count) {
                     if (id != history_.current())
                         throw std::logic_error("stale runahead state");
                     break;
+                }
+                if (profile && id.frame < frame()) {
+                    last = frame();
+                    depth = last - id.frame;
+                    reuse_before = reused_;
+                    started = Clock::now();
                 }
                 // Only consume a paired rollback LOAD + first ADVANCE. The
                 // following SAVE still publishes a fresh ticket to Gekko.

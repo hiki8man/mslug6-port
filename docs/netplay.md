@@ -359,6 +359,26 @@ independent build with a different local path and TOML layout. Add
 Window builds include sprite metadata in their checkpoints, so both peers
 must use the same build mode.
 
+### Cross-architecture rollback timing
+
+Build `mslug6_lan` in both directories. Start the x86 host with an x64 guest
+as shown below. Omit `--guest-executable` for two x86 peers or swap the paths
+to reverse the roles. Add `--replay-input FILE` for a recorded scene.
+
+```powershell
+python -B framework/netplay/tests/lan.py build-xp/game/mslug6_lan.exe `
+  --guest-executable build-win/game/mslug6_lan.exe --window --backend dx11 `
+  --start 3200 --steps 1200 --pulse --lag-ms 107 --jitter-ms 2 --net-seed 42 `
+  --require-rollback --profile-rollback
+```
+
+The optional profiler measures each local correction from loading the old
+state through saving the last replayed step, including device snapshots and
+memory deltas. It excludes waiting for packets, the next forward step, local
+runahead and presentation. The six-VBlank report groups full replays and
+first-step reuse separately. `over_budget` counts corrections longer than
+one 60 Hz interval. Actual depth depends on input changes and packet timing.
+
 ## What the prototype established
 
 The experiment used separate x64 processes, DX11, SDL3 audio and the modified
