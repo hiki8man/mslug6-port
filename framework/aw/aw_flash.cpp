@@ -162,9 +162,7 @@ void Flash::program_byte(std::uint32_t addr, std::uint8_t value) {
 void Flash::erase_sector(std::uint32_t addr) {
     // The 1 Mbit parts use a bottom-boot layout, not equal 64 KB sectors: one 64 KB array sector
     // followed by boot sectors of 32/8/8/16 KB. Erasing "the sector containing 0x1C000" must leave
-    // the settings block at 0x10000 alone -- Metal Slug 6 erases both in the same boot, and a
-    // uniform 64 KB map wipes the settings it just wrote, after which the title jumps through a
-    // pointer it read back as 0xFF.
+    // the settings block at 0x10000 alone. A game can erase both during the same boot.
     struct Sector {
         std::uint32_t start, len;
     };
@@ -189,6 +187,3 @@ void Flash::erase_chip() {
 }
 
 }  // namespace dream::aw
-
-
-

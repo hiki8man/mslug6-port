@@ -124,7 +124,7 @@ std::string Binding::label() const {
 Bindings Bindings::defaults() {
     Bindings k;
     auto key = [](const char* name) { return Binding{BindSource::Key, name, 1}; };
-    // Fixed layout for this port, matching the Metal Slug 6 pads: WASD/Arrows on the stick side,
+    // Default keyboard layout. WASD/Arrows control the stick.
     // J/K/L/U/I/O feed panel buttons 1–6. The top-row 1 starts and 5 inserts a coin.
     k.keyboard[PadControl::A] = key("J");
     k.keyboard[PadControl::B] = key("K");

@@ -134,5 +134,3 @@ void G1Dma::step() {
 }
 
 }  // namespace dream::aw
-
-

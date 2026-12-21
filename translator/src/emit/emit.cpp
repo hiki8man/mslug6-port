@@ -228,9 +228,7 @@ public:
                 // The range must be walked without letting `addr + size` wrap: a store whose base
                 // resolved to a constant near 4 GB (the wrong register, or a value the game only
                 // builds at run time) used to turn this into an unbounded `w += 4` loop that ran
-                // until the 32-bit counter wrapped. One such instruction held the whole translation
-                // for minutes (Metal Slug 6 at 0x8C088AD4), so a wrapped range is simply not in the
-                // image and is skipped.
+                // until the 32-bit counter wrapped. Skip ranges outside the image.
                 const std::uint32_t first = addr & ~3u;
                 const std::uint32_t last = addr + size - 1;
                 if (dbg)
@@ -240,8 +238,7 @@ public:
                     continue;  // wrapped: names nothing the image can contain
                 // A 64-bit counter: `w += 4` on a 32-bit counter wraps at 4 GB and the bound then
                 // stays satisfied forever. A store whose constant base lands in the last word
-                // (0xFFFFFFFD here) used to spin ~2^30 times per instruction, which is what made a
-                // whole translation take an hour (Metal Slug 6 at 0x8C088AD4).
+                // (e.g. 0xFFFFFFFD) used to spin ~2^30 times per instruction.
                 for (std::uint64_t w = first; w <= last; w += 4)
                     if (img_.contains(static_cast<std::uint32_t>(w), 4))
                         out.insert(static_cast<std::uint32_t>(w));

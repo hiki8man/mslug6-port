@@ -388,9 +388,7 @@ int translate_view(const dream::translator::GameConfig& cfg, const dream::transl
                    const std::vector<std::uint32_t>& seeds, const std::string& stem,
                    const std::filesystem::path& out_dir, const dream::translator::EmitOptions& opt,
                    const dream::translator::SymbolTable* syms) {
-    // DREAM_TRANSLATE_TIMING=1 splits the wall time of a translation into its phases. The full
-    // Metal Slug 6 image takes long enough that "it is slow" is not an answer; this says which
-    // phase to look at.
+    // DREAM_TRANSLATE_TIMING=1 reports the wall time of each translation phase.
     const bool timing = std::getenv("DREAM_TRANSLATE_TIMING") != nullptr;
     auto t0 = std::chrono::steady_clock::now();
     auto mark = [&](const char* what) {

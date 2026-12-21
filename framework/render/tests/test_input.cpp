@@ -43,7 +43,7 @@ TEST_CASE("an axis without a half is rejected rather than guessed") {
     CHECK_FALSE(Binding::parse("noseparator", b));
 }
 
-TEST_CASE("defaults match the fixed Metal Slug 6 keyboard layout") {
+TEST_CASE("the default keyboard layout maps the arcade panel") {
     const Bindings d = Bindings::defaults();
     CHECK(d.keyboard[PadControl::A].text() == "key:J");
     CHECK(d.keyboard[PadControl::B].text() == "key:K");

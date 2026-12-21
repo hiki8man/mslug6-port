@@ -70,5 +70,3 @@ private:
 };
 
 }  // namespace dream::aw
-
-

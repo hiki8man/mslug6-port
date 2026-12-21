@@ -9,9 +9,9 @@
 namespace dream::pvr {
 
 // The TA stream is a running stream keyed by the guest's ISP parameter buffer base (TA_ISP_BASE /
-// PARAM_BASE). Metal Slug 6 double-buffers its parameter buffer (Buffer A / Buffer B): it DMAs
+// PARAM_BASE). A game with two parameter buffers can transfer
 // Frame A into TA_ISP_BASE=A, then writes TA_ISP_BASE=B + TA_LIST_INIT before STARTRENDER
-// (PARAM_BASE=A). During loading transitions (e.g. entering 1-1 or 1-1-2), Frame B can be DMA'd
+// (PARAM_BASE=A). During loading transitions, Frame B can be DMA'd
 // into Buffer B before STARTRENDER(A) fires. Keying saved streams by ISP base keeps Frame A and
 // Frame B separate instead of concatenating both into Frame A and leaving Frame B empty (1 black
 // frame). DREAM_TA_LEGACY_RESET=1 restores the old single-stream reset behavior for comparison.
