@@ -12,6 +12,7 @@
 #include "boot/session.h"
 #include "boot/video/render_sequence.h"
 #include "boot/window_run.h"
+#include "dream/log.h"
 
 namespace dream::boot {
 
@@ -36,6 +37,10 @@ void WindowRun::attach() {
 void WindowRun::detach() {
     if (!attached)
         return;
+#ifdef DREAM_WITH_AUDIO
+    if (audio_monitor)
+        machine.sink.monitor_underflow(false);
+#endif
     machine.pvr.on_render = std::move(previous_render);
     machine.sys.spg.on_vblank_out = std::move(previous_vblank);
     attached = false;
@@ -69,6 +74,8 @@ void WindowRun::render_stream(const std::vector<std::uint32_t>& stream) {
     if (std::getenv("DREAM_TA_SIZE_TRACE"))
         std::fprintf(stderr, "render f=%llu words=%zu\n",
                      (unsigned long long)machine.sys.spg.frames(), stream.size());
+    DREAM_LOG_TRACE(Video, "Draw frame=%llu words=%zu",
+                    static_cast<unsigned long long>(machine.sys.spg.frames()), stream.size());
     const bool to_texture = (machine.pvr.reg(0x060) & 0x01000000u) != 0;
     auto job = snapshots.draw(machine.sys, machine.pvr.reg_block(), stream, patches);
     if (!to_texture && !opt.writeback && live->sprite_layout)
@@ -229,6 +236,26 @@ void WindowRun::vblank() {
     pace();
     if (live->stress.point != VideoStress::Point::None)
         measure_vblank(machine.sys.spg.frames());
+#ifdef DREAM_WITH_AUDIO
+    // Start only after priming. Stress runs own their measurement interval.
+    else if (machine.sink.is_open() && !opt.unthrottled && machine.sys.spg.frames() % 60 == 0 &&
+             log::enabled(log::Module::Audio, log::Level::Warn)) {
+        auto& sink = machine.sink;
+        if (!audio_monitor && sink.pushed >= 2048) {
+            sink.monitor_underflow(true);
+            audio_monitor = true;
+        }
+        const auto count = sink.underflow_requests();
+        if (count != last_underflows || sink.dropped != last_dropped) {
+            DREAM_LOG_WARN(Audio, "Offline underflows=%llu dropped=%llu frame=%llu",
+                           static_cast<unsigned long long>(count - last_underflows),
+                           static_cast<unsigned long long>(sink.dropped - last_dropped),
+                           static_cast<unsigned long long>(machine.sys.spg.frames()));
+            last_underflows = count;
+            last_dropped = sink.dropped;
+        }
+    }
+#endif
 }
 
 void WindowRun::sample_input() {

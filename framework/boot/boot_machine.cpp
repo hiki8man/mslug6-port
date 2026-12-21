@@ -15,6 +15,7 @@
 #include "boot/boot.h"
 #include "boot/boot_cli.h"
 #include "boot/boot_debug.h"
+#include "dream/log.h"
 #include "rom/rom_setup.h"
 
 namespace dream::boot {
@@ -386,10 +387,13 @@ bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConf
 #ifdef DREAM_WITH_AUDIO
     const bool want_audio = !opt.no_audio && (opt.audio || opt.window_mode);
     if (want_audio) {
-        if (sink.open())
+        if (sink.open()) {
+            DREAM_LOG_INFO(Audio, "Offline output opened rate=44100 channels=2");
             std::printf("audio: playing through the default device\n");
-        else
+        } else {
+            DREAM_LOG_WARN(Audio, "Offline audio device unavailable");
             std::fprintf(stderr, "audio: %s\n", sink.error().c_str());
+        }
     }
 #else
     if (opt.audio && !opt.no_audio)
@@ -458,6 +462,10 @@ void BootMachine::finish_io(const BootOptions& opt) {
 #ifdef DREAM_WITH_AUDIO
     if (sink.is_open()) {
         sink.flush();
+        DREAM_LOG_INFO(Audio, "Offline samples=%llu dropped=%llu underflows=%llu",
+                       static_cast<unsigned long long>(sink.pushed),
+                       static_cast<unsigned long long>(sink.dropped),
+                       static_cast<unsigned long long>(sink.underflow_requests()));
         std::printf("audio: %llu samples played in %llu blocks, %llu dropped, %u still queued\n",
                     static_cast<unsigned long long>(sink.pushed),
                     static_cast<unsigned long long>(sink.blocks),

@@ -25,7 +25,6 @@
 #include <miniz.h>
 
 namespace dream::rom {
-namespace {
 
 namespace fs = std::filesystem;
 
@@ -44,6 +43,8 @@ fs::path executable_dir(const char* argv0) {
     }
     return fs::current_path(ec);
 }
+
+namespace {
 
 std::string to_lower_ascii(std::string_view s) {
     std::string out(s);

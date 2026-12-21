@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "dream/runtime/i18n.h"
+#include "dream/log.h"
 
 #include "boot/arcade_settings.h"
 #include "boot/boot_video.h"
@@ -259,6 +260,7 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
                            process_video(state.paused.load() ? 16 : 50) != Status::Closed) {
                     }
                 } catch (const std::exception& error) {
+                    DREAM_LOG_ERROR(Video, "Graphics worker failed");
                     std::fprintf(stderr, "graphics thread: %s\n", error.what());
                     video_failed = true;
                     request_close();
@@ -424,6 +426,7 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
             }
         }
     } catch (const std::exception& e) {
+        DREAM_LOG_ERROR(Video, "Window event loop failed");
         std::fprintf(stderr, "window thread: %s\n", e.what());
         video_failed = true;
         request_close();

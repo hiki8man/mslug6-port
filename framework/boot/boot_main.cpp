@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "dream/log.h"
 #include "dream/runtime/sh4/abi.h"
 
 #include "boot/boot.h"
@@ -70,16 +71,21 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
     const PatchOptions patch_options{cfg.id, cfg.atomiswave.has_value(), opt.accurate_load,
                                      opt.window_mode && !opt.writeback};
     if (!patches.configure(settings_path, profile_dir, patch_options, err)) {
+        DREAM_LOG_ERROR(Game, "Patch configuration failed");
         std::fprintf(stderr, "%s\n", err.c_str());
         return 2;
     }
     if (game.set_native)
         game.set_native(!opt.no_native);
 
+    DREAM_LOG_INFO(Game, "Boot window=%d native=%d accurate_load=%d", opt.window_mode,
+                   !opt.no_native, opt.accurate_load);
     BootMachine machine;
     if (!machine.init(opt, cfg, patches, game, session.atomiswave, session.rtc_seconds,
-                      session.prior_frames))
+                      session.prior_frames)) {
+        DREAM_LOG_ERROR(AW, "Board initialization failed");
         return 2;
+    }
 
     install_capture_tags(machine, game, opt);
     ExecutionLog execution;
@@ -106,6 +112,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
         return 2;
 
     if (!dream::sh4::find_function(cfg.entry)) {
+        DREAM_LOG_ERROR(CPU, "No translated entry at 0x%08x", cfg.entry);
         std::fprintf(stderr, "no translated function at entry 0x%08x\n", cfg.entry);
         return 2;
     }
@@ -158,6 +165,8 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
     if (opt.stop_on_ta && !machine.reached_ta && rc == 0)
         rc = 1;
     if (guest.soft_reset && rc == 0) {
+        DREAM_LOG_INFO(AW, "Restart requested after %llu VBlanks",
+                       static_cast<unsigned long long>(machine.sys.spg.frames()));
         session.rtc_seconds = machine.aica_rtc->seconds();
         session.prior_frames += machine.sys.spg.frames();
         session.prior_cycles += machine.sys.ctx.cycles;
@@ -171,10 +180,13 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
 }  // namespace
 
 int dream::boot::run_game(int argc, char** argv, const GameProfile& game) {
+    log::Session logging;
     BootSession session;
     for (;;) {
         session.restart = false;
         const int rc = run_board(argc, argv, game, session);
+        if (rc)
+            DREAM_LOG_ERROR(Core, "Boot stopped code=%d", rc);
         if (!session.restart || rc != 0)
             return rc;
 #ifdef DREAM_WITH_RENDERER
@@ -189,6 +201,7 @@ int dream::boot::run_game(int argc, char** argv, const GameProfile& game) {
                 if (!play(session.window, argv[0], game))
                     return 0;
             } catch (const std::exception& e) {
+                DREAM_LOG_ERROR(Netplay, "P2P session failed, returning to offline mode");
                 std::fprintf(stderr, "P2P: %s\n", e.what());
                 render::Window::show_error("P2P", e.what());
             }

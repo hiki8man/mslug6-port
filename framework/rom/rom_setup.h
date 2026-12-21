@@ -9,6 +9,8 @@
 
 namespace dream::rom {
 
+std::filesystem::path executable_dir(const char* argv0);
+
 struct ChipSpec : aw::CartChip {
     std::uint32_t expected_crc;
 };

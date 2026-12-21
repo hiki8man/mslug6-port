@@ -1,4 +1,5 @@
 #include "input/device_manager.h"
+#include "dream/log.h"
 
 #include <algorithm>
 #include <array>
@@ -200,8 +201,10 @@ void DeviceManager::refresh() {
                         [&](const auto& d) { return d->info.instance == id; }))
             continue;
         auto d = std::make_unique<Device>();
-        if (!d->open(id))
+        if (!d->open(id)) {
+            DREAM_LOG_WARN(Input, "Unable to open controller");
             continue;
+        }
         const auto base = fingerprint(d->joystick);
         d->info.key = base;
         for (unsigned n = 2; find(d->info.key); ++n) d->info.key = base + "_" + std::to_string(n);
@@ -219,6 +222,7 @@ void DeviceManager::refresh() {
             button_labels(d->info, d->pad);
         devices_.push_back(d->info);
     }
+    DREAM_LOG_INFO(Input, "Controllers available=%zu", devices_.size());
 }
 
 void DeviceManager::update() {

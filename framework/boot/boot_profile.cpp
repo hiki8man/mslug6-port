@@ -5,27 +5,50 @@
 #include <utility>
 
 #include "boot/boot.h"
+#include "dream/log_settings.h"
 #include "rom/rom_setup.h"
 
 namespace dream::boot {
 
+// Both boot entry points pass through here, including a directly started lobby.
+// Reboots and matches retain the original file and never reconfigure live workers.
+static void start_logging(const char* argv0, const GameProfile& game,
+                          const std::filesystem::path& settings = {}) noexcept {
+    if (log::started())
+        return;
+    try {
+        const auto dir = rom::executable_dir(argv0);
+        if (dir.empty())
+            return;
+        const auto config = settings.empty() ? dir / "data" / "config.toml" : settings;
+        log::start(dir / "logs", log::read_settings(config), game.title);
+    } catch (...) {
+        // A missing or unwritable diagnostics directory is nonfatal.
+    }
+}
+
 ParseResult load_boot_profile(const char* argv0, const GameProfile& game, BootOptions& opt,
                               BootProfile& profile) {
+    const bool portable = opt.config.empty();
+    if (portable)
+        start_logging(argv0, game);
     if (!game.cartridge || !game.embedded_config || game.cart.empty()) {
+        DREAM_LOG_ERROR(AW, "Missing linked cartridge profile");
         std::fprintf(stderr, "atomiswave: missing linked cartridge profile\n");
         return ParseResult::Error;
     }
     auto& cfg = profile.config;
     std::string error;
-    const bool portable = opt.config.empty();
     // The compiled program fixes its memory map. A developer config may relocate files
     // or change operator options, but it cannot change the addresses in emitted code.
     translator::GameConfig linked;
     if (!translator::parse_game_config(game.embedded_config, {}, linked, error)) {
+        DREAM_LOG_ERROR(AW, "Invalid embedded game profile");
         std::fprintf(stderr, "invalid embedded game profile: %s\n", error.c_str());
         return ParseResult::Error;
     }
     if (linked.id != game.id || !linked.atomiswave) {
+        DREAM_LOG_ERROR(AW, "Incompatible embedded profile");
         std::fprintf(stderr, "atomiswave: incompatible embedded profile: %s\n", linked.id.c_str());
         return ParseResult::Error;
     }
@@ -54,6 +77,7 @@ ParseResult load_boot_profile(const char* argv0, const GameProfile& game, BootOp
     if (portable) {
         auto& data = profile.profile_dir;
         if (!rom::prepare(argv0, *game.cartridge, data)) {
+            DREAM_LOG_WARN(AW, "Cartridge preparation cancelled or incomplete");
 #ifdef DREAM_WITH_RENDERER
             return ParseResult::ExitOk;  // User closed the cartridge prompt.
 #else
@@ -75,6 +99,9 @@ ParseResult load_boot_profile(const char* argv0, const GameProfile& game, BootOp
 #endif
     // Source builds keep writable state under local/. Packages keep it under data/.
     profile.settings_path = board.cart_dir.parent_path() / "config.toml";
+    if (!portable)
+        start_logging(argv0, game, profile.settings_path);
+    DREAM_LOG_INFO(AW, "Cartridge configured source=%s", portable ? "portable" : "developer");
     return ParseResult::Ok;
 }
 

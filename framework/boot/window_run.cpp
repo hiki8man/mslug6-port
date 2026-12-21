@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "dream/runtime/i18n.h"
+#include "dream/log.h"
 
 #include "boot/boot.h"
 #include "boot/boot_cli.h"
@@ -60,6 +61,7 @@ bool WindowRun::open(const BootProfile& profile) {
     live = open_renderer(make_live, title, patches,
                          {session.renderer_override, opt.scale_steps, opt.validation}, failures);
     if (!live) {
+        DREAM_LOG_ERROR(Video, "No usable renderer");
         std::fprintf(stderr, "window: no available renderer\n");
         // Windowed builds have no console. Keep bounded diagnostic runs unattended.
         if (!opt.max_frames && !opt.max_seconds && !opt.stop_on_ta)
@@ -118,16 +120,20 @@ void WindowRun::run(GuestRun& guest, std::uint32_t entry) {
         const auto completed = store->poll();
         if (completed.result == SlotResult::None)
             break;
-        if (completed.result == SlotResult::Failed || completed.result == SlotResult::UpgradeFailed)
+        if (completed.result == SlotResult::Failed || completed.result == SlotResult::UpgradeFailed) {
+            DREAM_LOG_WARN(State, "Pending write failed slot=%u", completed.number);
             std::fprintf(stderr, "state: write failed for %s %u\n",
                          completed.number ? "slot" : "selection", completed.number);
+        }
     }
     if (result == WindowExit::Lobby) {
+        DREAM_LOG_INFO(Core, "Switching to P2P");
         guest.soft_reset = true;
         guest.stop = "starting P2P match";
     } else if (result == WindowExit::Restart || result == WindowExit::RestartRenderer) {
         guest.soft_reset = true;
         restart_renderer = result == WindowExit::RestartRenderer;
+        DREAM_LOG_INFO(Core, "Restart reason=%s", restart_renderer ? "renderer" : "menu");
         guest.stop = restart_renderer ? "renderer switch" : "menu restart";
     } else if (guest.soft_reset && result == WindowExit::Closed) {
         guest.soft_reset = false;
@@ -168,6 +174,13 @@ void WindowRun::report_timing() {
 
 void WindowRun::close() {
     const auto counts = live->texture_counts();
+    DREAM_LOG_INFO(Video,
+                   "Offline draws=%llu presented=%llu skipped_draws=%llu skipped_presents=%llu "
+                   "textures=%u failed=%u",
+                   static_cast<unsigned long long>(live->rendered),
+                   static_cast<unsigned long long>(live->presented),
+                   static_cast<unsigned long long>(video.skipped_renders),
+                   static_cast<unsigned long long>(video.skipped_presents), counts.decoded, counts.failed);
     std::printf(
         "window: %llu frames drawn (%llu with a background plane), %llu presented (%llu "
         "decoded from video memory), %llu written back, %llu rendered to texture; textures %u "

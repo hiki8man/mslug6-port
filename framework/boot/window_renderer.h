@@ -6,6 +6,7 @@
 #include <string>
 
 #include "boot/boot_video.h"
+#include "dream/log.h"
 
 namespace dream::boot {
 
@@ -36,10 +37,13 @@ std::unique_ptr<Live> open_renderer(Factory make_live, const std::string& title,
             const auto requested =
                 preferred == render::Backend::Automatic ? render::kDefaultBackend : preferred;
             live->imgui.set_active_backend(backend, backend != requested);
+            DREAM_LOG_INFO(Video, "Renderer=%s fallback=%d", render::backend_name(backend),
+                           backend != requested);
             std::printf("renderer: %s%s\n", render::backend_name(backend),
                         backend != requested ? " (fallback)" : "");
             return live;
         }
+        DREAM_LOG_WARN(Video, "Renderer unavailable: %s", render::backend_name(backend));
         std::fprintf(stderr, "%s unavailable: %s\n", render::backend_name(backend),
                      live->error.c_str());
         failures += std::string(render::backend_name(backend)) + ": " + live->error + "\n";

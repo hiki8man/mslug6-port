@@ -6,9 +6,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 #include <utility>
 
 #include "dream/render/background.h"
+#include "dream/log.h"
 #include "dream/render/texture.h"
 
 namespace dream::boot {
@@ -282,6 +284,11 @@ void Live::show_slot_notice(SlotNotice notice, unsigned number) {
         default:
             return;
     }
+    const std::string_view key = notice_key_;
+    if (key.ends_with("failed") || notice == SlotNotice::Incompatible)
+        DREAM_LOG_WARN(State, "%s slot=%u", notice_key_, number);
+    else
+        DREAM_LOG_INFO(State, "%s slot=%u", notice_key_, number);
     notice_slot_ = number;
     notice_until_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
 }

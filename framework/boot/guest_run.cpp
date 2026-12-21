@@ -5,6 +5,7 @@
 #include <exception>
 #include <utility>
 
+#include "dream/log.h"
 #include "dream/runtime/sh4/abi.h"
 #ifdef DREAM_DEV_INTERPRETER
 #include "dream/runtime/devinterp/interpreter.h"
@@ -73,11 +74,14 @@ void GuestRun::execute(BootMachine& machine, [[maybe_unused]] const BootOptions&
     } catch (const StopRun& s) {
         stop = s.why;
     } catch (const std::exception& e) {
+        DREAM_LOG_ERROR(CPU, "Guest fault pc=0x%08x frame=%llu", machine.sys.ctx.pc,
+                        static_cast<unsigned long long>(machine.sys.spg.frames()));
         stop = "fault";
         std::fprintf(stderr, "fault: %s (hooks at fault: %p, system: %p)\n", e.what(),
                      static_cast<void*>(dream::sh4::hooks()), static_cast<void*>(&machine.sys));
         rc = 1;
     } catch (...) {
+        DREAM_LOG_ERROR(CPU, "Unexpected guest exception pc=0x%08x", machine.sys.ctx.pc);
         stop = "unexpected guest exception";
         rc = 1;
     }
