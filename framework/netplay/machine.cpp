@@ -6,6 +6,7 @@
 #include <string_view>
 #include <utility>
 
+#include "dream/runtime/fenv.h"
 #include "dream/runtime/sh4/dispatch.h"
 
 #include "boot/boot.h"
@@ -15,8 +16,29 @@
 #include "boot/memory_slot.h"
 #include "netplay/session_profile.h"
 #include <windows.h>
+#ifdef _M_IX86
+#include <immintrin.h>
+#endif
 
 namespace dream::netplay {
+namespace {
+#ifdef _M_IX86
+// XP does not support FIBER_FLAG_FLOAT_SWITCH. Each fiber keeps its own
+// x87 and SSE context on its stack, including the SH-4 rounding mode.
+constexpr DWORD fiber_flags = 0;
+__declspec(noinline) void switch_fiber(void* target) {
+    alignas(16) unsigned char state[512];
+    _fxsave(state);
+    SwitchToFiber(target);
+    _fxrstor(state);
+}
+#else
+constexpr DWORD fiber_flags = FIBER_FLAG_FLOAT_SWITCH;
+void switch_fiber(void* target) {
+    SwitchToFiber(target);
+}
+#endif
+}  // namespace
 
 SessionProfile::SessionProfile(const char* executable, const boot::GameProfile& g,
                                const std::string& config, Adapter adapter)
@@ -78,7 +100,7 @@ struct Machine::Impl {
         if (fiber) {
             if (!finished) {
                 stopping = true;
-                SwitchToFiber(fiber);
+                switch_fiber(fiber);
             }
             DeleteFiber(fiber);
             patches.on_run_stopped(machine.sys);
@@ -91,12 +113,12 @@ struct Machine::Impl {
         auto& self = *static_cast<Impl*>(ptr);
         self.guest.execute(self.machine, self.options, self.entry);
         self.finished = true;
-        SwitchToFiber(self.host);
+        switch_fiber(self.host);
     }
     void resume(std::uint64_t expected) {
         if (!fiber || finished)
             throw std::logic_error("guest is not active");
-        SwitchToFiber(fiber);
+        switch_fiber(fiber);
         if (finished)
             throw std::runtime_error(guest.stop);
         if (latched != expected) {
@@ -149,7 +171,10 @@ struct Machine::Impl {
                 throw std::runtime_error("nested rollback dispatch");
             pending = false;
             resume_pc = &pc;
-            SwitchToFiber(host);
+            switch_fiber(host);
+            // A restore ran on the host stack while this fiber was suspended.
+            // Its saved FP mode may still belong to the discarded future.
+            fenv::apply(fenv::from_fpscr(machine.sys.ctx.fpscr));
             if (stopping)
                 throw boot::StopRun{"rollback session finished"};
         };
@@ -200,10 +225,14 @@ void Machine::start(const Boot& args) {
     p.input_log = std::move(p.machine.replayed);
     p.entry = cfg.entry;
     p.bind();
-    p.host = ConvertThreadToFiberEx(nullptr, FIBER_FLAG_FLOAT_SWITCH);
+#ifdef _M_IX86
+    p.host = ConvertThreadToFiber(nullptr);
+#else
+    p.host = ConvertThreadToFiberEx(nullptr, fiber_flags);
+#endif
     if (!p.host)
         throw std::runtime_error("cannot convert guest thread to fiber");
-    p.fiber = CreateFiberEx(65536, 16u << 20, FIBER_FLAG_FLOAT_SWITCH, Impl::execute, &p);
+    p.fiber = CreateFiberEx(65536, 16u << 20, fiber_flags, Impl::execute, &p);
     if (!p.fiber)
         throw std::runtime_error("cannot create guest fiber");
     p.resume(args.first - 1);
@@ -251,7 +280,8 @@ Checkpoint::Image Machine::capture(Checkpoint::Scope scope, StepInfo* step) {
     auto& p = *impl_;
     if (!Memory::is_fast_ram(*p.resume_pc) || (*p.resume_pc & 1))
         throw std::runtime_error("invalid guest resume PC at VBlank " + std::to_string(p.latched));
-    boot::MemorySlot slot(p.machine, *p.board, p.patches, p.game, *p.resume_pc, {}, scope);
+    boot::MemorySlot slot(p.machine, *p.board, p.patches, p.game, *p.resume_pc, {}, scope,
+                          boot::MemorySlot::Layout::Netplay);
     if (step) {
         *step = {p.input, p.output, {}, slot.button_offsets()};
         if (!p.sink || p.sink->can_reuse(p.output)) {
@@ -264,7 +294,7 @@ Checkpoint::Image Machine::capture(Checkpoint::Scope scope, StepInfo* step) {
 void Machine::restore(Checkpoint::Image devices, Checkpoint::Scope scope) {
     auto& p = *impl_;
     boot::MemorySlot(p.machine, *p.board, p.patches, p.game, *p.resume_pc, std::move(devices),
-                     scope)
+                     scope, boot::MemorySlot::Layout::Netplay)
         .restore(*p.resume_pc);
 }
 

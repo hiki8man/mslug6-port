@@ -40,7 +40,7 @@ std::uint64_t MemorySlot::identity(const GameProfile& game) {
 
 MemorySlot::MemorySlot(BootMachine& m, aw::Machine& board, Patches& patches,
                        const GameProfile& game, std::uint32_t next_pc, Checkpoint::Image source,
-                       Checkpoint::Scope scope)
+                       Checkpoint::Scope scope, Layout layout)
     : state_(std::move(source), scope == Checkpoint::Scope::Full ? 36u << 20 : 3u << 20, scope),
       next_pc_(state_.value(next_pc)) {
     state_.require((next_pc_ & 1u) == 0 && Memory::is_fast_ram(next_pc_));
@@ -63,7 +63,16 @@ MemorySlot::MemorySlot(BootMachine& m, aw::Machine& board, Patches& patches,
         const auto first = state_.image()->size() + offsetof(Pad, buttons);
         button_offsets_ = {first, first + sizeof(Pad)};
     }
-    state_.keep(m.pad_ptr->state, m.pad_b_ptr->state, m.replay_next);
+    state_.keep(m.pad_ptr->state, m.pad_b_ptr->state);
+    // Match the original x64 peer format without changing existing local saves.
+    if (layout == Layout::Netplay) {
+        const auto next = state_.value(std::uint64_t{m.replay_next});
+        if constexpr (sizeof(std::size_t) < sizeof(next))
+            state_.require(next <= SIZE_MAX);
+        state_.remember(m.replay_next, static_cast<std::size_t>(next));
+    } else {
+        state_.keep(m.replay_next);
+    }
     m.aica.capture(state_);
     m.aica_rtc->capture(state_);
     board.capture(state_);

@@ -57,6 +57,7 @@ def check(path, xp):
     }
     if xp:
         blocked.update({
+            "inet_pton", "inet_ntop", "InetPtonW", "InetNtopW", "ConvertThreadToFiberEx",
             "InitializeCriticalSectionEx", "CreateEventExW", "GetTickCount64", "FlsAlloc",
             "FlsFree", "FlsGetValue", "FlsSetValue", "CreateWaitableTimerExW", "SetWaitableTimerEx",
             "GetFileInformationByHandleEx", "SetFileInformationByHandle", "GetLocaleInfoEx",

@@ -30,13 +30,13 @@ endif()
 # Enable P2P in the Windows release and DX11 configurations. Leave the
 # generic, optional Vulkan probe usable without a desktop SDK.
 set(_netplay_default OFF)
-if(WIN32 AND MSVC AND MSVC_CXX_ARCHITECTURE_ID STREQUAL "x64" AND DREAM_RENDERER
-    AND (DREAM_VULKAN_DX11 OR DREAM_DX11))
+if(WIN32 AND MSVC AND MSVC_CXX_ARCHITECTURE_ID MATCHES "^(x64|X86)$" AND DREAM_RENDERER
+    AND (DREAM_VULKAN_DX11 OR DREAM_DX11 OR DREAM_WINDOWS_COMPAT STREQUAL "xp"))
   set(_netplay_default ON)
 endif()
 option(DREAM_NETPLAY "Build rollback diagnostics and P2P play for supported games" ${_netplay_default})
-if(DREAM_NETPLAY AND (NOT WIN32 OR NOT MSVC OR NOT MSVC_CXX_ARCHITECTURE_ID STREQUAL "x64"))
-  message(FATAL_ERROR "DREAM_NETPLAY requires Windows x64 MSVC")
+if(DREAM_NETPLAY AND (NOT WIN32 OR NOT MSVC OR NOT MSVC_CXX_ARCHITECTURE_ID MATCHES "^(x64|X86)$"))
+  message(FATAL_ERROR "DREAM_NETPLAY requires Windows x64 or x86 MSVC")
 endif()
 if(DREAM_NETPLAY AND DREAM_WIN32_GUI AND NOT DREAM_RENDERER)
   message(FATAL_ERROR "The headless netplay driver requires a console entry point")

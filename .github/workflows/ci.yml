@@ -20,6 +20,7 @@ jobs:
           - { os: windows-latest, name: windows-x64, devinterp: "OFF", renderer: "OFF", cmake_args: "-A x64" }
           - { os: windows-latest, name: netplay-headless, devinterp: "OFF", renderer: "OFF", cmake_args: "-A x64 -DDREAM_NETPLAY=ON" }
           - { os: windows-latest, name: netplay-dx11, devinterp: "OFF", renderer: "ON", cmake_args: "-A x64 -DDREAM_DX11=ON -DDREAM_WIN32_GUI=ON" }
+          - { os: windows-latest, name: netplay-x86, devinterp: "OFF", renderer: "OFF", cmake_args: "-A Win32 -DDREAM_WINDOWS_COMPAT=xp -DDREAM_NETPLAY=ON" }
           - { os: windows-latest, name: windows-x86, devinterp: "OFF", renderer: "OFF", cmake_args: "-A Win32 -DDREAM_WINDOWS_COMPAT=xp" }
     steps:
       - uses: actions/checkout@v4
@@ -80,6 +81,10 @@ jobs:
       - name: Check x86 architecture and XP imports
         if: matrix.name == 'windows-x86'
         run: python tools/check_windows_imports.py xp build/translator/Release/dream-translate.exe
+
+      - name: Check x86 rollback test imports
+        if: matrix.name == 'netplay-x86'
+        run: python tools/check_windows_imports.py xp build/framework/netplay/Release/dream_netplay_tests.exe
 
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure --timeout 300

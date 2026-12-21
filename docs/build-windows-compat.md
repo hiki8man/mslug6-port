@@ -62,6 +62,11 @@ cmake --build build-xp --target mslug6_boot --parallel 4
 pwsh -File tools/package_release.ps1 -BuildDir build-xp -OutDir dist/MetalSlug6-x86-release
 ```
 
+The x86 window includes [P2P play](netplay.md#build-the-game-with-p2p-play)
+by default. Pass `-DDREAM_NETPLAY=ON` when reusing an older offline cache.
+To omit netplay, use `-DDREAM_NETPLAY=OFF`. Keep the XP-compatible SDL3 DLL
+next to both executables if you also build the `mslug6_lan` test driver.
+
 The build copies the matching SDL3 DLL next to the executable and checks both files for
 machine type, subsystem version and known incompatible direct imports. Run the check
 again if you replace a DLL. Use `win7` instead of `xp` for the x64 package.
@@ -72,7 +77,7 @@ python tools/check_windows_imports.py xp build-xp/game/mslug6_boot.exe build-xp/
 
 The check covers known loader regressions. Test the packaged application on the target OS
 with the vendor's graphics driver. Check automatic selection, the Tab menu, audio, window
-resize and recovery after switching applications. Force traditional D3D9 with
+resize and recovery after switching applications. For P2P, test both room roles and a loading transition. Force traditional D3D9 with
 `--dx9classic`. The existing `--dx9` and `--dx9ex` options still select 9Ex first.
 Keep each package with its own SDL3 DLL. The packager reads `game/profile/project.json` in
 the build directory and refuses to overwrite a nonempty destination. The example uses a fresh

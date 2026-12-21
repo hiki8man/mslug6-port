@@ -1,9 +1,10 @@
 # P2P netplay
 
-The Windows x64 package starts in single-player mode. Open **Tab → P2P Play** in `mslug6_boot.exe` to [host or join a match](#play-from-the-lobby)
+Both Windows packages start in single-player mode. An x86 host can play with an x64 guest and vice versa. Open **Tab → P2P Play** in `mslug6_boot.exe` to [host or join a match](#play-from-the-lobby)
 in the same window. The game uses the [pinned GekkoNet sources](../third_party/GekkoNet/UPSTREAM.txt)
 and direct IPv4 UDP. Each player keeps the renderer active in their own window.
-The x64 package supports Direct3D 11, Vulkan, Direct3D 9Ex and OpenGL.
+Both packages support Direct3D 11, Direct3D 9Ex and OpenGL. The x64 package
+also supports Vulkan and the x86 package includes traditional Direct3D 9.
 
 ## Port registration
 
@@ -23,10 +24,14 @@ runahead resumes at each load exit. These markers keep the protocol 2 values.
 
 ## Build the game with P2P play
 
-The [x64 Windows build](../README.md#windows)
+The [x64 Windows build](../README.md#windows), [x86 Windows build](build-windows-compat.md#build-the-x86-launcher)
 and the DX11-only configuration enable `DREAM_NETPLAY` by default in new MSVC build
 directories. Use `-DDREAM_NETPLAY=ON` for an older cache, or
 `-DDREAM_NETPLAY=OFF` for offline play. Headless tests require explicit opt-in.
+Use a separate build directory and matching SDL3 DLL for each architecture.
+Local F7/F8 save states remain specific to their architecture. Peers exchange
+inputs and checksums and rebuild their own state. The replay cursor uses a
+fixed 64-bit field in netplay checkpoints on both builds.
 
 For the DX11-only example below, use an x64 Developer PowerShell for Visual Studio with MSVC, CMake, Ninja,
 Python 3.11 or newer and the Windows SDK's `fxc`. Prepare your own legally
@@ -527,7 +532,7 @@ or filter can remain local only if it leaves guest-visible state unchanged.
 
 ## Integration milestones and acceptance
 
-1. **Reproducible build.** Build both x64 netplay targets from a clean checkout
+1. **Reproducible build.** Build the x86 and x64 netplay targets from a clean checkout
    and independently prepared game data. Remove dependencies on external
    worktrees, generated probe files and archived objects. Keep the existing
    offline Windows x64, x86 and Linux configurations building.
@@ -555,7 +560,8 @@ or filter can remain local only if it leaves guest-visible state unchanged.
    unchanged personal save contents and modification times during P2P play.
    Exclude the offline board's normal save when starting the first match.
 
-Start with Windows x64. The prototype uses Windows fibers and x64 SSE4.2 CRC
-instructions. Check CPU support before enabling that path. Validate the
-project's [Windows compatibility targets](build-windows-compat.md) separately
-and keep x86 offline until the CRC path and cross-build determinism are tested.
+Validate the project's [Windows compatibility targets](build-windows-compat.md)
+separately. The x86 runtime saves the x87 and SSE state around fiber switches
+because [Windows XP lacks the floating-point switch flag](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createfiberex).
+After restoring a checkpoint, execution resumes with the guest FPSCR mode.
+Peer checksums use integer operations and require no SSE4.2 CRC instructions.
