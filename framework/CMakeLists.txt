@@ -5,6 +5,7 @@ else()
   find_package(SDL3 QUIET CONFIG GLOBAL)
 endif()
 
+add_subdirectory(log)
 add_subdirectory(runtime)
 add_subdirectory(native)
 if(DREAM_RENDERER AND SDL3_FOUND)

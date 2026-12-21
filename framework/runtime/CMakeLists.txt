@@ -32,7 +32,7 @@ add_library(dream_runtime STATIC
 target_include_directories(dream_runtime PUBLIC include)
 # libchdr (BSD-3, third_party) for CHD disc images; the static target avoids a runtime DLL search.
 target_include_directories(dream_runtime SYSTEM PUBLIC ${DREAM_ROOT}/third_party/libchdr/include)
-target_link_libraries(dream_runtime PUBLIC chdr-static PRIVATE dream::toml)
+target_link_libraries(dream_runtime PUBLIC chdr-static dream::log PRIVATE dream::toml)
 dream_target_defaults(dream_runtime)
 if(DREAM_NETPLAY)
   target_compile_definitions(dream_runtime PUBLIC DREAM_NETPLAY=1)
