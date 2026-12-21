@@ -21,6 +21,7 @@ BootDebug::~BootDebug() {
 bool BootDebug::install(dream::System& sys, const BootOptions& opt, std::uint64_t prior_frames,
                         std::uint64_t prior_cycles, bool is_restart) {
     stop_on_unmapped = std::getenv("DREAM_STOP_ON_UNMAPPED") != nullptr;
+    sys.memory.spin_skip = opt.spin_skip;
     unmapped_reported = false;
 
     if (stop_on_unmapped) {
@@ -231,6 +232,9 @@ void BootDebug::finish(dream::System& sys, const BootOptions& opt, std::uint64_t
         std::printf("wrote %s: %llu writes hashed\n", opt.write_hash.c_str(),
                     static_cast<unsigned long long>(sys.memory.writes_hashed));
     }
+    if (opt.spin_skip)
+        std::printf("RAM polling: %llu complete trips skipped\n",
+                    static_cast<unsigned long long>(sys.memory.skipped_rounds));
     if (log_file) {
         std::fclose(log_file);
         log_file = nullptr;

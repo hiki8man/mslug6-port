@@ -960,10 +960,135 @@ private:
         return "call_indirect(c, m, " + hexu(target) + ");";
     }
 
-    std::string irq_check_if_backedge(std::uint32_t target, std::uint32_t pc) const {
+    // Recognise a single-block load, T-bit test, conditional back edge.
+    // The address must survive the load and the slot must have no side effects.
+    // After one taken trip all subsequent trips leave the same register values.
+    std::string ram_poll(std::uint32_t target, std::uint32_t pc) const {
+        if (!opt_.irq_checks || pc < target || pc - target != 4 ||
+            current_block_start(pc) != target)
+            return {};
+        const auto branch = at(pc).op;
+        if (!is_conditional_branch(branch) ||
+            (sh4::has_delay_slot(branch) && at(pc + 2).op != Op::NOP))
+            return {};
+        const auto load = at(target);
+        const auto test = at(target + 2);
+        if (load.n == load.m)
+            return {};
+        unsigned width = 0;
+        switch (load.op) {
+            case Op::MOV_B_L:
+                width = 1;
+                break;
+            case Op::MOV_W_L:
+                width = 2;
+                break;
+            case Op::MOV_L_L:
+                width = 4;
+                break;
+            default:
+                return {};
+        }
+        switch (test.op) {
+            case Op::CMP_PZ:
+            case Op::CMP_PL:
+                if (test.n != load.n)
+                    return {};
+                break;
+            case Op::TST_I:
+            case Op::CMP_EQ_I:
+                if (load.n != 0)
+                    return {};
+                break;
+            case Op::TST:
+            case Op::CMP_EQ:
+            case Op::CMP_GT:
+            case Op::CMP_GE:
+            case Op::CMP_HI:
+            case Op::CMP_HS:
+                if (test.n != load.n && test.m != load.n)
+                    return {};
+                break;
+            default:
+                return {};
+        }
+        return "skip_ram_poll(c, m, " + R(load.m) + ", " + std::to_string(width) + "); ";
+    }
+
+    // Follow one bounded, read-only path to an unconditional back edge. Replay
+    // its conditions on a copy before skipping. All taken branches must have
+    // the exact cost charged by emit_instruction / emit_delayed below.
+    std::string poll_path(std::uint32_t head, std::uint32_t back) {
+        if (at(back).op != Op::BRA || at(back + 2).op != Op::NOP || !blocks_.count(head))
+            return {};
+        unsigned budget = 64;
+        auto walk = [&](auto& self, std::uint32_t pc, unsigned cost,
+                        std::string body) -> std::string {
+            if (pc > back || cost > 20 || !budget)
+                return {};
+            --budget;
+            if (pc == back) {
+                if (body.find("ram.read") == std::string::npos)
+                    return {};
+                return "skip_verified_poll(c, m, " + std::to_string(cost + 2) +
+                       ", [](Ctx& trial, PollReader& ram) { " + body + "return true; }); ";
+            }
+            const Instr ins = at(pc);
+            switch (ins.op) {
+                case Op::BRA: {
+                    const auto to = sh4::pcrel_target(ins, pc);
+                    if (to <= pc || !blocks_.count(to) || at(pc + 2).op != Op::NOP)
+                        return {};
+                    return self(self, to, cost + 2, std::move(body));
+                }
+                case Op::BT:
+                case Op::BF: {
+                    const auto to = sh4::pcrel_target(ins, pc);
+                    const bool bt = ins.op == Op::BT;
+                    const std::string yes = "if (!trial.t) { return false; } ";
+                    const std::string no = "if (trial.t) { return false; } ";
+                    if (to > pc && blocks_.count(to)) {
+                        auto path = self(self, to, cost + 2, body + (bt ? yes : no));
+                        if (!path.empty())
+                            return path;
+                    }
+                    return self(self, pc + 2, cost + 1, body + (bt ? no : yes));
+                }
+                case Op::MOV_I:
+                case Op::MOV_L_PCREL:
+                case Op::MOV_B_L:
+                case Op::MOV_W_L:
+                case Op::MOV_L_L:
+                case Op::MOV_B_L_R0:
+                case Op::MOV_W_L_R0:
+                case Op::MOV_L_L_R0:
+                case Op::MOV_L_L_DISP:
+                case Op::CMP_HS:
+                case Op::CMP_EQ:
+                case Op::TST:
+                case Op::NOP:
+                    break;
+                default:
+                    return {};
+            }
+            auto line = lower(pc, ins);
+            // A self-comparison can fold to a constant with a trailing comment.
+            if (const auto pos = line.find("//"); pos != std::string::npos)
+                line.erase(pos);
+            for (auto pos = line.find("c."); pos != std::string::npos; pos = line.find("c."))
+                line.replace(pos, 2, "trial.");
+            if (const auto pos = line.find("m.read"); pos != std::string::npos)
+                line.replace(pos, 1, "ram");
+            return self(self, pc + 2, cost + 1, body + line + " ");
+        };
+        return walk(walk, head, 0, {});
+    }
+
+    std::string irq_check_if_backedge(std::uint32_t target, std::uint32_t pc) {
         // Braced: GCC's -Wmisleading-indentation rejects `if (x) f(); goto L;` on one line.
         return (opt_.irq_checks && target <= pc)
-                   ? "if (c.cycles >= c.next_event) { c.pc = " + hexu(target) +
+                   ? ram_poll(target, pc) + poll_path(target, pc) +
+                         "if (c.cycles >= c.next_event) { c.pc = " + hexu(target) +
                          "; deliver_irq(c, m); } "
                    : "";
     }

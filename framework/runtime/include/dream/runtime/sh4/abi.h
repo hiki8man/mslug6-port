@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <utility>
 #include <vector>
 
@@ -89,6 +90,51 @@ void run_guest(Ctx& c, ::dream::Memory& m, GuestFn entry);
 
 // Exceptions and interrupts. Emitted code calls deliver_irq when `c.cycles >= c.next_event`.
 void deliver_irq(Ctx& c, ::dream::Memory& m);
+
+// The emitter proves the loop is idempotent and costs exactly four cycles
+// per taken trip. The actual last trip still crosses the ordinary IRQ poll.
+inline void skip_ram_poll(Ctx& c, ::dream::Memory& m, std::uint32_t addr, unsigned width) {
+    if (!m.spin_skip || c.next_event == UINT64_MAX || c.cycles >= c.next_event ||
+        !m.stable_poll_address(addr, width))
+        return;
+    const auto rounds = (c.next_event - c.cycles - 1) / 4;
+    c.cycles += rounds * 4;
+    m.skipped_rounds += rounds;
+}
+
+// A trial iteration can only read plain RAM. A rejected probe must not touch
+// a device, even when the trial branch takes a different path.
+struct PollReader {
+    ::dream::Memory& memory;
+    bool valid = true;
+    std::uint8_t read8(std::uint32_t a) {
+        valid = valid && memory.stable_poll_address(a, 1);
+        return valid ? memory.read8(a) : 0;
+    }
+    std::uint16_t read16(std::uint32_t a) {
+        valid = valid && memory.stable_poll_address(a, 2);
+        return valid ? memory.read16(a) : 0;
+    }
+    std::uint32_t read32(std::uint32_t a) {
+        valid = valid && memory.stable_poll_address(a, 4);
+        return valid ? memory.read32(a) : 0;
+    }
+};
+
+template <class Probe>
+inline void skip_verified_poll(Ctx& c, ::dream::Memory& m, unsigned cost, Probe prove) {
+    if (!m.spin_skip || c.next_event == UINT64_MAX || c.cycles >= c.next_event || !cost ||
+        c.next_event - c.cycles <= cost)
+        return;
+    Ctx trial = c;
+    PollReader ram{m};
+    if (!prove(trial, ram) || !ram.valid || trial.t != c.t ||
+        std::memcmp(trial.r, c.r, sizeof c.r) != 0)
+        return;
+    const auto rounds = (c.next_event - c.cycles - 1) / cost;
+    c.cycles += rounds * cost;
+    m.skipped_rounds += rounds;
+}
 void trapa(Ctx& c, ::dream::Memory& m, std::uint32_t imm);
 // Returns true when the RTE closes a delivered exception and resumes the interrupted context (the
 // emitted `return` then unwinds to the delivery point) and false when it is a jump: SR and PC are

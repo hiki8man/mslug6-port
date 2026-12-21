@@ -35,6 +35,7 @@ struct BootOptions {
     std::string capture_sequence;
     std::uint64_t trace_from = 0;
     std::uint64_t sequence_frame = 0;
+    bool spin_skip = true;
     std::string write_log;
     std::string replay_only;
 

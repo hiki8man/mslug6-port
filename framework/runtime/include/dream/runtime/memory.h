@@ -128,6 +128,13 @@ public:
     bool hash_writes = false;
     bool journaling = false;
 
+    // Host-only diagnostics. Neither field is an input to guest execution.
+    bool spin_skip = false;
+    std::uint64_t skipped_rounds = 0;
+    bool stable_poll_address(std::uint32_t addr, unsigned width) const noexcept {
+        return fast_ram_read_ && is_fast_ram(addr) && !journaling &&
+               (addr & 0xFFFFFFu) <= 0x1000000u - width;
+    }
 #ifdef DREAM_DEV_INTERPRETER
     struct ExecutionObserver {
         virtual void code(std::uint32_t pc, std::uint32_t end, bool interpreted) = 0;

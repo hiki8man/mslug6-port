@@ -1,7 +1,9 @@
 #include "netplay/machine.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 #include "dream/runtime/sh4/dispatch.h"
@@ -191,6 +193,8 @@ void Machine::start(const Boot& args) {
         p.game.set_native(true);
     if (!p.machine.init(p.options, cfg, p.patches, p.game, p.board, std::nullopt, 0))
         throw std::runtime_error("board initialization failed");
+    const auto* skip = std::getenv("DREAM_SPIN_SKIP");
+    p.machine.sys.memory.spin_skip = skip ? std::string_view(skip) != "0" : p.options.spin_skip;
     if (p.adapter.set_rules)
         p.adapter.set_rules(args.rules);
     p.input_log = std::move(p.machine.replayed);

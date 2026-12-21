@@ -95,6 +95,8 @@ void print_usage(const char* argv0, std::FILE* out) {
         "  --frame-trace FILE     compare CPU, memory, graphics and sound per VBlank\n"
         "  --trace-from N         first VBlank recorded by --frame-trace\n"
         "  --capture-sequence FILE --sequence-frame N  save ordered renders after VBlank N\n"
+        "  --spin-skip            skip verified main RAM polling loops (default)\n"
+        "  --no-spin-skip         execute every iteration for comparison\n"
         "  --write-hash FILE      a rolling hash of every guest write, one line per frame\n"
         "  --write-log FILE       every store in a window of the write sequence, with call sites\n"
         "  --write-log-range F:N  which window: N stores from the Fth\n"
@@ -234,6 +236,10 @@ ParseResult parse_boot_args(int argc, char** argv, BootOptions& opt) {
             opt.capture_sequence = argv[++i];
         else if (!std::strcmp(argv[i], "--sequence-frame") && i + 1 < argc)
             opt.sequence_frame = std::strtoull(argv[++i], nullptr, 0);
+        else if (!std::strcmp(argv[i], "--spin-skip"))
+            opt.spin_skip = true;
+        else if (!std::strcmp(argv[i], "--no-spin-skip"))
+            opt.spin_skip = false;
 #ifdef DREAM_DEV_INTERPRETER
         else if (!std::strcmp(argv[i], "--coverage") && i + 1 < argc)
             opt.coverage = argv[++i];

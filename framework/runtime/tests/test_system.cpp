@@ -1,12 +1,72 @@
 #include <vector>
 
 #include "dream/runtime/checkpoint.h"
+#include "dream/runtime/sh4/abi.h"
 #include "dream/runtime/sh4/ops.h"
 #include "dream/runtime/system.h"
 
 #include "doctest.h"
 
 using namespace dream;
+
+TEST_CASE("SH-4 RAM polling only skips stable complete trips before the deadline") {
+    BareMemory ram;
+    sh4::Ctx c{};
+    c.cycles = 12;
+    c.next_event = 32;
+    sh4::skip_ram_poll(c, ram, 0x8C000040u, 4);
+    CHECK(c.cycles == 12);
+    ram.spin_skip = true;
+    for (const auto addr : {0x005F6C18u, 0x00800000u, 0x8CFFFFFEu, 0x04000000u})
+        sh4::skip_ram_poll(c, ram, addr, 4);
+    CHECK(c.cycles == 12);
+    ram.journaling = true;
+    sh4::skip_ram_poll(c, ram, 0x8C000040u, 4);
+    CHECK(c.cycles == 12);
+    ram.journaling = false;
+    sh4::skip_ram_poll(c, ram, 0xAC000040u, 4);
+    CHECK(c.cycles == 28);
+    CHECK(ram.skipped_rounds == 4);
+    for (std::uint64_t deadline = 27; deadline < 78; ++deadline) {
+        c.cycles = 28;
+        c.next_event = deadline;
+        sh4::skip_ram_poll(c, ram, 0x0C000040u, 4);
+        CHECK(c.cycles == (deadline <= 28 ? 28 : (deadline - 1) / 4 * 4));
+    }
+    c.next_event = UINT64_MAX;
+    const auto before = c.cycles;
+    sh4::skip_ram_poll(c, ram, 0x8C000040u, 4);
+    CHECK(c.cycles == before);
+}
+
+TEST_CASE("SH-4 polling must repeat the same RAM-only path with unchanged GPRs and T") {
+    BareMemory ram;
+    ram.spin_skip = true;
+    sh4::Ctx c{};
+    c.cycles = 10;
+    c.next_event = 51;
+    auto step = [](sh4::Ctx& trial, sh4::PollReader& reader) {
+        trial.r[1] = reader.read32(trial.r[2]);
+        trial.t = trial.r[1] == 0;
+        return trial.t != 0;
+    };
+    c.r[2] = 0x8C000040u;
+    ram.write32(c.r[2], 0);
+    sh4::skip_verified_poll(c, ram, 14, step);
+    CHECK(c.cycles == 10);
+    c.t = 1;
+    c.r[1] = 1;
+    sh4::skip_verified_poll(c, ram, 14, step);
+    CHECK(c.cycles == 10);
+    c.r[1] = 0;
+    c.r[2] = 0x005F6C18u;
+    sh4::skip_verified_poll(c, ram, 14, step);
+    CHECK(c.cycles == 10);
+    c.r[2] = 0x8C000040u;
+    sh4::skip_verified_poll(c, ram, 14, step);
+    CHECK(c.cycles == 38);
+    CHECK(ram.skipped_rounds == 2);
+}
 
 TEST_CASE("scheduler: events run in deadline order and may re-arm") {
     sched::Scheduler s;
