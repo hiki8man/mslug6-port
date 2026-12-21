@@ -18,9 +18,6 @@ jobs:
           - { os: ubuntu-latest,  name: linux-x64,   devinterp: "OFF", renderer: "ON"  }
           - { os: ubuntu-latest,  name: linux-x64,   devinterp: "ON",  renderer: "OFF" }
           - { os: windows-latest, name: windows-x64, devinterp: "OFF", renderer: "OFF", cmake_args: "-A x64" }
-          - { os: windows-latest, name: netplay-headless, devinterp: "OFF", renderer: "OFF", cmake_args: "-A x64 -DDREAM_NETPLAY=ON" }
-          - { os: windows-latest, name: netplay-dx11, devinterp: "OFF", renderer: "ON", cmake_args: "-A x64 -DDREAM_DX11=ON -DDREAM_WIN32_GUI=ON" }
-          - { os: windows-latest, name: netplay-x86, devinterp: "OFF", renderer: "OFF", cmake_args: "-A Win32 -DDREAM_WINDOWS_COMPAT=xp -DDREAM_NETPLAY=ON" }
           - { os: windows-latest, name: windows-x86, devinterp: "OFF", renderer: "OFF", cmake_args: "-A Win32 -DDREAM_WINDOWS_COMPAT=xp" }
     steps:
       - uses: actions/checkout@v4
@@ -39,9 +36,58 @@ jobs:
           sudo apt-get install -y libvulkan-dev glslc libsdl3-dev || \
             sudo apt-get install -y libvulkan-dev glslc
 
-      - name: Install the x64 SDL3 SDK and locate the Windows shader compiler
-        if: matrix.name == 'netplay-dx11'
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          ${{ matrix.cmake_args }}
+          -DCMAKE_BUILD_TYPE=Release
+          -DDREAM_DEV_INTERPRETER=${{ matrix.devinterp }}
+          -DDREAM_RENDERER=${{ matrix.renderer }}
+          -DPython3_EXECUTABLE="${{ steps.py.outputs.python-path }}"
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      # The launcher requires a local cartridge dump. Check a binary linked
+      # with the same compatibility settings that is always available in CI.
+      - name: Check x86 architecture and XP imports
+        if: matrix.name == 'windows-x86'
+        run: python tools/check_windows_imports.py xp build/translator/Release/dream-translate.exe
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure --timeout 300
+
+  netplay:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
         shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v5
+        id: py
+        with:
+          python-version: "3.12"
+
+      - name: Test x64 headless
+        run: >-
+          ./.github/scripts/test-netplay.ps1 -BuildDir build-net-x64
+          -CMakeArgs @('-A', 'x64', '-DDREAM_NETPLAY=ON', '-DDREAM_RENDERER=OFF')
+
+      # Keep reporting independent configurations if an earlier test fails.
+      - name: Test x86 headless and check XP imports
+        if: ${{ !cancelled() && steps.py.outcome == 'success' }}
+        run: >-
+          ./.github/scripts/test-netplay.ps1 -BuildDir build-net-x86 -CheckXpImports
+          -CMakeArgs @('-A', 'Win32', '-DDREAM_WINDOWS_COMPAT=xp', '-DDREAM_NETPLAY=ON', '-DDREAM_RENDERER=OFF')
+
+      - name: Install the x64 SDL3 SDK and locate the Windows shader compiler
+        id: sdk
+        if: ${{ !cancelled() && steps.py.outcome == 'success' }}
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'SDL3-devel.zip'
           $sdk = Join-Path $env:RUNNER_TEMP 'sdl3'
@@ -57,37 +103,11 @@ jobs:
           "SDL3_DIR=$($config.DirectoryName)" >> $env:GITHUB_ENV
           $fxc.DirectoryName >> $env:GITHUB_PATH
 
-      - name: Configure
-        run: >
-          cmake -S . -B build
-          ${{ matrix.cmake_args }}
-          -DCMAKE_BUILD_TYPE=Release
-          -DDREAM_DEV_INTERPRETER=${{ matrix.devinterp }}
-          -DDREAM_RENDERER=${{ matrix.renderer }}
-          -DPython3_EXECUTABLE="${{ steps.py.outputs.python-path }}"
-
-      - name: Build
-        run: cmake --build build --config Release --parallel
-
-      - name: Check rollback test registration
-        if: startsWith(matrix.name, 'netplay-')
-        run: |
-          if (!(ctest --test-dir build -C Release -N | Select-String -SimpleMatch 'netplay.history')) {
-            throw 'Rollback tests were not registered'
-          }
-
-      # The launcher requires a local cartridge dump. Check a binary linked
-      # with the same compatibility settings that is always available in CI.
-      - name: Check x86 architecture and XP imports
-        if: matrix.name == 'windows-x86'
-        run: python tools/check_windows_imports.py xp build/translator/Release/dream-translate.exe
-
-      - name: Check x86 rollback test imports
-        if: matrix.name == 'netplay-x86'
-        run: python tools/check_windows_imports.py xp build/framework/netplay/Release/dream_netplay_tests.exe
-
-      - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure --timeout 300
+      - name: Test x64 DX11 window
+        if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
+        run: >-
+          ./.github/scripts/test-netplay.ps1 -BuildDir build-net-dx11
+          -CMakeArgs @('-A', 'x64', '-DDREAM_DX11=ON', '-DDREAM_WIN32_GUI=ON', '-DDREAM_RENDERER=ON')
 
   build-macos:
     name: macos-arm64 (dev interpreter OFF)
