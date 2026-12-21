@@ -445,14 +445,14 @@ bool valid_cartridge(const Cartridge& cart) {
         return !name.empty() && name != "." && name != ".." &&
                name.find_first_of("/\\:") == std::string_view::npos;
     };
-    if (cart.chips.empty() || cart.chips.front().offset != 0 || cart.chips.front().size % 2 != 0 ||
-        cart.payload_offset < 0x6C || !cart.payload_size ||
+    if (!cart.region().checked_extent(cart.chips) || cart.payload_offset < 0x6C ||
+        !cart.payload_size ||
         static_cast<std::uint64_t>(cart.payload_offset) + cart.payload_size >
-            cart.chips.front().size ||
+            cart.chips.front().visible_size() ||
         !basename(cart.payload_filename))
         return false;
     return std::ranges::all_of(cart.chips, [&](const ChipSpec& chip) {
-        return chip.size && chip.filename && basename(chip.filename) &&
+        return basename(chip.filename) &&
                to_lower_ascii(chip.filename) != to_lower_ascii(cart.payload_filename);
     });
 }

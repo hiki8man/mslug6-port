@@ -17,14 +17,44 @@ namespace dream::aw {
 struct CartChip {
     const char* filename;
     std::uint32_t offset;
-    std::uint32_t size;
+    std::uint32_t size;             // Full dump length, including any unmapped suffix.
+    std::uint32_t mapped_size = 0;  // Zero maps the entire file.
+
+    constexpr std::uint32_t visible_size() const noexcept {
+        return mapped_size ? mapped_size : size;
+    }
 };
 
-// Holds the raw chips at their board offsets. Empty regions read as zero.
+struct CartRegion {
+    std::uint32_t size = 0;  // Zero ends the region at the last mapped word.
+    std::uint8_t fill = 0;
+
+    // Both the package verifier and the board loader use the same mapping rules.
+    // A zero result indicates an invalid or empty layout.
+    template <typename Chip>
+    constexpr std::uint32_t checked_extent(std::span<const Chip> chips) const noexcept {
+        if (chips.empty() || chips.front().offset || chips.front().visible_size() < 0x5Cu ||
+            (size & 1u) || (fill != 0 && fill != 0xFF))
+            return 0;
+        const auto limit = size ? size : UINT32_MAX;
+        std::uint32_t end = 0;
+        for (const CartChip& chip : chips) {
+            const auto length = chip.visible_size();
+            if (!chip.filename || !length || length > chip.size ||
+                ((chip.offset | chip.size | length) & 1u) || chip.offset < end ||
+                chip.offset > limit || length > limit - chip.offset)
+                return 0;
+            end = chip.offset + length;
+        }
+        return size ? size : end;
+    }
+};
+
+// Only mapped bytes occupy memory. Empty slots inside the region return its fill word.
 class CartImage final {
 public:
-    bool load(const std::filesystem::path& dir, std::span<const CartChip> chips,
-              std::string& error);
+    bool load(const std::filesystem::path& dir, std::span<const CartChip> chips, std::string& error,
+              CartRegion region = {});
 
     std::uint16_t raw16(std::uint32_t byte_offset) const noexcept;
     std::uint32_t extent() const noexcept { return extent_; }
@@ -36,6 +66,7 @@ private:
     };
     std::vector<Chip> chips_;
     std::uint32_t extent_ = 0;
+    std::uint16_t fill_word_ = 0;
 };
 
 // The ROM board cipher takes a board word address and the cartridge key.

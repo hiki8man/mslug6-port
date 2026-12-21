@@ -78,12 +78,12 @@ bool Sram::save(const std::filesystem::path& path) const {
 std::unique_ptr<Machine> Machine::create(System& sys, const std::filesystem::path& cart_dir,
                                          const std::optional<std::filesystem::path>& flash_path,
                                          std::uint8_t key, std::span<const CartChip> chips,
-                                         std::string& error) {
+                                         std::string& error, CartRegion region) {
     std::unique_ptr<Machine> m(new Machine);
     m->key_ = key;
 
     m->cart_ = std::make_unique<CartImage>();
-    if (!m->cart_->load(cart_dir, chips, error))
+    if (!m->cart_->load(cart_dir, chips, error, region))
         return nullptr;
 
     m->flash_ = std::make_unique<Flash>();

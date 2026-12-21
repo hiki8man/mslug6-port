@@ -8,7 +8,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
-#include <limits>
 #include <utility>
 
 namespace dream::aw {
@@ -135,20 +134,11 @@ std::uint16_t BoardCipher::decrypt(std::uint16_t cipher, std::uint32_t address,
 }
 
 bool CartImage::load(const std::filesystem::path& dir, std::span<const CartChip> chips,
-                     std::string& error) {
-    if (chips.empty() || chips.front().offset != 0 || chips.front().size < 0x5Cu) {
-        error = "cart: the first ROM must contain the header at offset zero";
+                     std::string& error, CartRegion region) {
+    const auto extent = region.checked_extent(chips);
+    if (!extent) {
+        error = "cart: invalid ROM layout or region";
         return false;
-    }
-
-    std::uint32_t end = 0;
-    for (const CartChip& chip : chips) {
-        if (chip.offset < end || chip.size == 0 || ((chip.offset | chip.size) & 1u) != 0 ||
-            chip.size > std::numeric_limits<std::uint32_t>::max() - chip.offset) {
-            error = std::string("cart: invalid ROM layout at ") + chip.filename;
-            return false;
-        }
-        end = chip.offset + chip.size;
     }
 
     std::vector<Chip> loaded;
@@ -163,15 +153,17 @@ bool CartImage::load(const std::filesystem::path& dir, std::span<const CartChip>
                 "cart: cannot open " + label + " as a " + std::to_string(chip.size) + "-byte ROM";
             return false;
         }
-        auto& rom = loaded.emplace_back(Chip{chip.offset, std::vector<std::uint8_t>(chip.size)});
+        const auto length = chip.visible_size();
+        auto& rom = loaded.emplace_back(Chip{chip.offset, std::vector<std::uint8_t>(length)});
         file.seekg(0);
-        if (!file.read(reinterpret_cast<char*>(rom.bytes.data()), chip.size)) {
+        if (!file.read(reinterpret_cast<char*>(rom.bytes.data()), length)) {
             error = "cart: could not read " + label;
             return false;
         }
     }
     chips_ = std::move(loaded);
-    extent_ = end;
+    extent_ = extent;
+    fill_word_ = static_cast<std::uint16_t>(region.fill * 0x101u);
     return true;
 }
 
@@ -183,7 +175,7 @@ std::uint16_t CartImage::raw16(std::uint32_t byte_offset) const noexcept {
         if (offset < chip.bytes.size() - 1)
             return static_cast<std::uint16_t>(chip.bytes[offset] | (chip.bytes[offset + 1] << 8));
     }
-    return 0;
+    return byte_offset < extent_ ? fill_word_ : std::uint16_t{0};
 }
 
 RomBoard::RomBoard(const CartImage& cart, std::uint8_t key) : cart_(cart), key_(key) {

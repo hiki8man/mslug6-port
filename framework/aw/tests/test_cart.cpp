@@ -154,4 +154,66 @@ TEST_CASE("cart ROM offsets and holes come from the game layout") {
     CHECK(image.raw16(0x200) == 0x5678);
 }
 
+TEST_CASE("cart mappings can hide file suffixes while keeping the full dump length") {
+    CartFiles files;
+    REQUIRE(std::filesystem::create_directory(files.dir));
+    std::array<char, 0x60> boot{};
+    boot.fill(0x11);
+    REQUIRE(std::ofstream(files.dir / "boot.rom", std::ios::binary)
+                .write(boot.data(), boot.size())
+                .good());
+    constexpr std::array<char, 4> data{0x34, 0x12, 0x34, 0x12};
+    REQUIRE(std::ofstream(files.dir / "data.rom", std::ios::binary)
+                .write(data.data(), data.size())
+                .good());
+    std::array layout = {dream::aw::CartChip{"boot.rom", 0, 0x60, 0x5C},
+                         dream::aw::CartChip{"data.rom", 0x5C, 4, 2}};
+    dream::aw::CartImage image;
+    std::string error;
+    REQUIRE(image.load(files.dir, layout, error));
+    CHECK(image.raw16(0x5A) == 0x1111);
+    CHECK(image.raw16(0x5C) == 0x1234);
+    CHECK(image.raw16(0x5E) == 0);
+    CHECK(image.extent() == 0x5E);
+
+    SUBCASE("region fill applies to internal gaps and the tail only") {
+        layout[1].offset = 0x100;
+        REQUIRE(image.load(files.dir, layout, error, {0x200, 0xFF}));
+        CHECK(image.extent() == 0x200);
+        CHECK(image.raw16(0x5C) == 0xFFFF);
+        CHECK(image.raw16(0xFE) == 0xFFFF);
+        CHECK(image.raw16(0x100) == 0x1234);
+        CHECK(image.raw16(0x102) == 0xFFFF);
+        CHECK(image.raw16(0x1FE) == 0xFFFF);
+        CHECK(image.raw16(0x200) == 0);
+        REQUIRE(image.load(files.dir, layout, error));
+        CHECK(image.extent() == 0x102);
+        CHECK(image.raw16(0xFE) == 0);
+    }
+    SUBCASE("the full dump is required even for a partially visible chip") {
+        std::filesystem::resize_file(files.dir / "data.rom", 2);
+        CHECK_FALSE(image.load(files.dir, layout, error, {0x200, 0xFF}));
+        CHECK(image.extent() == 0x5E);
+        CHECK(image.raw16(0x5C) == 0x1234);
+        CHECK(image.raw16(0x5E) == 0);
+    }
+    SUBCASE("reject invalid regions, overlaps, short headers and wrapping ranges") {
+        CHECK_FALSE(image.load(files.dir, layout, error, {0x5C, 0}));
+        CHECK_FALSE(image.load(files.dir, layout, error, {0x101, 0}));
+        CHECK_FALSE(image.load(files.dir, layout, error, {0x100, 1}));
+        layout[0].mapped_size = 0x5A;
+        CHECK_FALSE(image.load(files.dir, layout, error));
+        layout[0].mapped_size = 0x5E;
+        CHECK_FALSE(image.load(files.dir, layout, error));
+        layout[0].mapped_size = 0x5C;
+        layout[1].mapped_size = 1;
+        CHECK_FALSE(image.load(files.dir, layout, error));
+        layout[1].mapped_size = 6;
+        CHECK_FALSE(image.load(files.dir, layout, error));
+        layout[1].mapped_size = 2;
+        layout[1].offset = 0xFFFFFFFEu;
+        CHECK_FALSE(image.load(files.dir, layout, error));
+    }
+}
+
 }  // namespace

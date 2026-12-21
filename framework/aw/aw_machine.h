@@ -27,7 +27,7 @@ public:
     static std::unique_ptr<Machine> create(System& sys, const std::filesystem::path& cart_dir,
                                            const std::optional<std::filesystem::path>& flash_path,
                                            std::uint8_t key, std::span<const CartChip> chips,
-                                           std::string& error);
+                                           std::string& error, CartRegion region = {});
     // Rebuild devices tied to the old system bus. The cartridge and battery-backed data stay live.
     void attach(System& sys);
     void capture(Checkpoint& slot);

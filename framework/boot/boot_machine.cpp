@@ -147,7 +147,7 @@ bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConf
             std::string aw_error;
             const auto& assets = *cfg.atomiswave;
             atomiswave = aw::Machine::create(sys, assets.cart_dir, assets.flash_path, assets.key,
-                                             game.cart, aw_error);
+                                             game.cart, aw_error, game.cartridge->region());
             if (!atomiswave) {
                 std::fprintf(stderr, "%s\n", aw_error.c_str());
                 return false;

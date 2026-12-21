@@ -20,6 +20,10 @@ struct Cartridge {
     std::uint32_t payload_offset;
     std::uint32_t payload_size;
     std::string_view payload_filename;
+    std::uint32_t region_size = 0;
+    std::uint8_t fill = 0;
+
+    constexpr aw::CartRegion region() const noexcept { return {region_size, fill}; }
 };
 
 // Check existing files without extracting, repairing or writing any user data.
