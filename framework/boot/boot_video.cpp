@@ -261,6 +261,12 @@ void Live::show_slot_notice(SlotNotice notice, unsigned number) {
         case SlotNotice::DiskFailed:
             notice_key_ = "state.disk_failed";
             break;
+        case SlotNotice::Upgraded:
+            notice_key_ = "state.upgraded";
+            break;
+        case SlotNotice::UpgradeFailed:
+            notice_key_ = "state.upgrade_failed";
+            break;
         case SlotNotice::Incompatible:
             notice_key_ = "state.incompatible";
             break;

@@ -69,6 +69,8 @@ enum class SlotNotice : std::uint8_t {
     Empty,
     Failed,
     DiskFailed,
+    Upgraded,
+    UpgradeFailed,
     Incompatible
 };
 

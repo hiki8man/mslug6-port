@@ -47,6 +47,8 @@ struct GameProfile {
     void (*capture_state)(Checkpoint&) = nullptr;
     AudioSources (*audio_sources)(Memory&) = nullptr;
 #ifdef DREAM_WITH_RENDERER
+    // Only register pairs whose full machine and video layouts are interchangeable.
+    bool (*accept_legacy_slot)(std::uint64_t stored, std::uint64_t current) = nullptr;
     bool show_master_volume = false;
     AudioMenu audio_menu() const noexcept {
         if (audio_sources)

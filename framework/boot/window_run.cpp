@@ -25,7 +25,7 @@ WindowRun::~WindowRun() {
 bool WindowRun::open(const BootProfile& profile) {
     const auto& [cfg, profile_dir, settings_path] = profile;
     store = std::make_unique<SlotStore>(settings_path.parent_path() / "states",
-                                        MemorySlot::identity(game));
+                                        MemorySlot::identity(game), game.accept_legacy_slot);
     if (session.atomiswave && game.arcade_settings) {
         arcade = game.arcade_settings();
         arcade->on_machine_ready(*session.atomiswave);
@@ -118,7 +118,7 @@ void WindowRun::run(GuestRun& guest, std::uint32_t entry) {
         const auto completed = store->poll();
         if (completed.result == SlotResult::None)
             break;
-        if (completed.result == SlotResult::Failed)
+        if (completed.result == SlotResult::Failed || completed.result == SlotResult::UpgradeFailed)
             std::fprintf(stderr, "state: write failed for %s %u\n",
                          completed.number ? "slot" : "selection", completed.number);
     }

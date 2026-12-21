@@ -178,9 +178,13 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
             live.show_slot_notice(notice.kind, notice.number);
             refresh_slots = true;
         } else if (const auto completed = slots.poll(); completed.result != SlotResult::None) {
-            const auto kind = completed.result == SlotResult::Saved ? SlotNotice::Saved
-                              : completed.number                    ? SlotNotice::DiskFailed
-                                                                    : SlotNotice::SelectionFailed;
+            auto kind = completed.number ? SlotNotice::DiskFailed : SlotNotice::SelectionFailed;
+            if (completed.result == SlotResult::Saved)
+                kind = SlotNotice::Saved;
+            else if (completed.result == SlotResult::Upgraded)
+                kind = SlotNotice::Upgraded;
+            else if (completed.result == SlotResult::UpgradeFailed)
+                kind = SlotNotice::UpgradeFailed;
             live.show_slot_notice(kind, completed.number);
             refresh_slots = true;
         }

@@ -127,10 +127,10 @@ SlotNotice WindowRun::load_slot(unsigned number, std::uint32_t& next_pc) {
         if (result != SlotResult::Saved)
             return SlotNotice::Failed;
         candidate = std::make_unique<MemorySlot>(machine, *session.atomiswave, patches, game,
-                                                 next_pc, std::move(image.machine));
+                                                 next_pc, image.machine);
     }
     // No live state is replaced until both the machine and frame have been checked.
-    if (!video.reset_for_load(std::move(image.video)))
+    if (!video.reset_for_load(image.video))
         return SlotNotice::Failed;
     if (candidate)
         slot = std::move(candidate);
@@ -141,6 +141,10 @@ SlotNotice WindowRun::load_slot(unsigned number, std::uint32_t& next_pc) {
     slot->restore(next_pc);
     update_audio_levels();
     snapshots = {};
+    // The full machine and frame are valid. Reuse those immutable bytes so migration
+    // doesn't depend on a second GPU readback or a later emulation tick.
+    if (image.needs_upgrade() && !store->upgrade(number, std::move(image)))
+        return SlotNotice::UpgradeFailed;
     return SlotNotice::Loaded;
 }
 
@@ -161,7 +165,7 @@ void WindowRun::service_slot(std::uint32_t& next_pc) {
             try {
                 const auto notice = request == SlotRequest::Save ? save_slot(number, next_pc)
                                                                  : load_slot(number, next_pc);
-                restored |= notice == SlotNotice::Loaded;
+                restored |= notice == SlotNotice::Loaded || notice == SlotNotice::UpgradeFailed;
                 video.slot_notice(notice, number);
             } catch (const std::exception& e) {
                 std::fprintf(stderr, "state: %s\n", e.what());
