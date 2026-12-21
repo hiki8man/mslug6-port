@@ -4,13 +4,70 @@
 #include <fstream>
 #include <string>
 
+#include "dream/runtime/checkpoint.h"
+
 #include "aw/aw_flash.h"
 #include "aw/aw_rom_board.h"
 #include "aw/aw_sram.h"
-#include "dream/runtime/checkpoint.h"
+#include "aw/g1_dma.h"
 #include "doctest.h"
 
 namespace {
+
+TEST_CASE("G1 cartridge DMA uses bus timing until an adapter enables fast loading") {
+    using dream::aw::G1Dma;
+    struct Source final : dream::aw::BoardDmaSource {
+        std::array<std::uint8_t, 32> bytes{};
+        bool block(const std::uint8_t*& base, std::uint32_t& limit) override {
+            base = bytes.data();
+            limit = 32;
+            return true;
+        }
+        void advance(std::uint32_t) override {}
+    } source;
+    source.bytes.fill(0x5a);
+    dream::mem::DcMemory mem;
+    dream::sched::Scheduler clock;
+    dream::sh4::Intc cpu;
+    dream::holly::Intc holly(cpu);
+    G1Dma dma(clock, holly, mem, source);
+    constexpr auto base = G1Dma::kBase;
+    constexpr auto dest = 0x0c000000u;
+    constexpr auto irq = dream::holly::Irq::GdromDma;
+    constexpr auto chunk = G1Dma::kStepBytes;
+    CHECK_FALSE(dma.fast_load());
+    SUBCASE("explicit fast mode") {
+        dma.set_fast_load(true);
+    }
+    SUBCASE("explicit hardware override") {
+        dma.set_fast_load(true);
+        dma.set_fast_load(false);
+    }
+    SUBCASE("unmodified board") {}
+    dma.write(base + 0x04, dest, 4);
+    dma.write(base + 0x08, chunk + 32, 4);
+    dma.write(base + 0x14, 1, 4);
+    dma.write(base + 0x18, 1, 4);
+    const auto delay = dma.fast_load() ? G1Dma::kFastLoadCycles : chunk * G1Dma::kCyclesPerByte;
+    clock.advance(delay - 1);
+    CHECK(dma.read(base + 0x18, 4) == 1);
+    CHECK_FALSE(holly.raised(irq));
+    CHECK(dma.stats().bytes == 0);
+    clock.advance(1);
+    if (!dma.fast_load()) {
+        CHECK(dma.stats().bytes == chunk);
+        CHECK(mem.read32(dest) == 0x5a5a5a5au);
+        CHECK(mem.read32(dest + chunk) == 0);
+        clock.advance(32 * G1Dma::kCyclesPerByte - 1);
+        CHECK(dma.read(base + 0x18, 4) == 1);
+        CHECK_FALSE(holly.raised(irq));
+        clock.advance(1);
+    }
+    CHECK(dma.stats().bytes == chunk + 32);
+    CHECK(mem.read32(dest + chunk) == 0x5a5a5a5au);
+    CHECK(dma.read(base + 0x18, 4) == 0);
+    CHECK(holly.raised(irq));
+}
 
 struct CartFiles {
     std::filesystem::path dir =

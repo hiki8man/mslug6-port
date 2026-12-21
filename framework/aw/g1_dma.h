@@ -62,7 +62,7 @@ private:
     std::uint32_t transfer_address_ = 0, transfer_left_ = 0;
     Stats stats_;
     int event_ = -1;
-    bool fast_load_ = true;
+    bool fast_load_ = false;
 };
 
 }  // namespace dream::aw

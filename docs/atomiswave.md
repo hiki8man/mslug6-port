@@ -166,7 +166,8 @@ on VBlank. The patch reads guest state on each call, so rollback restores all ti
 inputs through the existing checkpoint. Use the same setting on both peers.
 Changing this setting takes effect on restart.
 
-The [loading optimization](../game/patches/loading_optimization.cpp) controls three paths.
+The board defaults to bus-rate DMA. This game's [loading optimization](../game/patches/loading_optimization.cpp)
+opts into fast transfers by default and controls three paths.
 
 - Cartridge DMA completes sooner and retains the asynchronous interrupt and busy window.
 - The SH-4 idle skip advances to the next hardware event when the guest idle thread repeatedly

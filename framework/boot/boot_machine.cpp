@@ -155,6 +155,9 @@ bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConf
         }
     }
     patches.on_machine_ready(sys, atomiswave.get());
+    // The user's timing override also applies to adapters that opt in unconditionally.
+    if (atomiswave && opt.accurate_load)
+        atomiswave->set_fast_load(false);
 
     // PowerVR core & TA FIFO hooks.
     sys.memory.map_mmio(dream::pvr::Core::kRegBase, dream::pvr::Core::kRegEnd, &pvr);
