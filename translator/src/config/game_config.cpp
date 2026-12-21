@@ -3,9 +3,9 @@
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
-#include <iterator>
 #include <sstream>
 #include <toml.hpp>
+#include <utility>
 
 namespace dream::translator {
 namespace {
@@ -86,8 +86,66 @@ bool get_addr_map(const toml::node_view<const toml::node>& n, const char* field,
     return true;
 }
 
+// The generated manifest supplies [boot] beside the source profile. The embedded
+// profile contains a copy of just that table so a package never needs the checkout.
+bool apply_boot_defaults(toml::table& config, const toml::table& metadata, std::string& error) {
+    const auto boot = metadata["boot"];
+    if (!boot)
+        return true;
+    if (!boot.is_table()) {
+        error = "boot must be a table";
+        return false;
+    }
+    const auto id = config["game"]["id"].value<std::string>();
+    if (!id || id->empty()) {
+        error = "game.id must be a nonempty string";
+        return false;
+    }
+    const auto title = boot["title"].value<std::string>();
+    if (!title || title->empty()) {
+        error = "boot.title must be a nonempty string";
+        return false;
+    }
+    const auto entry = boot["entry"].value_exact<std::int64_t>();
+    if (!entry || *entry < 0 || *entry > 0xFFFFFFFFll || (*entry & 1)) {
+        error = "boot.entry must be an even unsigned 32-bit integer";
+        return false;
+    }
+    // insert() never replaces an explicit value. Reject malformed sections and
+    // numeric conversions here rather than letting them look like omissions.
+    for (const auto* section : {"binary", "atomiswave"}) {
+        config.insert(section, toml::table{});
+        if (!config[section].is_table()) {
+            error = std::string(section) + " must be a table";
+            return false;
+        }
+    }
+    auto& game = *config["game"].as_table();
+    game.insert("title", *title);
+    game.insert("region", "JP");
+    auto& binary = *config["binary"].as_table();
+    binary.insert("entry", *entry);
+    if (binary["entry"].value_exact<std::int64_t>() != entry) {
+        error = "binary.entry must match boot.entry";
+        return false;
+    }
+    binary.insert("load_address", *entry);
+    for (const auto* name : {"load_address", "link_address"}) {
+        if (binary.contains(name) && !binary[name].is_integer()) {
+            error = std::string("binary.") + name + " must be an integer";
+            return false;
+        }
+    }
+    binary.insert("path", "../local/extracted/" + *id + "_payload.bin");
+    auto& board = *config["atomiswave"].as_table();
+    board.insert("cart", "../local/rom");
+    board.insert("flash", "../local/nvram/aw_flash.bin");
+    return true;
+}
+
 bool finish(const toml::table& t, const std::filesystem::path& dir, GameConfig& c,
             std::string& error) {
+    c = GameConfig{};
     c.dir = dir;
     if (!get_str(t["game"]["id"], "game.id", c.id, error, true) ||
         !get_str(t["game"]["title"], "game.title", c.title, error, true) ||
@@ -182,11 +240,7 @@ bool finish(const toml::table& t, const std::filesystem::path& dir, GameConfig& 
     return true;
 }
 
-}  // namespace
-
-bool parse_game_config(const std::string& text, const std::filesystem::path& dir, GameConfig& out,
-                       std::string& error) {
-    toml::parse_result r = toml::parse(text);
+bool parsed(const toml::parse_result& r, std::string& error) {
     if (!r) {
         std::ostringstream o;
         o << "TOML parse error: " << r.error().description() << " at line "
@@ -194,18 +248,51 @@ bool parse_game_config(const std::string& text, const std::filesystem::path& dir
         error = o.str();
         return false;
     }
-    out = GameConfig{};
-    return finish(r.table(), dir, out, error);
+    return true;
 }
 
-bool load_game_config(const std::filesystem::path& path, GameConfig& out, std::string& error) {
+bool read_table(const std::filesystem::path& path, toml::table& table, std::string& error) {
     std::ifstream in(path);
     if (!in) {
         error = "cannot open " + path.string();
         return false;
     }
-    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (!parse_game_config(text, path.parent_path(), out, error)) {
+    auto result = toml::parse(in);
+    if (!parsed(result, error)) {
+        error = path.string() + ": " + error;
+        return false;
+    }
+    table = std::move(result).table();
+    return true;
+}
+
+}  // namespace
+
+bool parse_game_config(const std::string& text, const std::filesystem::path& dir, GameConfig& out,
+                       std::string& error) {
+    auto result = toml::parse(text);
+    return parsed(result, error) && apply_boot_defaults(result.table(), result.table(), error) &&
+           finish(result.table(), dir, out, error);
+}
+
+bool load_game_config(const std::filesystem::path& path, GameConfig& out, std::string& error) {
+    toml::table config;
+    if (!read_table(path, config, error))
+        return false;
+    if (path.filename() == "game.toml" && !config.contains("disc")) {
+        const auto manifest = path.parent_path() / "cartridge.toml";
+        std::error_code ec;
+        if (std::filesystem::exists(manifest, ec) || ec) {
+            toml::table cartridge;
+            if (!read_table(manifest, cartridge, error))
+                return false;
+            if (!apply_boot_defaults(config, cartridge, error)) {
+                error = path.string() + ": " + error;
+                return false;
+            }
+        }
+    }
+    if (!finish(config, path.parent_path(), out, error)) {
         error = path.string() + ": " + error;
         return false;
     }

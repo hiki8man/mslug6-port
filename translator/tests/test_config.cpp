@@ -1,3 +1,6 @@
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <string>
 
 #include "dream/translator/config/game_config.h"
@@ -5,9 +8,29 @@
 #include "doctest.h"
 
 using dream::translator::GameConfig;
+using dream::translator::load_game_config;
 using dream::translator::parse_game_config;
 
 namespace {
+namespace fs = std::filesystem;
+
+struct Project {
+    fs::path dir = fs::temp_directory_path() /
+                   ("aw-config-" +
+                    std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::path config = dir / "game.toml";
+    fs::path manifest = dir / "cartridge.toml";
+
+    Project() { REQUIRE(fs::create_directory(dir)); }
+    ~Project() {
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+};
+
+const std::string kCompact = "[game]\nid = 'demo'\n";
+const std::string kBoot = "[boot]\ntitle = 'Demo'\nentry = 0x8C010002\n";
+
 const char* kSample = R"(
 [game]
 id = "crazytaxi"
@@ -42,6 +65,118 @@ sweep = false
 "0x0C010000" = "boot"
 )";
 }  // namespace
+
+TEST_CASE("game config: source and embedded cartridge profiles agree without a dump") {
+    Project project;
+    std::ofstream(project.config) << kCompact;
+    std::ofstream(project.manifest) << "payload_size = 256\n" << kBoot;
+    GameConfig c;
+    std::string err;
+    SUBCASE("the source file uses its sibling manifest") {
+        REQUIRE_MESSAGE(load_game_config(project.config, c, err), err);
+    }
+    SUBCASE("the embedded profile never consults source files") {
+        CHECK_FALSE(parse_game_config(kCompact, project.dir, c, err));
+        std::ofstream(project.manifest) << "[invalid";
+        REQUIRE_MESSAGE(parse_game_config(kCompact + kBoot, project.dir, c, err), err);
+    }
+    CHECK(c.title == "Demo");
+    CHECK(c.region == "JP");
+    CHECK(c.entry == 0x8C010002u);
+    CHECK(c.load_address == c.entry);
+    CHECK(c.link_address == c.entry);
+    CHECK(c.binary_path == project.dir / "../local/extracted/demo_payload.bin");
+    REQUIRE(c.atomiswave.has_value());
+    CHECK(c.atomiswave->cart_dir == project.dir / "../local/rom");
+    CHECK(c.atomiswave->flash_path == project.dir / "../local/nvram/aw_flash.bin");
+}
+
+TEST_CASE("game config: cartridge defaults preserve overrides and discovery data") {
+    Project project;
+    std::ofstream(project.manifest) << kBoot;
+    std::ofstream(project.config) << kCompact << R"(
+title = "My title"
+region = "USA"
+[binary]
+path = "program.bin"
+entry = 0x8C010002
+load_address = 0x8C010000
+link_address = 0x0C010000
+[atomiswave]
+cart = "chips"
+flash = "volatile.bin"
+[functions]
+extra = [0x8C010012]
+symbols = "symbols.tsv"
+[[relocations]]
+source = 0x0C010100
+size = 0x40
+dest = 0x8C004000
+)";
+    GameConfig c;
+    std::string err;
+    REQUIRE_MESSAGE(load_game_config(project.config, c, err), err);
+    CHECK(c.title == "My title");
+    CHECK(c.region == "USA");
+    CHECK(c.entry == 0x8C010002u);
+    CHECK(c.load_address == 0x8C010000u);
+    CHECK(c.link_address == 0x0C010000u);
+    CHECK(c.binary_path == project.dir / "program.bin");
+    REQUIRE(c.atomiswave.has_value());
+    CHECK(c.atomiswave->cart_dir == project.dir / "chips");
+    CHECK(c.atomiswave->flash_path == project.dir / "volatile.bin");
+    CHECK(c.extra_functions == std::vector<std::uint32_t>{0x8C010012u});
+    CHECK(c.symbols == project.dir / "symbols.tsv");
+    REQUIRE(c.relocations.size() == 1);
+    CHECK(c.relocations.front().dest == 0x8C004000u);
+}
+
+TEST_CASE("game config: only generated cartridge metadata opts in to compact defaults") {
+    Project project;
+    GameConfig c;
+    std::string err;
+    std::ofstream(project.config) << kCompact;
+    CHECK_FALSE(load_game_config(project.config, c, err));
+    std::ofstream(project.manifest) << "payload_size = 256\n";
+    CHECK_FALSE(load_game_config(project.config, c, err));
+    std::ofstream(project.config) << kCompact << R"(
+title = "Legacy"
+[binary]
+path = "payload.bin"
+entry = 0x8C010002
+load_address = 0x8C010000
+[atomiswave]
+cart = "chips"
+)";
+    REQUIRE_MESSAGE(load_game_config(project.config, c, err), err);
+    CHECK(c.region.empty());
+    REQUIRE(c.atomiswave.has_value());
+    CHECK_FALSE(c.atomiswave->flash_path.has_value());
+    std::ofstream(project.manifest) << kBoot;
+    std::ofstream(project.config) << kSample;
+    REQUIRE_MESSAGE(load_game_config(project.config, c, err), err);
+    CHECK_FALSE(c.atomiswave.has_value());
+}
+
+TEST_CASE("game config: malformed cartridge metadata and overrides fail validation") {
+    GameConfig c;
+    std::string err;
+    for (const auto* bad :
+         {"[boot]\nentry = 0", "[boot]\ntitle = 'Missing PC'",
+          "[boot]\ntitle = 'Demo'\nentry = true", "[boot]\ntitle = 'Demo'\nentry = 3",
+          "[boot]\ntitle = 'Demo'\nentry = 0x100000000"}) {
+        CAPTURE(bad);
+        CHECK_FALSE(parse_game_config(kCompact + bad, {}, c, err));
+        CHECK(err.find("boot.") != std::string::npos);
+    }
+    for (const auto* bad :
+         {"binary = false", "atomiswave = 1", "binary.path = 0", "binary.entry = 0x8C010000",
+          "binary.load_address = 2.0", "atomiswave.flash = false", "game.title = 1"}) {
+        CAPTURE(bad);
+        CHECK_FALSE(
+            parse_game_config(std::string(bad) + "\ngame.id = 'demo'\n" + kBoot, {}, c, err));
+    }
+}
 
 TEST_CASE("game config: the documented schema loads with resolved paths") {
     GameConfig c;

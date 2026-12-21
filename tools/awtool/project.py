@@ -18,15 +18,77 @@ def _cpp(text: str) -> str:
     return json.dumps(text, ensure_ascii=False)
 
 
-def configure(root: Path, out: Path):
-    config = (root / "game/game.toml").read_text(encoding="utf-8")
-    data = tomllib.loads(config)
+def boot_table(boot: dict) -> str:
+    return f'[boot]\ntitle = {_cpp(boot["title"])}\nentry = {boot["entry"]:#010x}\n'
+
+
+def _check_boot_image(binary: dict, size: int) -> None:
+    # Match boot_machine.cpp: one contiguous 16 MiB RAM mirror, with the
+    # entry pointing to a complete instruction in the loaded image.
+    for field in ("entry", "load_address", "link_address"):
+        addr = binary[field]
+        if (addr & 0xDC000000) != 0x8C000000 and (addr & 0xFC000000) != 0x0C000000:
+            raise ValueError(f"binary.{field} is outside SH-4 main RAM")
+    load = binary["load_address"]
+    if size > 0x1000000 - (load & 0xFFFFFF):
+        raise ValueError("program does not fit in one RAM mirror at binary.load_address")
+    offset = (binary["entry"] & 0x1FFFFFFF) - (load & 0x1FFFFFFF)
+    if not 0 <= offset <= size - 2:
+        raise ValueError("boot.entry is outside the program image, check binary.load_address")
+
+
+def read_config(directory: Path, cart: dict) -> tuple[str, dict]:
+    """Resolve the same AW defaults as the translator, without reading chip data."""
+    text = (directory / "game.toml").read_text(encoding="utf-8")
+    data = tomllib.loads(text)
+    if "boot" in data:
+        raise ValueError("[boot] belongs in cartridge.toml, not game.toml")
+    if not isinstance(data.get("game"), dict):
+        raise ValueError("game.toml requires a [game] table")
     game = data["game"]
-    cart = load_cartridge(root / "game/cartridge.toml")
-    name = game["id"]
+    name = game.get("id")
     validate_id(name)
+    if "boot" in cart:
+        boot = cart["boot"]
+        # Preserve user tables, comments and discovery hints verbatim. Only the
+        # header fields are needed to make the embedded profile self-contained.
+        text += "\n" + boot_table(boot)
+        game.setdefault("title", boot["title"])
+        game.setdefault("region", "JP")
+        for section in ("binary", "atomiswave"):
+            if not isinstance(data.setdefault(section, {}), dict):
+                raise ValueError(f"{section} must be a table")
+        binary = data["binary"]
+        if binary.setdefault("entry", boot["entry"]) != boot["entry"]:
+            raise ValueError("binary.entry must match boot.entry")
+        binary.setdefault("load_address", boot["entry"])
+        binary.setdefault("path", f"../local/extracted/{name}_payload.bin")
+        data["atomiswave"].setdefault("cart", "../local/rom")
+        data["atomiswave"].setdefault("flash", "../local/nvram/aw_flash.bin")
+    binary = data.get("binary")
+    if not isinstance(binary, dict):
+        raise ValueError("game.toml requires a [binary] table or a cartridge with [boot]")
+    for field in ("entry", "load_address"):
+        value = binary.get(field)
+        if type(value) is not int or not 0 <= value <= 0xFFFFFFFF or value & 1:
+            raise ValueError(f"game.toml: invalid binary.{field}")
+    binary.setdefault("link_address", binary["load_address"])
+    link = binary["link_address"]
+    if (type(link) is not int or not 0 <= link <= 0xFFFFFFFF or
+            (link ^ binary["load_address"]) & 0x1FFFFFFF):
+        raise ValueError("binary.link_address must alias binary.load_address")
+    if "boot" in cart:
+        _check_boot_image(binary, cart["payload_size"])
+    return text, data
+
+
+def configure(root: Path, out: Path):
+    cart = load_cartridge(root / "game/cartridge.toml")
+    config, data = read_config(root / "game", cart)
+    game = data["game"]
+    name = game["id"]
     title = game["title"]
-    exe = game["executable"]
+    exe = game.get("executable", name)
     if not isinstance(title, str) or not title.strip() or not title.isprintable():
         raise ValueError("invalid game title")
     if not isinstance(exe, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", exe):
@@ -63,8 +125,8 @@ set(AW_RELOC_UNITS "{';'.join(units)}")
 
     chips = cart["chips"]
     rows = "".join(
-        '    {{"%s", 0x%08xu, 0x%08xu}, 0x%08xu},\n'
-        % (chip["name"], chip["offset"], chip["size"], chip["crc32"])
+        '    {{"%s", 0x%08xu, 0x%08xu, 0x%08xu}, 0x%08xu},\n'
+        % (chip["name"], chip["offset"], chip["size"], chip.get("mapped_size", 0), chip["crc32"])
         for chip in chips
     )
     literals = "\n".join("    " + _cpp(line) for line in config.splitlines(keepends=True))
@@ -83,7 +145,8 @@ inline constexpr auto kLayout = [] {{
     return layout;
 }}();
 inline constexpr rom::Cartridge kCartridge{{
-    kChips, {cart['key']}u, {cart['payload_offset']}u, {cart['payload_size']}u, "{payload}"
+    kChips, {cart['key']}u, {cart['payload_offset']}u, {cart['payload_size']}u, "{payload}",
+    {cart.get('region_size', 0)}u, {cart.get('fill', 0)}u
 }};
 inline constexpr const char kConfig[] =
 {literals};

@@ -6,11 +6,11 @@ import hashlib
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-import tomllib
 import zipfile
 import zlib
 
-from awtool.cartridge import board_cipher, checked_header, load_cartridge, validate_id, verified_chips
+from awtool.cartridge import board_cipher, checked_header, load_cartridge, verified_chips
+from awtool.project import read_config
 
 
 def list_g1rom(mpr: bytes) -> None:
@@ -32,17 +32,9 @@ def prepare(root: Path, roms: Path, *, inspect=False, fs=False, decrypted=False)
     game = root / "game"
     local = root / "local"
     manifest = load_cartridge(game / "cartridge.toml")
-    with (game / "game.toml").open("rb") as stream:
-        config = tomllib.load(stream)
-    if not isinstance(config.get("game"), dict) or not isinstance(config.get("binary"), dict):
-        raise ValueError("game.toml requires [game] and [binary] tables")
-    game_id = config["game"].get("id")
-    validate_id(game_id)
+    _, config = read_config(game, manifest)
+    game_id = config["game"]["id"]
     binary = config["binary"]
-    for field in ("entry", "load_address"):
-        value = binary.get(field)
-        if type(value) is not int or not 0 <= value <= 0xFFFFFFFF or value & 1:
-            raise ValueError(f"game.toml: invalid binary.{field}")
     if fs and len(manifest["chips"]) < 2:
         raise ValueError("--fs needs an MPR chip")
 

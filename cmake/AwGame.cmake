@@ -80,7 +80,7 @@ function(aw_add_game)
     list(APPEND _headers "${_gen}/${unit}.h")
   endforeach()
   set(_args "")
-  set(_deps "${_config}" "${_payload}" "${_tools}/translate.py"
+  set(_deps "${_config}" "${_manifest}" "${_payload}" "${_tools}/translate.py"
       "${_tools}/split_generated_unit.py" "${_tools}/awtool/cartridge.py")
   if(AW_SYMBOLS)
     list(APPEND _deps "${CMAKE_CURRENT_SOURCE_DIR}/${AW_SYMBOLS}")

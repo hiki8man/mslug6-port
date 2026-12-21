@@ -15,15 +15,37 @@ def _string(name: str, value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def empty_game(root: Path) -> Path:
+    game = root.resolve() / "game"
+    if game.resolve() != game or (game.exists() and (not game.is_dir() or any(game.iterdir()))):
+        raise ValueError(f"{game}: expected an empty or missing game directory")
+    return game
+
+
+def write_adapter(game: Path, config: str, manifest: bytes) -> None:
+    files = {name: (_TEMPLATES / name).read_bytes()
+             for name in ("CMakeLists.txt", "game.h", "game.cpp", "main.cpp")}
+    files["cartridge.toml"] = manifest
+    files["game.toml"] = config.encode("utf-8")
+    game.mkdir(parents=True, exist_ok=True)
+    for name, data in files.items():
+        with (game / name).open("xb") as stream:
+            stream.write(data)
+
+
 def init_project(root: Path, game_id: str, cartridge: Path, roms: Path | None = None, *,
                  entry: int | None = None, load_address: int | None = None,
                  title: str | None = None, region: str = "JP") -> None:
     """Create a minimal game using a verified cartridge or a manual SH-4 entry point."""
-    game = root.resolve() / "game"
-    if game.resolve() != game or (game.exists() and (not game.is_dir() or any(game.iterdir()))):
-        raise ValueError(f"{game}: expected an empty or missing game directory")
+    game = empty_game(root)
     validate_id(game_id)
     manifest = load_cartridge(cartridge)
+    if "boot" in manifest:
+        if entry is not None and entry != manifest["boot"]["entry"]:
+            raise ValueError("--entry differs from cartridge.toml")
+        entry = manifest["boot"]["entry"]
+        if title is None:
+            title = manifest["boot"]["title"]
     if roms is not None:
         header = inspect_header(manifest, roms)
         if entry is not None and entry != header["game_pc"]:
@@ -44,11 +66,4 @@ def init_project(root: Path, game_id: str, cartridge: Path, roms: Path | None = 
         game_id=game_id, title=_string("title", game_id if title is None else title),
         region=_string("region", region), entry=entry, load_address=load_address,
     )
-    files = {name: (_TEMPLATES / name).read_bytes()
-             for name in ("CMakeLists.txt", "game.h", "game.cpp", "main.cpp")}
-    files["cartridge.toml"] = cartridge.read_bytes()
-    files["game.toml"] = config.encode("utf-8")
-    game.mkdir(parents=True, exist_ok=True)
-    for name, data in files.items():
-        with (game / name).open("xb") as stream:
-            stream.write(data)
+    write_adapter(game, config, cartridge.read_bytes())
