@@ -157,6 +157,9 @@ to run the game. The two launch modes use separate data directories.
 
 Quick saves use `states/slot1.state` through `states/slot9.state` beside the `nvram/` directory in each launch mode. Wait for the disk confirmation before copying a file.
 
+For a development build, see [finding untranslated SH-4 functions](docs/discovery.md).
+It describes the optional interpreter fallback and the automatic discovery logs.
+
 ## License & Third-Party Notices
 
 Licensed under **GPL-2.0** (see [LICENSE](LICENSE)). See [docs/THIRD-PARTY.md](docs/THIRD-PARTY.md) for all vendored libraries and hardware documentation attributions.
