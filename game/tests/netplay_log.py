@@ -1,5 +1,6 @@
 """Check the live game records after the common two-peer rollback test."""
 
+LOOPBACK_START = 3200
 DEFAULT_DIFFICULTY = 5  # Diagnostic override only. The lobby still defaults to 4.
 
 
@@ -33,7 +34,7 @@ def check_peers(logs, args):
         applied.append(bool(rules))
     # Short probes may end before the guest decodes its arcade records.
     assert applied[0] == applied[1], applied
-    if args.start >= 1600:
+    if args.start is None or args.start >= 1600:
         assert applied[0], "missing live game settings check"
     elif not applied[0]:
         print("No game settings hook observed. Checked the handshake only.")

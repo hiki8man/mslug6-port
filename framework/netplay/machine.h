@@ -47,7 +47,7 @@ struct Boot {
     std::string config = "game/game.toml";
     std::string replay;
     std::uint64_t rtc = 1770000000;
-    unsigned first = 2400;
+    unsigned first = Adapter::earliest_step;
     RuleValues rules{};
     Adapter adapter{};
     OutputSink* sink = nullptr;

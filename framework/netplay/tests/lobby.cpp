@@ -5,11 +5,13 @@
 #include <future>
 #include <random>
 #include <thread>
+#include <vector>
+
+#include "dream/runtime/pvr/spg.h"
 
 #include "boot/boot.h"
-#include "rom/rom_setup.h"
-
 #include "doctest.h"
+#include "rom/rom_setup.h"
 
 namespace dream::netplay {
 namespace {
@@ -22,6 +24,26 @@ constexpr RoomRule test_rules[]{
     {"rounds", "test.rounds", MenuOption::number(2, 10, 1, 4)},
     {"extra", "test.extra", MenuOption::toggle(true)},
 };
+
+TEST_CASE("the first synchronized input has a preceding VBlankOut on a fresh board") {
+    sched::Scheduler scheduler;
+    sh4::Intc cpu;
+    holly::Intc controller(cpu);
+    pvr::Spg spg(scheduler, controller);
+    std::vector<std::uint64_t> latches;
+    spg.on_vblank_out = [&] { latches.push_back(spg.frames()); };
+    scheduler.advance(2 * spg.frame_cycles());
+    REQUIRE(latches.size() == 2);
+    Adapter adapter;
+    CHECK(latches[0] + 1 == adapter.first_step);
+    CHECK(latches[1] == adapter.first_step);
+    CHECK(Boot{}.first == adapter.first_step);
+    adapter.first_step = 37;
+    CHECK(adapter.local_start() == 37);
+    adapter.verification_step = 81;
+    CHECK(adapter.local_start() == 81);
+    CHECK(adapter.first_step == 37);
+}
 
 TEST_CASE("unregistered P2P values stay empty and registered values are bounded") {
     Adapter plain;

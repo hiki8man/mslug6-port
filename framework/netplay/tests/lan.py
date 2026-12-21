@@ -25,7 +25,7 @@ def main():
     parser.add_argument("--lag-ms", type=int, default=24)
     parser.add_argument("--wait-ms", type=int, default=300)
     parser.add_argument("--steps", type=int, default=1800)
-    parser.add_argument("--start", type=int, default=1600)
+    parser.add_argument("--start", type=int, help="override the game's session start VBlank")
     parser.add_argument("--d1", type=int, default=2)
     parser.add_argument("--d2", type=int, default=2)
     parser.add_argument("--ra", type=int, default=1)
@@ -36,9 +36,11 @@ def main():
     parser.add_argument("--replay-input", type=Path)
     parser.add_argument("--pulse", action="store_true")
     args = parser.parse_args()
-    common = ["--ready", "--fixed-clock", "--start", str(args.start),
-              "--steps", str(args.steps), "--ra", str(args.ra), "--port", str(args.port),
+    common = ["--ready", "--fixed-clock", "--steps", str(args.steps),
+              "--ra", str(args.ra), "--port", str(args.port),
               "--lag-ms", str(args.lag_ms), "--d1", str(args.d1), "--d2", str(args.d2)]
+    if args.start is not None:
+        common += ["--start", str(args.start)]
     if args.replay_input:
         common += ["--replay-input", str(args.replay_input.resolve())]
     if args.pulse:

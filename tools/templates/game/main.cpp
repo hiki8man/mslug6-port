@@ -8,6 +8,8 @@ namespace net = dream::netplay;
 
 net::Adapter session(const dream::boot::GameProfile& profile) {
     net::Adapter adapter;
+    // Choose a later VBlank here if boot cannot yield between input latches.
+    adapter.first_step = net::Adapter::earliest_step;
     // Register only verified title-specific callbacks and patch keys here.
     return net::bind_adapter(profile, adapter);
 }

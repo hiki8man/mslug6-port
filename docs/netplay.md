@@ -11,7 +11,9 @@ and direct IPv4 UDP. The default build leaves `DREAM_NETPLAY` off.
 protocol 2 order. Difficulty uses the first value (1–8, default 4) and Blood &
 Violence uses the second (default on). The game owns the translation keys,
 patch list, rule application and guest memory checks. The adapter requests
-448-line cropping and a synchronized start at VBlank 1600. Keep the two wire
+448-line cropping and a synchronized start at VBlank 1600. Local verification
+defaults to VBlank 2400 and the loopback test script selects VBlank 3200.
+An explicit `--start` overrides these defaults. Keep the two wire
 positions stable when updating the framework. The [game-specific log checks](../game/tests/netplay_log.py)
 exercise the live board settings in the paired test.
 

@@ -134,6 +134,7 @@ dream::netplay::Adapter netplay_adapter() {
     adapter.enabled_patches = kSessionPatches;
     adapter.compatibility = id;
     adapter.first_step = 1600;
+    adapter.verification_step = 2400;
     adapter.crop_448p = true;
     return adapter;
 }

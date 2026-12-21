@@ -26,10 +26,16 @@ struct Adapter {
     bool (*safe_pause)(std::uint32_t pc, std::uint32_t pr) noexcept = nullptr;
     std::span<const std::string_view> enabled_patches{};
     Compatibility compatibility{};
-    unsigned first_step = 1600;
+    // SPG latches VBlankOut 0 before the first wrap. The driver needs that
+    // preceding latch as its initial rollback snapshot.
+    static constexpr unsigned earliest_step = 1;
+    unsigned first_step = earliest_step;
     bool crop_448p = false;
     RuleList rules{};
     // Called once on the guest thread before a negotiated cold boot.
     void (*set_rules)(const RuleValues&) = nullptr;
+    // Local verification and loopback may exercise a later point in the game.
+    unsigned verification_step = 0;
+    unsigned local_start() const { return verification_step ? verification_step : first_step; }
 };
 }  // namespace dream::netplay

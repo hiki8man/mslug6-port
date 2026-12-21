@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import re
+import runpy
 import socket
 import subprocess
 import tempfile
@@ -24,9 +25,13 @@ def free_pair():
 
 
 def main():
+    root = Path(__file__).resolve().parents[3]
+    checks = root / "game/tests/netplay_log.py"
+    game = runpy.run_path(str(checks)) if checks.is_file() else {}
     parser = argparse.ArgumentParser()
     parser.add_argument("executable", type=Path)
-    parser.add_argument("--start", type=int, default=3200)
+    parser.add_argument("--start", type=int, default=game.get("LOOPBACK_START"),
+                        help="override the game's loopback start VBlank")
     parser.add_argument("--steps", type=int, default=120)
     parser.add_argument("--lag-ms", type=int, default=24)
     parser.add_argument("--d1", type=int, default=2)
@@ -34,10 +39,10 @@ def main():
     parser.add_argument("--ra", type=int, default=1)
     parser.add_argument("--replay-input", type=Path)
     args = parser.parse_args()
-    root = Path(__file__).resolve().parents[3]
-    common = [str(args.executable.resolve()), "--start", str(args.start),
-              "--steps", str(args.steps), "--pulse", "--d1", str(args.d1),
-              "--d2", str(args.d2), "--ra", str(args.ra)]
+    common = [str(args.executable.resolve()), "--steps", str(args.steps), "--pulse",
+              "--d1", str(args.d1), "--d2", str(args.d2), "--ra", str(args.ra)]
+    if args.start is not None:
+        common += ["--start", str(args.start)]
     if args.replay_input:
         common.extend(["--replay-input", str(args.replay_input.resolve())])
     link = ["--port", free_pair(), "--lag-ms", str(args.lag_ms), "--loopback"]

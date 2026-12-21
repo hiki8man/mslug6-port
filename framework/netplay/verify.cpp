@@ -402,6 +402,7 @@ boot::LobbyExit open_lobby(boot::Live& live, const std::string& config, boot::St
     Boot start;
     start.config = config;
     start.first = adapter.first_step;
+    require(start.first >= Adapter::earliest_step, "first VBlank must be positive");
     validate_rules(adapter);
     start.adapter = adapter;
     RoomOptions options(adapter.rules);
@@ -526,7 +527,9 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
             explicit_rules = true;
         }
     }
-    require(steps && boot.first, "VBlanks and step counts start at one");
+    if (!first_set)
+        boot.first = menu || !pair.peer.empty() ? adapter.first_step : adapter.local_start();
+    require(steps && boot.first >= Adapter::earliest_step, "VBlanks and step counts start at one");
     require(pair.seat <= 2 && !(pair.seat && check), "select loopback or local verification");
     const auto ra = params.effective_ra();
     if (menu) {
@@ -552,8 +555,6 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
                 params.delay[i] = defaults.delay[i];
         if (!set_ra)
             params.runahead = defaults.runahead;
-        if (!first_set)
-            boot.first = adapter.first_step;
         if (!steps_set)
             steps = pair.window ? window_steps : 1800;
         pair.realtime |= pair.window || pair.audio;
