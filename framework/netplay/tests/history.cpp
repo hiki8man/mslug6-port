@@ -174,6 +174,33 @@ TEST_CASE("unread correction only replaces affected pad pages and reissues the c
     }
 }
 
+TEST_CASE("only a confirmed load chooses prediction after its exit") {
+    LoadGate gate;
+    CHECK_FALSE(gate.loading());
+    CHECK(gate.predicts_inputs());
+    CHECK_FALSE(gate.accepts(Load::None));
+    CHECK_FALSE(gate.accepts(Load::End));
+    CHECK_THROWS_AS(gate.confirm(Load::End), std::logic_error);
+    CHECK(gate.accepts(Load::BeginNoPrediction));
+    CHECK(gate.predicts_inputs());
+
+    gate.confirm(Load::BeginNoPrediction);
+    CHECK(gate.loading());
+    CHECK_FALSE(gate.predicts_inputs());
+    CHECK_FALSE(gate.accepts(Load::Begin));
+    CHECK(gate.accepts(Load::End));
+    gate.confirm(Load::End);
+    CHECK_FALSE(gate.loading());
+    CHECK_FALSE(gate.predicts_inputs());
+
+    gate.confirm(Load::Begin);
+    CHECK(gate.loading());
+    CHECK_FALSE(gate.predicts_inputs());
+    gate.confirm(Load::End);
+    CHECK_FALSE(gate.loading());
+    CHECK(gate.predicts_inputs());
+}
+
 TEST_CASE("first-step reuse checks consumption per seat and rejects special keys or load fences") {
     mem::DcMemory m;
     History h(m);
@@ -188,7 +215,7 @@ TEST_CASE("first-step reuse checks consumption per seat and rejects special keys
     for (auto key : {coin, unsigned(maple::kStart), 1u << 14, 1u << 15, 1u << 24,
                      unsigned(maple::kUp | maple::kDown), unsigned(maple::kLeft | maple::kRight)})
         CHECK_FALSE(h.reuse(parent, {key, 0}).has_value());
-    for (auto gate : {Load::Begin, Load::Title, Load::End}) {
+    for (auto gate : {Load::Begin, Load::BeginNoPrediction, Load::End}) {
         step.output.load = gate;
         h.begin();
         h.commit(original, step);

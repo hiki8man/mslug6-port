@@ -17,6 +17,10 @@ An explicit `--start` overrides these defaults. Keep the two wire
 positions stable when updating the framework. The [game-specific log checks](../game/tests/netplay_log.py)
 exercise the live board settings in the paired test.
 
+The adapter marks the title load with `Load::BeginNoPrediction`. Remote input
+prediction stays off after that load until the next normal load ends. Local
+runahead resumes at each load exit. These markers keep the protocol 2 values.
+
 ## Build the game with P2P play
 
 Use an x64 Developer PowerShell for Visual Studio with MSVC, CMake, Ninja,

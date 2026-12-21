@@ -13,6 +13,20 @@ struct Step {
 };
 using Observer = std::function<void(const Step&)>;
 
+// Only confirmed barriers advance the gate. Speculative markers can disappear
+// on replay and therefore never change the prediction mode on their own.
+class LoadGate {
+public:
+    bool accepts(Load marker) const;
+    void confirm(Load marker);
+    bool loading() const { return loading_; }
+    bool predicts_inputs() const { return !loading_ && predict_after_; }
+
+private:
+    bool loading_ = false;
+    bool predict_after_ = true;
+};
+
 // One call handles a whole Gekko event batch. Speculation is always undone
 // before control returns to the network pump, even on the final iteration.
 class Driver {

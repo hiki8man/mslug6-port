@@ -143,7 +143,8 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
     auto at = [&](int n) -> Step& { return tail[static_cast<unsigned>(n) % tail.size()]; };
     Driver driver(m, probe, [&](const Step& step) { at(step.frame) = step; });
     LocalInput source;
-    bool started = false, loading = false, title = false;
+    bool started = false;
+    LoadGate loads;
     int sampled = -1, confirmed = -1, consumed = -1;
     unsigned barriers = 0, locked = 0, slowdowns = 0;
     const int last = static_cast<int>(steps) - 1;
@@ -178,7 +179,7 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
             const auto& notice = *list[i];
             if (notice.type == GekkoSessionStarted)
                 started = true;
-            if (notice.type == GekkoTimeSync && pair.realtime && !loading)
+            if (notice.type == GekkoTimeSync && pair.realtime && !loads.loading())
                 extra = notice.data.time_sync.extra_us;
             require(notice.type != GekkoPlayerDisconnected && notice.type != GekkoDesyncDetected,
                     "Gekko peer lost or desynchronized");
@@ -217,8 +218,7 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
             return -1;
         for (int i = std::max(consumed + 1, driver.frame() - History::depth); i <= driver.frame();
              ++i) {
-            const auto marker = at(i).output.load;
-            if (loading ? marker == Load::End : marker == Load::Title || marker == Load::Begin)
+            if (loads.accepts(at(i).output.load))
                 return i;
         }
         return -1;
@@ -227,7 +227,7 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
     try {
         while (confirmed < last || gate() >= 0) {
             poll();
-            require(Clock::now() - progress < std::chrono::seconds(loading ? 30 : 15),
+            require(Clock::now() - progress < std::chrono::seconds(loads.loading() ? 30 : 15),
                     "input confirmation timeout");
             const auto trigger = gate();
             if (trigger >= 0 && drain_to < 0) {
@@ -252,7 +252,7 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
             if (drain_to >= 0 && confirmed == drain_to) {
                 require(trigger >= 0, "confirmed trigger vanished");
                 driver.boundary(*g);
-                if (loading && pair.wait_ms) {
+                if (loads.loading() && pair.wait_ms) {
                     const auto until = Clock::now() + std::chrono::milliseconds(pair.wait_ms);
                     while (Clock::now() < until) {
                         room->poll();
@@ -262,16 +262,14 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
                 }
                 if (m.sink())
                     m.sink()->publish(false);
-                room->barrier(loading ? 2u : 1u, confirmed, digest(m), inputs, sum, pump);
+                room->barrier(loads.loading() ? 2u : 1u, confirmed, digest(m), inputs, sum, pump);
                 ++barriers;
                 consumed = trigger;
                 drain_to = -1;
-                if (!loading)
-                    title = at(trigger).output.load == Load::Title;
-                loading = !loading;
-                driver.lockstep(loading);
-                gekko_set_input_prediction_window(g, loading || title ? 0 : History::depth);
-                set_ra(loading ? 0 : ra);
+                loads.confirm(at(trigger).output.load);
+                driver.lockstep(loads.loading());
+                gekko_set_input_prediction_window(g, loads.predicts_inputs() ? History::depth : 0);
+                set_ra(loads.loading() ? 0 : ra);
                 extra = 0;
                 progress = deadline = Clock::now();
                 continue;
@@ -285,7 +283,7 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
                 }
                 int count = 0;
                 const auto previews = driver.previews();
-                const bool synchronized = loading || drain_to >= 0;
+                const bool synchronized = loads.loading() || drain_to >= 0;
                 auto batch = gekko_update_session_ready(g, &count, !synchronized);
                 driver.process(batch, count);
                 notices();
@@ -293,7 +291,7 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
                     if (synchronized) {
                         require(driver.previews() == previews && gekko_confirmed_frame(g) == next,
                                 "prediction during load");
-                        if (loading)
+                        if (loads.loading())
                             ++locked;
                     }
                     if (pair.realtime) {

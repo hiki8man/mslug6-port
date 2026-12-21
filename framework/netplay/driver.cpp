@@ -9,6 +9,20 @@
 
 namespace dream::netplay {
 
+bool LoadGate::accepts(Load marker) const {
+    if (loading_)
+        return marker == Load::End;
+    return marker == Load::Begin || marker == Load::BeginNoPrediction;
+}
+
+void LoadGate::confirm(Load marker) {
+    if (!accepts(marker))
+        throw std::logic_error("unexpected load barrier");
+    loading_ = marker != Load::End;
+    if (loading_)
+        predict_after_ = marker == Load::Begin;
+}
+
 unsigned Parameters::effective_ra() const {
     if (delay[0] > 8 || delay[1] > 8 || runahead > 3)
         throw std::invalid_argument("invalid input delay or runahead");

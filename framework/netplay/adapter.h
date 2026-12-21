@@ -8,7 +8,10 @@
 #include "netplay/compatibility.h"
 
 namespace dream::netplay {
-enum class Load : std::uint8_t { None, Begin, Title, End };
+// Protocol 2 sends these values when peers agree on a confirmed boundary.
+// Both starts suspend prediction and runahead during the load. The game
+// selects whether to resume remote input prediction after the matching End.
+enum class Load : std::uint8_t { None = 0, Begin = 1, BeginNoPrediction = 2, End = 3 };
 
 // Protocol 2 has two 32-bit game values. Their wire order and semantics belong
 // to the port's rules revision. Keep all descriptors alive for the session.

@@ -89,7 +89,7 @@ void check_ms6_room_rules(Memory& m) {
 void observe_ms6_load(std::uint32_t entry, std::uint32_t caller) {
     if (entry == 0x8c1b6f26u && pending == Load::None) {
         if (caller == 0x8c1b6302u)
-            pending = Load::Title;
+            pending = Load::BeginNoPrediction;
         if (caller == 0x8c1b8c62u || caller == 0x8c1c3e2au)
             pending = Load::Begin;
     } else if (entry == 0x8c069d3cu ||
