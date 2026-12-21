@@ -70,7 +70,7 @@ TEST_CASE("unregistered P2P values stay empty and registered values are bounded"
 
 TEST_CASE("compatibility ignores paths and formatting but preserves game and patch identity") {
     rom::ChipSpec chips[] = {{{"chip", 0, 4096}, 1234}};
-    const rom::Cartridge cart{chips, 1, 8, 256, "game.bin"};
+    rom::Cartridge cart{chips, 1, 8, 256, "game.bin"};
     boot::GameProfile game{};
     game.id = "example";
     game.cartridge = &cart;
@@ -80,6 +80,17 @@ TEST_CASE("compatibility ignores paths and formatting but preserves game and pat
     static constexpr std::string_view patches[] = {"a", "bc"};
     auto identify = [&] { return linked_compatibility(game, 1, 1, 42, patches); };
     const auto id = identify();
+    CHECK(id.cartridge == 0xd2facf4a16707a9dull);  // Original layout fingerprint.
+    chips[0].mapped_size = 2048;
+    CHECK(identify().cartridge != id.cartridge);
+    chips[0].mapped_size = 0;
+    cart.region_size = 8192;
+    const auto padded = identify();
+    CHECK(padded.cartridge != id.cartridge);
+    cart.fill = 0xFF;
+    CHECK(identify().cartridge != padded.cartridge);
+    cart.fill = 0;
+    cart.region_size = 0;
     game.embedded_config = "# second installation\n[game]\nid = 'example'\ntitle='Title'\n"
                            "region = 'JP'\n[binary]\npath='other.bin'\nentry=0x8c010000\n"
                            "load_address=0x8c010000\n[atomiswave]\ncart='data/cart'\n";

@@ -41,10 +41,21 @@ std::uint64_t cartridge_id(const boot::GameProfile& game, const translator::Game
     id.byte(cart.key);
     id.word(cart.payload_offset);
     id.word(cart.payload_size);
+    bool extended_layout = cart.region_size || cart.fill;
     for (const auto& chip : cart.chips) {
         id.word(chip.offset);
         id.word(chip.size);
         id.word(chip.expected_crc);
+        if (chip.visible_size() != chip.size)
+            extended_layout = true;
+    }
+    // Preserve existing fingerprints for legacy boards. The same raw files can
+    // produce different guest reads when a suffix is hidden or a hole is filled.
+    if (extended_layout) {
+        id.word(cart.region_size);
+        id.byte(cart.fill);
+        for (const auto& chip : cart.chips)
+            id.word(chip.visible_size());
     }
     return id.value;
 }
