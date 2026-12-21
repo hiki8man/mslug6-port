@@ -125,8 +125,10 @@ def main():
             game["check_peers"](logs, args)
         assert a["confirmed"] == b["confirmed"] == str(args.steps)
         for peer in (a, b):
-            if "net_seed" in peer or not args.guest_executable:
+            if "checks" in peer or not args.guest_executable:
                 check_network(peer, args)
+        if all("checks" in peer for peer in (a, b)) or not args.guest_executable:
+            assert a["checks"] == b["checks"] == str(args.steps // 60), results
         for key in ("inputs", "TA", "PCM", "state", "nvram", "barriers", "lockstep"):
             assert a[key] == b[key], key
         if args.require_rollback:

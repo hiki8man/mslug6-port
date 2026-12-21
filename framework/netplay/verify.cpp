@@ -111,6 +111,11 @@ std::uint64_t digest(Machine& m) {
     return value;
 }
 
+void report_check(int frame, std::uint64_t state, std::uint64_t inputs, const Output& sum) {
+    std::printf("CHECK frame=%d state=%016llx inputs=%016llx TA=%016llx PCM=%016llx\n", frame,
+                state, inputs, sum.ta, sum.pcm);
+}
+
 void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned steps,
                const RoomOptions& pair, const Parameters& params, bool pulse, Room* room) {
     const int seat = static_cast<int>(pair.seat) - 1;
@@ -141,7 +146,18 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
     // fence on a forecast. Corrections overwrite both the input and marker.
     std::array<Step, History::depth + 2> tail{};
     auto at = [&](int n) -> Step& { return tail[static_cast<unsigned>(n) % tail.size()]; };
-    Driver driver(m, probe, [&](const Step& step) { at(step.frame) = step; });
+    // Capture while the banks and device pages still describe this exact step.
+    // The observer also runs on corrected/reused steps, never on runahead.
+    static_assert(History::depth + 2 < Room::check_interval);
+    int pending_frame = -1;
+    std::uint64_t pending_state = 0;
+    Driver driver(m, probe, [&](const Step& step) {
+        at(step.frame) = step;
+        if (Room::check_due(step.frame)) {
+            pending_frame = step.frame;
+            pending_state = driver.history().fingerprint();
+        }
+    });
     LocalInput source;
     bool started = false;
     LoadGate loads;
@@ -207,6 +223,13 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
                 inputs = input_digest(inputs, step.keys);
                 sum.ta = sum.ta * 16777619ull ^ step.output.ta;
                 sum.pcm = sum.pcm * 16777619ull ^ step.output.pcm;
+                if (Room::check_due(confirmed)) {
+                    require(pending_frame == confirmed, "missing confirmed checkpoint");
+                    if (room)
+                        room->check_confirmed(confirmed, pending_state, inputs, sum);
+                    else
+                        report_check(confirmed, pending_state, inputs, sum);
+                }
                 if (m.sink())
                     m.sink()->confirm(confirmed);
             }
@@ -350,10 +373,10 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
     std::printf(
         "PASS seat=%u confirmed=%d rollbacks=%u depth=%u inputs=%016llx TA=%016llx PCM=%016llx "
         "state=%016llx barriers=%u lockstep=%u previews=%u paced=%u elapsed_s=%.3f reused=%u "
-        "packets=%llu net_lost=%llu burst_lost=%llu net_seed=%u\n",
+        "packets=%llu net_lost=%llu burst_lost=%llu net_seed=%u checks=%u\n",
         pair.seat, confirmed + 1, stats.total_count, stats.max_frames, inputs, sum.ta, sum.pcm,
         state, barriers, locked, driver.previews(), slowdowns, elapsed, driver.reused(),
-        traffic.packets, traffic.lost, traffic.burst, net.seed);
+        traffic.packets, traffic.lost, traffic.burst, net.seed, room ? room->checks_passed() : 0u);
 }
 
 constexpr unsigned window_steps = 1000000;
@@ -654,6 +677,8 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
         driver.process(events, count);
         require(driver.frame() == static_cast<int>(i), "unexpected Gekko stall");
         driver.confirm(gekko_confirmed_frame(session.raw));
+        if (check && Room::check_due(driver.frame()))
+            report_check(driver.frame(), driver.history().fingerprint(), inputs, sum);
         elapsed += std::chrono::duration<double, std::milli>(Clock::now() - t).count();
         peak = std::max(peak, driver.history().retained_bytes());
         refs = std::max(refs, driver.history().references());

@@ -31,6 +31,12 @@ public:
     bool send_input(std::span<const char> data);
     unsigned take_input(std::span<char> dest);
     std::uint64_t session() const;
+    static constexpr int check_interval = 60;
+    static bool check_due(int frame) {
+        return frame >= 0 && frame % check_interval == check_interval - 1;
+    }
+    void check_confirmed(int frame, std::uint64_t state, std::uint64_t inputs, const Output&);
+    unsigned checks_passed() const;
     int align_load(int marker, Load kind, int simulated, const std::function<void()>& pump);
     void barrier(unsigned kind, int frame, std::uint64_t state, std::uint64_t inputs,
                  const Output& output, const std::function<void()>& pump);

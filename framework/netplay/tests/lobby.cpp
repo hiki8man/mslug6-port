@@ -503,5 +503,51 @@ TEST_CASE("network simulation repeats by seat and packet index and separates bur
     CHECK_FALSE(config.valid());
 }
 
+TEST_CASE("LAN compares only matching confirmed intervals across delayed and duplicate packets") {
+    RoomOptions one;
+    one.seat = 1;
+    one.port = 20000 + std::random_device{}() % 18000;
+    one.peer = "127.0.0.1";
+    one.ready = true;
+    auto two = one;
+    two.seat = 2;
+    Room host(one), guest(two);
+    Boot first, second;
+    first.adapter.compatibility = second.adapter.compatibility = test_id;
+    Parameters a{}, b{};
+    auto join = std::async(std::launch::async, [&] { guest.negotiate(second, b, 180); });
+    host.negotiate(first, a, 180);
+    join.get();
+    CHECK_THROWS_WITH(host.check_confirmed(0, 1, 2, {}), "invalid confirmed checkpoint");
+    host.check_confirmed(59, 1, 2, {3, 4});
+    std::this_thread::sleep_for(110ms);
+    host.poll();  // Retry while the first datagram is still queued.
+    guest.poll();
+    CHECK(guest.checks_passed() == 0);
+    guest.check_confirmed(59, 1, 2, {3, 4});
+    guest.check_confirmed(119, 5, 6, {7, 8});
+    REQUIRE(until([&] {
+        host.poll();
+        guest.poll();
+        return host.checks_passed() == 1 && guest.checks_passed() == 1;
+    }));
+    host.check_confirmed(119, 5, 6, {7, 8});
+    REQUIRE(until([&] {
+        host.poll();
+        guest.poll();
+        return host.checks_passed() == 2 && guest.checks_passed() == 2;
+    }));
+    host.check_confirmed(179, 123, 6, {7, 8});
+    CHECK_THROWS_WITH(
+        [&] {
+            guest.check_confirmed(179, 124, 6, {7, 8});
+            until([&] {
+                guest.poll();
+                return false;
+            });
+        }(),
+        "confirmed frame mismatch");
+}
+
 }  // namespace
 }  // namespace dream::netplay

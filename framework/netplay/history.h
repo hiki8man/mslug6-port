@@ -63,6 +63,8 @@ public:
     Ticket reset(int frame, Checkpoint::Image devices);
     void trim();
     Ticket current() const;
+    // The active branch only. Read the live banks and saved device pages in place.
+    std::uint64_t fingerprint() const;
     void begin();
     Ticket commit(Checkpoint::Image devices, const StepInfo& step = {});
     // One before-image can span an entire runahead sequence or an aborted step.

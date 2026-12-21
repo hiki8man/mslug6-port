@@ -49,6 +49,7 @@ def main():
         common.extend(["--replay-input", str(args.replay_input.resolve())])
     link = ["--port", free_pair(), *network_options(args), "--loopback"]
     results = []
+    checkpoints = []
     with contextlib.ExitStack() as stack:
         jobs = []
         try:
@@ -65,13 +66,16 @@ def main():
                 line = text.split("PASS ")[-1].strip()
                 print(line)
                 results.append(dict(re.findall(r"(\w+)=([\w./]+)", line)))
+                checkpoints.append([row for row in text.splitlines() if row.startswith("CHECK ")])
         finally:
             for child, _ in jobs:
                 if child.poll() is None:
                     child.kill()
                 child.wait()
-    for peer in results[1:]:
+    assert len(checkpoints[0]) == args.steps // 60
+    for peer, samples in zip(results[1:], checkpoints[1:]):
         check_network(peer, args)
+        assert samples == checkpoints[0], (peer["seat"], samples, checkpoints[0])
         if int(peer["confirmed"]) != args.steps or int(peer["depth"]) > 6:
             raise RuntimeError("incorrect confirmation or rollback depth")
         for field in ("inputs", "TA", "PCM", "state"):

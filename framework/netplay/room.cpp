@@ -5,6 +5,7 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <map>
 #include <random>
 #include <stdexcept>
 #include <thread>
@@ -37,7 +38,9 @@ enum Code : std::uint32_t {
     Probe,
     PlayInput,
     Ping,
-    Pong
+    Pong,
+    Health,
+    HealthAck
 };
 struct Header {
     std::uint32_t tag, seq, code, from, to;
@@ -58,6 +61,29 @@ struct Point {
     std::uint64_t state, inputs, ta, pcm;
     std::int32_t frame;
     std::uint32_t kind;
+};
+struct Comparison {
+    Point local{}, peer{};
+    Clock::time_point retry{};
+    bool acknowledged = false, compared = false;
+
+    void compare(unsigned& passed) {
+        if (compared || !local.kind || !peer.kind)
+            return;
+        auto same = [&](const char* field, std::uint64_t a, std::uint64_t b) {
+            if (a != b) {
+                std::fprintf(stderr, "LAN desync frame=%d field=%s local=%016llx peer=%016llx\n",
+                             local.frame, field, a, b);
+                throw std::runtime_error("confirmed frame mismatch");
+            }
+        };
+        same("inputs", local.inputs, peer.inputs);
+        same("TA", local.ta, peer.ta);
+        same("PCM", local.pcm, peer.pcm);
+        same("state", local.state, peer.state);
+        compared = true;
+        ++passed;
+    }
 };
 static_assert(sizeof(Header) == 20 && sizeof(Hello) == 88 && sizeof(Point) == 40);
 static_assert(sizeof(Compatibility) == 40 && sizeof(Offer) == 96);
@@ -107,6 +133,12 @@ struct Room::Link {
     Compatibility reviewed_id{};
     Parameters reviewed{};
     bool left = false, timer = false;
+    // Optional control codes use the confirmed frame as their own sequence.
+    // They never advance or block a load exchange. Older protocol-2 peers
+    // ignore both codes and continue to verify the original full barriers.
+    std::map<int, Comparison> checks;
+    int last_check = -1;
+    unsigned passed = 0;
     explicit Link(const RoomOptions& opt) : settings(opt) {
         WSADATA data{};
         check(!WSAStartup(MAKEWORD(2, 2), &data), "WSAStartup failed");
@@ -183,9 +215,46 @@ struct Room::Link {
             std::memcpy(buf.data() + sizeof(hdr), body.data(), body.size());
         return send(fd, buf.data(), static_cast<int>(sizeof(hdr) + body.size()), 0);
     }
+    void send_checks() {
+        if (checks.empty())
+            return;
+        const auto now = Clock::now();
+        for (auto& [frame, entry] : checks) {
+            if (!entry.local.kind || entry.acknowledged || now < entry.retry)
+                continue;
+            send_packet(Health, static_cast<std::uint32_t>(frame),
+                        {reinterpret_cast<const std::uint8_t*>(&entry.local), sizeof(Point)});
+            entry.retry = now + 100ms;
+        }
+    }
+    void accept_check(const Header& h, const char* body, std::size_t size) {
+        // Each peer can be ahead by at most a prediction tail and input delay.
+        // Keep one future sample and a bounded retry window for reordered packets.
+        if (h.seq > static_cast<unsigned>(last_check + check_interval))
+            return;
+        const int frame = static_cast<int>(h.seq);
+        if (!check_due(frame) || frame < last_check - 2 * check_interval)
+            return;
+        if (h.code == HealthAck) {
+            if (!size && checks.contains(frame))
+                checks.at(frame).acknowledged = true;
+            return;
+        }
+        if (size != sizeof(Point))
+            return;
+        Point peer{};
+        std::memcpy(&peer, body, sizeof(peer));
+        if (peer.frame != frame || peer.kind != 1)
+            return;
+        send_packet(HealthAck, h.seq, {});
+        auto& entry = checks[frame];
+        entry.peer = peer;
+        entry.compare(passed);
+    }
     // ACK a duplicate even after advancing to the next exchange. Do not
     // acknowledge future barriers until this side is at the same safe point.
     void receive(bool active, std::span<std::uint8_t> dest, bool& acked, bool& got) {
+        send_checks();
         for (int i = 0; i < 64; ++i) {
             std::array<char, sizeof(Header) + max_input> buf;
             const int n = recv(fd, buf.data(), static_cast<int>(buf.size()), 0);
@@ -218,6 +287,11 @@ struct Room::Link {
                 remote = h.from;
             if (!remote)
                 continue;
+            if (h.code == Health || h.code == HealthAck) {
+                accept_check(h, buf.data() + sizeof(Header),
+                             static_cast<std::size_t>(n) - sizeof(Header));
+                continue;
+            }
             // Gekko handles delivery and ordering itself. Preserve packets
             // that arrive while the main loop is inside a load barrier.
             if (h.code == PlayInput) {
@@ -559,6 +633,23 @@ std::uint64_t Room::session() const {
     auto& l = *link_;
     const bool host = l.settings.seat == 1;
     return (std::uint64_t(host ? l.local : l.remote) << 32) | (host ? l.remote : l.local);
+}
+void Room::check_confirmed(int frame, std::uint64_t state, std::uint64_t inputs,
+                           const Output& output) {
+    auto& l = *link_;
+    check(check_due(frame) && frame == l.last_check + check_interval,
+          "invalid confirmed checkpoint");
+    l.last_check = frame;
+    l.checks.erase(l.checks.begin(), l.checks.lower_bound(frame - 2 * check_interval));
+    auto& entry = l.checks[frame];
+    entry.local = {state, inputs, output.ta, output.pcm, frame, 1};
+    l.send_checks();
+    entry.compare(l.passed);
+    if (frame == 2 * check_interval - 1 && !l.passed)
+        std::fprintf(stderr, "LAN awaiting periodic checks (older peer or packet loss)\n");
+}
+unsigned Room::checks_passed() const {
+    return link_->passed;
 }
 void Room::negotiate(Boot& boot, Parameters& p, unsigned steps) {
     auto& l = *link_;

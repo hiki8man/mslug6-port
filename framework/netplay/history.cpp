@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <deque>
 #include <stdexcept>
@@ -237,6 +238,33 @@ Ticket History::current() const {
     if (impl_->entries.empty())
         throw std::logic_error("no rollback baseline");
     return impl_->entries.back().ticket;
+}
+std::uint64_t History::fingerprint() const {
+    const auto& h = *impl_;
+    if (Impl::active || h.entries.empty())
+        throw std::logic_error("cannot checksum an unfinished step");
+    // Read four words in parallel. Neither the undo log nor the ticket, shared
+    // page addresses, renderer cache, or input-reuse metadata enter the digest.
+    using Words = std::array<std::uint64_t, 4>;
+    constexpr std::uint64_t prime = 1099511628211ull;
+    std::uint64_t hash = 14695981039346656037ull;
+    auto append = [&](const Byte* data, std::size_t size) {
+        Words lanes{};
+        hash = (hash ^ size) * prime;
+        while (size >= sizeof(Words)) {
+            Words block;
+            std::memcpy(block.data(), data, sizeof(block));
+            for (unsigned i = 0; i < lanes.size(); ++i)
+                lanes[i] = std::rotl((lanes[i] ^ block[i]) * prime, 27);
+            data += sizeof(block);
+            size -= sizeof(block);
+        }
+        for (auto lane : lanes) hash = std::rotl((hash ^ lane) * prime, 27);
+        for (std::size_t i = 0; i < size; ++i) hash = (hash ^ data[i]) * prime;
+    };
+    for (const auto& bank : h.ranges) append(bank.base, bank.size);
+    for (const auto& p : h.entries.back().devices.pages) append(p->data(), p->size());
+    return hash;
 }
 void History::begin() {
     if (Impl::active || impl_->entries.empty())

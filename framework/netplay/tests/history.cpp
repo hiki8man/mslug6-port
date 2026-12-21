@@ -130,6 +130,34 @@ TEST_CASE("disconnect keeps only the confirmed branch") {
     CHECK_THROWS_AS(h.abandon_after(1), std::logic_error);
 }
 
+TEST_CASE("a state fingerprint covers the live banks and saved devices, independent of history") {
+    mem::DcMemory m;
+    History h(m);
+    CHECK_THROWS_AS(h.fingerprint(), std::logic_error);
+    const auto initial = h.reset(-1, stamp(0));
+    const auto first = h.fingerprint();
+    for (auto address : {0x8c000001u, 0xa4000020u, 0x00800101u}) {
+        h.begin();
+        m.write8(address, 42);
+        CHECK_THROWS_AS(h.fingerprint(), std::logic_error);
+        h.commit(stamp(0));
+        CHECK(h.fingerprint() != first);
+        h.rewind(initial);
+        CHECK(h.fingerprint() == first);
+    }
+    h.begin();
+    auto changed = std::make_shared<Checkpoint::Buffer>(*stamp(0));
+    changed->back() = 1;
+    h.commit(changed);
+    CHECK(h.fingerprint() != first);
+    h.rewind(initial);
+    h.begin();
+    m.write8(0x8c000000, 123);
+    h.discard();
+    h.reset(59, stamp(0));
+    CHECK(h.fingerprint() == first);
+}
+
 Checkpoint::Image pads(const StepInfo& step) {
     auto data = std::make_shared<Checkpoint::Buffer>(32769, 0x5a);
     for (unsigned i = 0; i < 2; ++i) {
@@ -161,6 +189,9 @@ TEST_CASE("unread correction only replaces affected pad pages and reissues the c
         CHECK(m.read32(0x8c000100) == 0);
         CHECK(h.current().frame == old.frame);
         CHECK(h.current().serial != old.serial);
+        History replay(m);
+        replay.reset(old.frame, pads(step));
+        CHECK(replay.fingerprint() == h.fingerprint());
         CHECK(h.retained_bytes() == retained + (first == 128 ? 16384 : 32768));
         CHECK_THROWS_AS(h.rewind(old), std::logic_error);
         CHECK_THROWS_AS(h.reuse(old, step.keys), std::logic_error);
