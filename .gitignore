@@ -1,5 +1,16 @@
 # User-supplied ROMs, decrypted payloads, saves, and generated C++ shards are never committed.
 /local/
+/data/
+/nvram/
+/save/
+/extracted/
+/rom/
+/roms/
+/gen/
+*.rep
+*.raw
+*.wav
+*.dmp
 /game/config.toml
 /game/cart/
 /src/game/cart/
@@ -16,7 +27,8 @@ game/bindings.txt
 game/suggested.toml
 *.bin
 *.BIN
-!tests/**/*.bin
+!tests/sh4/programs/*.bin
+!tests/sh4/cprogs/c1_idioms.bin
 *.gdi
 *.cdi
 *.chd
