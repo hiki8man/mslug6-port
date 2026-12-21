@@ -399,8 +399,7 @@ std::uint64_t Renderer::texture_hash(const Polygon& polygon) const {
 bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSettings& fog,
                       const std::function<void()>& textures_ready) {
     api.ActiveTexture(GL_TEXTURE0);
-    const unsigned scale = LinearSpriteAtlas::level_for_width(target.width);
-    linear_atlas_.prepare(frame, vram_, palette_, linear_softening ? scale : 0u);
+    linear_atlas_.prepare(frame, vram_, palette_, linear_level);
     prepare_textures(frame);
     if (textures_ready)
         textures_ready();

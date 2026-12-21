@@ -115,6 +115,7 @@ void Frame::clear() {
     vertices.clear();
     for (auto& l : lists) l.clear();
     modifiers.clear();
+    sprite_layout = nullptr;
     min_z = 0;
     max_z = 0;
     strips = 0;

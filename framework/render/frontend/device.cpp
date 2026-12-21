@@ -116,8 +116,9 @@ public:
                 return api.render(image, request.frame, request.alpha_ref, request.fog,
                                   plan.integer_step(plan.width), request.textures_ready);
             } else {
-                api.linear_softening =
-                    filter.level && !plan.writeback && plan.filter == VideoFilter::LinearSoftening;
+                api.linear_level = !plan.writeback && plan.filter == VideoFilter::LinearSoftening
+                                       ? filter.level
+                                       : 0u;
                 return api.render(image, request.frame, request.alpha_ref, request.fog,
                                   request.textures_ready);
             }
@@ -134,7 +135,7 @@ public:
                 result.cache = api.sprite_cache_stats();
                 result.active_level = filter.level;
             } else {
-                result.active_level = api.linear_softening ? filter.level : 0;
+                result.active_level = api.linear_level;
             }
         }
         if (plan.writeback) {

@@ -67,6 +67,8 @@ struct ModifierTriangle {
     std::uint32_t isp = 0;
 };
 
+struct SpriteLayout;
+
 // Everything one render needs.
 struct Frame {
     std::vector<Vertex> vertices;
@@ -76,6 +78,9 @@ struct Frame {
     float min_z = 0, max_z = 0;
     // Diagnostics, and what the headless tests assert on.
     std::uint32_t strips = 0, sprites = 0, dropped_vertices = 0, unknown_parameters = 0;
+
+    // Display metadata supplied by the active game, never produced by TA decoding.
+    const SpriteLayout* sprite_layout = nullptr;
 
     void clear();
     std::size_t polygon_count() const noexcept;

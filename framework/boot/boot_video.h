@@ -100,6 +100,7 @@ struct Live {
     VideoStress stress;
     unsigned screenshots = 0, captures = 0;
     bool show_fps = true;
+    const render::SpriteLayout* sprite_layout = nullptr;
     void (*enable_sprite_tags)(bool) = nullptr;
     std::string bindings_path;
     std::uint64_t screenshot_at = 0, capture_at = 0;

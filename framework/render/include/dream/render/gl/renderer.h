@@ -53,7 +53,7 @@ public:
                         std::uint32_t& height) const;
 
     const std::string& error() const noexcept { return error_; }
-    bool linear_softening = false;
+    unsigned linear_level = 0;
     std::size_t filtered_sprite_quads() const noexcept { return linear_atlas_.size(); }
     std::uint32_t decoded = 0, failed = 0, overwritten = 0;
 

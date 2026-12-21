@@ -70,7 +70,7 @@ void WindowRun::render_stream(const std::vector<std::uint32_t>& stream) {
                      (unsigned long long)machine.sys.spg.frames(), stream.size());
     const bool to_texture = (machine.pvr.reg(0x060) & 0x01000000u) != 0;
     auto job = snapshots.draw(machine.sys, machine.pvr.reg_block(), stream, patches);
-    if (!to_texture && !opt.writeback && game.capture_sprite_tags)
+    if (!to_texture && !opt.writeback && live->sprite_layout)
         job.sprite_groups = game.capture_sprite_tags(stream);
     std::future<bool> completed;
     if (to_texture || opt.writeback) {

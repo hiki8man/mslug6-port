@@ -62,7 +62,7 @@ public:
     IDirect3DDevice9* device() const noexcept { return device_.Get(); }
     const std::string& error() const noexcept { return error_; }
     std::size_t filtered_sprite_quads() const noexcept { return linear_atlas_.size(); }
-    bool linear_softening = false;
+    unsigned linear_level = 0;
     std::uint32_t decoded = 0, failed = 0, overwritten = 0;
 
 private:

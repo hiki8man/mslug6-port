@@ -1,6 +1,9 @@
 #include "game.h"
 
 #include "aw_project.h"
+#ifdef DREAM_WITH_RENDERER
+#include "dream/render/sprite_filter.h"
+#endif
 #include "game/audio/sources.h"
 #include "game/i18n/translations.h"
 #include "game/native/native.h"
@@ -23,6 +26,7 @@ dream::boot::GameProfile game::profile() {
 #endif
 #ifdef DREAM_WITH_RENDERER
     result.crop = {16, 16};
+    result.sprite_layout = &dream::render::kPalette4SpriteLayout;
     result.enable_sprite_tags = dream::mslug6::enable_sprite_tags;
     result.capture_sprite_tags = dream::mslug6::capture_sprite_tags;
     result.capture_state = dream::mslug6::capture_sprite_state;

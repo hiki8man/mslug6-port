@@ -135,7 +135,8 @@ bool Live::render(VideoRender& job) {
     const auto extent = device_->extent();
     const auto plan = render::frontend::plan_draw(
         extent.width, extent.height, presentation_.crop, fixed_scale_steps_, video_filter_,
-        !job.sprite_groups.empty(), valid_target && job.writeback, slot != nullptr);
+        !job.sprite_groups.empty(), valid_target && job.writeback, slot != nullptr, sprite_layout);
+    frame.sprite_layout = plan.sprite_layout;
     const auto alpha = static_cast<float>(regs[0x11C / 4] & 0xFFu) / 255.0f;
     render::FogSettings fog{};
     render::describe_fog(regs, fog);

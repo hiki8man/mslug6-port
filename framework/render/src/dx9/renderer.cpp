@@ -401,8 +401,7 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
                       const std::function<void()>& textures_ready) {
     device_->SetTexture(0, nullptr);
     device_->SetTexture(1, nullptr);
-    const unsigned level = LinearSpriteAtlas::level_for_width(target.width);
-    linear_atlas_.prepare(frame, vram_, palette_, linear_softening ? level : 0u);
+    linear_atlas_.prepare(frame, vram_, palette_, linear_level);
     if (!prepare_textures(frame))
         return false;
     if (textures_ready)

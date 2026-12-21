@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "dream/render/presentation.h"
 #include "dream/render/texture.h"
 #include "dream/render/tsp.h"
 
@@ -173,7 +174,7 @@ std::optional<std::pair<int, int>> find_join(const Part& first, const Part& seco
         return {};
     const int dx = static_cast<int>(std::round(x)), dy = static_cast<int>(std::round(y));
     constexpr int half = kTile / 2;
-    // Limit joins to the game's whole-tile and single-axis half-tile layout.
+    // Limit joins to whole-tile and single-axis half-tile layout.
     if (!near(x, static_cast<float>(dx)) || !near(y, static_cast<float>(dy)))
         return {};
     if (dx % half || dy % half || (dx % kTile && dy % kTile))
@@ -208,7 +209,7 @@ std::optional<std::pair<int, int>> find_join(const Part& first, const Part& seco
     return std::pair{dx, dy};
 }
 
-// The game's quads either span a standalone 16x16 texture or fetch a 16x16
+// Quads either span a standalone 16x16 texture or fetch a 16x16
 // tile of a palette atlas. The atlas UVs are inset by a quarter texel at each end.
 bool describe_tile(const Frame& frame, const Polygon& poly, Tile& tile) {
     if (poly.count != 4 || !(poly.pcw & 8u) || poly.first > frame.vertices.size() ||
@@ -271,11 +272,9 @@ bool read_sprite_tile(const TextureInfo& info, unsigned x, unsigned y,
     return true;
 }
 
-}  // namespace
-
-void prepare_sprite_tiles(const Frame& frame, std::span<const std::uint8_t> vram,
-                          std::span<const std::uint32_t, 1024> palette,
-                          const SpriteCallbacks& callbacks) {
+void prepare_palette4_tiles(const Frame& frame, std::span<const std::uint8_t> vram,
+                            std::span<const std::uint32_t, 1024> palette,
+                            const SpriteCallbacks& callbacks) {
     using Fallback = SpriteFallback;
     const auto record_fallback = [&](const Polygon& p, Fallback reason, std::size_t bytes = 0) {
         callbacks.fallback({p.first, p.sprite_group, p.tcw, reason, bytes});
@@ -473,5 +472,19 @@ void prepare_sprite_tiles(const Frame& frame, std::span<const std::uint8_t> vram
         }
     }
 }
+
+// These sprites are normally drawn at twice their source resolution.
+// Each half step of internal resolution can use one more xBRZ level.
+unsigned palette4_scale(SpriteFilter filter, unsigned viewport_width, unsigned render_width,
+                        unsigned guest_width) noexcept {
+    if (filter == SpriteFilter::Xbrz)
+        return std::min(
+            render_scale_steps(std::min(viewport_width, render_width), guest_width, true), 6u);
+    return render_width >= 2 * guest_width ? 4u : 2u;
+}
+
+}  // namespace
+
+const SpriteLayout kPalette4SpriteLayout{prepare_palette4_tiles, palette4_scale};
 
 }  // namespace dream::render

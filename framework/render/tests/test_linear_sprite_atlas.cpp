@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "dream/render/linear_sprite_atlas.h"
+#include "dream/render/sprite_filter.h"
 
 #include "doctest.h"
 
@@ -38,8 +39,39 @@ unsigned origin(const LinearSpriteAtlas::Binding& binding) {
 
 }  // namespace
 
+TEST_CASE("linear sprite atlas: tags need a registered assembler and scale selector") {
+    Frame frame;
+    const auto quad = add_tile(frame, 1, 0, 0);
+    std::array<std::uint8_t, 128> pixels{};
+    const Palette palette{0xff112233u};
+    LinearSpriteAtlas atlas;
+    atlas.prepare(frame, pixels, palette, 2);
+    CHECK_FALSE(atlas.find(quad));
+
+    SpriteLayout layout{kPalette4SpriteLayout.prepare};
+    frame.sprite_layout = &layout;
+    atlas.prepare(frame, pixels, palette, 2);
+    CHECK_FALSE(atlas.find(quad));
+
+    layout.scale = kPalette4SpriteLayout.scale;
+    layout.prepare = [](const Frame& f, std::span<const std::uint8_t>,
+                        std::span<const std::uint32_t, 1024>, const SpriteCallbacks& callbacks) {
+        std::array<std::uint32_t, 256> rgba{};
+        rgba.fill(0xffabcdefu);
+        const auto& list = f.lists[static_cast<unsigned>(ListType::Translucent)];
+        if (callbacks.scale(1, 16, 16, rgba).ready)
+            callbacks.bind(list.front().first, 1, {0, 0, 1, 1});
+    };
+    atlas.prepare(frame, pixels, palette, 2);
+    REQUIRE(atlas.find(quad));
+    CHECK(atlas.page(0)[origin(*atlas.find(quad))] == 0xffabcdefu);
+    frame.clear();
+    CHECK_FALSE(frame.sprite_layout);
+}
+
 TEST_CASE("linear sprite atlas: neighbours cross seams and only the outer edge clamps") {
     Frame frame;
+    frame.sprite_layout = &kPalette4SpriteLayout;
     auto left = add_tile(frame, 1, 0, 0);
     auto right = add_tile(frame, 1, 32, 128);
     std::array<std::uint8_t, 256> pixels{};
@@ -64,6 +96,7 @@ TEST_CASE("linear sprite atlas: neighbours cross seams and only the outer edge c
 TEST_CASE(
     "linear sprite atlas: only valid tagged sprites change UVs, disabling restores originals") {
     Frame frame;
+    frame.sprite_layout = &kPalette4SpriteLayout;
     // Depth and texture alone cannot distinguish a world sprite from a FIX draw.
     auto actor = add_tile(frame, 1, 0, 0, 1.0f);
     auto hud = add_tile(frame, 0, 32, 0, 1.0f);
@@ -102,6 +135,7 @@ TEST_CASE(
 
 TEST_CASE("linear sprite atlas: overlapping pieces share colour but keep texel ownership") {
     Frame frame;
+    frame.sprite_layout = &kPalette4SpriteLayout;
     auto left = add_tile(frame, 1, 0, 0);
     auto right = add_tile(frame, 2, 0, 128);
     std::array<std::uint8_t, 256> pixels{};
@@ -126,6 +160,7 @@ TEST_CASE("linear sprite atlas: overlapping pieces share colour but keep texel o
 
 TEST_CASE("linear sprite atlas: page overflow and palette refresh") {
     Frame frame;
+    frame.sprite_layout = &kPalette4SpriteLayout;
     for (unsigned i = 0; i < 197; ++i) add_tile(frame, i + 1, static_cast<float>(i) * 32.0f, 0);
     Palette palette{0xff112233u};
     std::array<std::uint8_t, 128> pixels{};

@@ -125,7 +125,7 @@ the entry points to a complete instruction inside it.
   `dream::project::kProfile` in `game/game.cpp` and attach callbacks for this title's
   patch factories, native switch, arcade settings or sprite tags as needed.
 - The Tab menu always provides master volume. Register `audio_sources` to add
-  separate audio groups. Sprite filters require both `enable_sprite_tags` and
+  separate audio groups. Sprite filters require a `sprite_layout`, `enable_sprite_tags`,
   `capture_sprite_tags` and a compatible renderer. Patch and cheat menus appear
   independently when the adapter supplies entries for them.
 - Keep reusable routines in [`framework/native/`](native-helpers.md). MS6 binds

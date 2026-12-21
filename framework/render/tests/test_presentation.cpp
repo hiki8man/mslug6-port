@@ -76,8 +76,8 @@ TEST_CASE("presentation: stretch fills only the final viewport, including croppe
         CHECK(stretch.viewport(0, 720).height == 0);
         CHECK(stretch.viewport(1280, 0).width == 0);
         for (auto filter : {VideoFilter::Original, VideoFilter::SpriteXbrzAuto}) {
-            const auto plan =
-                frontend::plan_draw(1920, 1080, stretch.crop, 0, filter, true, false, true);
+            const auto plan = frontend::plan_draw(1920, 1080, stretch.crop, 0, filter, true, false,
+                                                  true, &kPalette4SpriteLayout);
             CHECK(plan.width == 1280);
             CHECK(plan.height == 960);
             CHECK(plan.viewport.width == native.width);
@@ -122,12 +122,11 @@ TEST_CASE("presentation: without xBRZ the internal scale uses whole steps") {
 }
 
 TEST_CASE("sprite xBRZ: fitted viewport and render target both limit the level") {
-    using dream::render::fit_presentation;
-    using dream::render::sprite_xbrz_scale;
-    constexpr auto scale = [](unsigned width, unsigned height, unsigned render_width,
-                              unsigned guest_height = 480) {
-        return sprite_xbrz_scale(fit_presentation(width, height, 640, guest_height), render_width,
-                                 640);
+    using namespace dream::render;
+    const auto scale = [](unsigned width, unsigned height, unsigned render_width,
+                          unsigned guest_height = 480) {
+        const auto viewport = fit_presentation(width, height, 640, guest_height);
+        return kPalette4SpriteLayout.scale(SpriteFilter::Xbrz, viewport.width, render_width, 640);
     };
     CHECK(scale(960, 720, 1920) == 3);
     CHECK(scale(1152, 864, 960) == 3);
@@ -143,22 +142,42 @@ TEST_CASE("sprite xBRZ: fitted viewport and render target both limit the level")
     CHECK(scale(1920, 1344, 1920, 448) == 6);
 }
 
+TEST_CASE("draw plan: only a complete registered layout chooses sprite levels") {
+    using namespace dream::render;
+    const auto select = [](const SpriteLayout* layout, bool tagged = true) {
+        return frontend::plan_draw(1600, 1200, {}, 0, VideoFilter::SpriteXbrzAuto, tagged, false,
+                                   true, layout);
+    };
+    CHECK(select(nullptr).filter == VideoFilter::Original);
+    CHECK(select(nullptr).width == 1280);
+    SpriteLayout custom{kPalette4SpriteLayout.prepare};
+    CHECK(select(&custom).sprites(1600).level == 0);
+    custom.scale = [](SpriteFilter, unsigned, unsigned, unsigned) noexcept { return 3u; };
+    CHECK(select(&custom).sprites(1600).level == 3);
+    CHECK(select(&custom, false).sprites(1600).level == 0);
+    CHECK(select(&custom, false).width == select(&custom).width);
+    custom.scale = [](SpriteFilter, unsigned, unsigned, unsigned) noexcept { return 7u; };
+    CHECK(select(&custom).sprites(1600).level == 0);
+}
+
 TEST_CASE("draw plan: integer rendering, xBRZ half steps and resize fallback") {
     using namespace dream::render;
     using frontend::plan_draw;
-    const auto original = plan_draw(1600, 1200, {}, 0, VideoFilter::Original, true, false, true);
+    const auto original = plan_draw(1600, 1200, {}, 0, VideoFilter::Original, true, false, true,
+                                    &kPalette4SpriteLayout);
     CHECK(original.width == 1280);
     CHECK(original.height == 960);
     CHECK(original.sprites(original.width).level == 0);
-    const auto xbrz = plan_draw(1600, 1200, {}, 0, VideoFilter::SpriteXbrzAuto, true, false, true);
+    const auto xbrz = plan_draw(1600, 1200, {}, 0, VideoFilter::SpriteXbrzAuto, true, false, true,
+                                &kPalette4SpriteLayout);
     CHECK(xbrz.width == 1600);
     CHECK(xbrz.height == 1200);
     CHECK(xbrz.sprites(xbrz.width).level == 5);
     CHECK(xbrz.sprites(960).level == 3);
     CHECK(xbrz.integer_step(xbrz.width) == 1.25f);
     CHECK(xbrz.integer_step(1280) == 0.f);
-    const auto capped =
-        plan_draw(2560, 1920, {}, 0, VideoFilter::SpriteXbrzAuto, true, false, true);
+    const auto capped = plan_draw(2560, 1920, {}, 0, VideoFilter::SpriteXbrzAuto, true, false, true,
+                                  &kPalette4SpriteLayout);
     CHECK(capped.sprites(capped.width).level == 6);
 }
 
@@ -167,22 +186,24 @@ TEST_CASE("draw plan: no sprite processing on scratch targets or untagged quads"
     using frontend::plan_draw;
     for (auto filter :
          {VideoFilter::ScaleNxPlus, VideoFilter::LinearSoftening, VideoFilter::SpriteXbrzAuto}) {
-        const auto scratch =
-            plan_draw(1920, 1080, VerticalCrop{16, 16}, 6, filter, true, true, false);
+        const auto scratch = plan_draw(1920, 1080, VerticalCrop{16, 16}, 6, filter, true, true,
+                                       false, &kPalette4SpriteLayout);
         CHECK(scratch.width == 640);
         CHECK(scratch.height == 480);
         CHECK(scratch.writeback);
         CHECK(scratch.sprites(scratch.width).level == 0);
         CHECK(scratch.integer_step(960) == 0.f);
-        const auto no_tags = plan_draw(1440, 1080, {}, 0, filter, false, false, true);
+        const auto no_tags =
+            plan_draw(1440, 1080, {}, 0, filter, false, false, true, &kPalette4SpriteLayout);
         CHECK(no_tags.sprites(no_tags.width).level == 0);
     }
-    const auto scale = plan_draw(1920, 1080, {}, 0, VideoFilter::ScaleNxPlus, true, false, true);
+    const auto scale = plan_draw(1920, 1080, {}, 0, VideoFilter::ScaleNxPlus, true, false, true,
+                                 &kPalette4SpriteLayout);
     CHECK(scale.sprites(640).level == 2);
     CHECK(scale.sprites(1280).level == 4);
     CHECK(scale.sprites(1920).level == 4);
     const auto soft = plan_draw(640, 448, VerticalCrop{16, 16}, 0, VideoFilter::LinearSoftening,
-                                true, false, true);
+                                true, false, true, &kPalette4SpriteLayout);
     CHECK(soft.sprites(640).algorithm == SpriteFilter::LinearSoftening);
     CHECK(soft.viewport.height == 448);
     CHECK(soft.height == 480);

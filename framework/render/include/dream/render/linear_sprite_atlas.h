@@ -16,7 +16,6 @@ namespace dream::render {
 class LinearSpriteAtlas {
 public:
     static constexpr unsigned kSide = SpriteAtlas::kSide;
-    static constexpr unsigned level_for_width(unsigned width) { return width >= 2 * 640 ? 4u : 2u; }
 
     struct Binding {
         std::size_t page;

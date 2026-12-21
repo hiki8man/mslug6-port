@@ -41,8 +41,12 @@ bool WindowRun::open(const BootProfile& profile) {
         live->imgui.set_game_menu(game.title, patches.menu_entries());
         live->imgui.set_crop(game.crop);
         live->imgui.set_audio_groups_available(game.audio_sources != nullptr);
-        live->imgui.set_sprite_filters_available(game.enable_sprite_tags &&
-                                                 game.capture_sprite_tags);
+        if (game.enable_sprite_tags && game.capture_sprite_tags && game.sprite_layout &&
+            game.sprite_layout->valid()) {
+            live->sprite_layout = game.sprite_layout;
+            live->enable_sprite_tags = game.enable_sprite_tags;
+        }
+        live->imgui.set_sprite_filters_available(live->sprite_layout != nullptr);
         if (arcade)
             live->imgui.set_arcade_settings(arcade->entries());
         live->imgui.set_config_path(settings_path.string());
@@ -85,7 +89,6 @@ bool WindowRun::open(const BootProfile& profile) {
         if (std::getenv("DREAM_TEX_DMA_TRACE"))
             std::fprintf(stderr, "tex-dma: dirty\n");
     };
-    live->enable_sprite_tags = game.enable_sprite_tags;
     live->update_presentation();
     live->set_video_filter(live->imgui.video_filter());
     if (session.rtc_seconds) {

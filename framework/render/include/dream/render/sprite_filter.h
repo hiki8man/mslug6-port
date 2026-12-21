@@ -70,9 +70,27 @@ struct SpriteCallbacks {
     std::function<void(const SpriteFallbackDraw&)> fallback;
 };
 
-// The game tags eligible draws before dispatch. Every filter uses the same set.
-void prepare_sprite_tiles(const Frame& frame, std::span<const std::uint8_t> vram,
-                          std::span<const std::uint32_t, 1024> palette,
-                          const SpriteCallbacks& callbacks);
+// A game registers a static layout along with its draw tags. The assembler
+// supplies RGBA images and one 16x16 region per tagged quad in screen order.
+// The scale selector returns 2..6 for xBRZ, 2 or 4 otherwise, or 0 to opt out.
+struct SpriteLayout {
+    void (*prepare)(const Frame&, std::span<const std::uint8_t>,
+                    std::span<const std::uint32_t, 1024>, const SpriteCallbacks&) = nullptr;
+    unsigned (*scale)(SpriteFilter, unsigned viewport_width, unsigned render_width,
+                      unsigned guest_width) noexcept = nullptr;
+
+    constexpr bool valid() const noexcept { return prepare && scale; }
+};
+
+// Opt-in assembler for 16x16 Palette4 tiles, 2x native magnification and
+// whole-tile or half-tile overlaps. Ports with other layouts supply their own.
+extern const SpriteLayout kPalette4SpriteLayout;
+
+inline void prepare_sprite_tiles(const Frame& frame, std::span<const std::uint8_t> vram,
+                                 std::span<const std::uint32_t, 1024> palette,
+                                 const SpriteCallbacks& callbacks) {
+    if (frame.sprite_layout && frame.sprite_layout->valid())
+        frame.sprite_layout->prepare(frame, vram, palette, callbacks);
+}
 
 }  // namespace dream::render

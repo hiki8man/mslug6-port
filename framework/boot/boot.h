@@ -23,6 +23,10 @@ namespace dream::aw {
 struct CartChip;
 }
 
+namespace dream::render {
+struct SpriteLayout;
+}
+
 namespace dream::rom {
 struct Cartridge;
 }
@@ -44,6 +48,7 @@ struct GameProfile {
     AudioSources (*audio_sources)(Memory&) = nullptr;
 #ifdef DREAM_WITH_RENDERER
     render::VerticalCrop crop{};
+    const render::SpriteLayout* sprite_layout = nullptr;
     LobbyExit (*open_lobby)(Live&, const std::string&, StartMatch&) = nullptr;
 #endif
 #ifdef DREAM_DEV_INTERPRETER

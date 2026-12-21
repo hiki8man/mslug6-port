@@ -198,7 +198,8 @@ the saved offline preference.
 
 Choose a filter under **Tab → Video Settings → Filter**. The [game adapter](../game/render/sprite_draws.cpp)
 tags the sprite draws that remain when DIP 3 hides shadows, backgrounds and the FIX layer.
-All three filters use those tags. Shadows, scenery and FIX elements such as the reserve
+The profile selects `kPalette4SpriteLayout` for 16×16 pieces and their native
+2× magnification. All three filters use those tags. Shadows, scenery and FIX elements such as the reserve
 weapon HUD keep their original sampling. The adapter leaves the actual DIP settings and
 layer visibility unchanged. An adapter without sprite tagging exposes only Original.
 Vulkan and Direct3D 11 cache filtered sprites by decoded pixels, including palette colors.
