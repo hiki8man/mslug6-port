@@ -269,6 +269,8 @@ TEST_CASE_FIXTURE(MenuTest, "LAN settings stay local and match menus have no boa
         "[video]\ncrop_448p = false\nstretch = true\n[audio]\nvoice = 55\n";
     std::ofstream(name, std::ios::binary) << original;
     ui.set_match_mode();
+    CHECK_FALSE(ui.presentation().crop_448p);
+    ui.set_match_mode(true);
     ui.set_audio_groups_available(true);
     ui.set_lobby_available(true);  // Match mode must suppress even a registered launcher.
     ui.set_sprite_filters_available(false);

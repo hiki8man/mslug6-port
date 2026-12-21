@@ -17,6 +17,7 @@ struct SessionProfile {
     const boot::GameProfile& game;
     boot::BootProfile profile;
     boot::Patches patches;
+    bool crop_448p = false;
     bool cancelled = false;
 };
 

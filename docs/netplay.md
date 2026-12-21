@@ -5,6 +5,16 @@ mode. Open **Tab → P2P Play** in `mslug6_boot.exe` to [host or join a match](#
 in the same window. The game uses the [pinned GekkoNet sources](../third_party/GekkoNet/UPSTREAM.txt)
 and direct IPv4 UDP. The default build leaves `DREAM_NETPLAY` off.
 
+## Port registration
+
+[The game adapter](../game/netplay/load.cpp) registers the two host controls in
+protocol 2 order. Difficulty uses the first value (1–8, default 4) and Blood &
+Violence uses the second (default on). The game owns the translation keys,
+patch list, rule application and guest memory checks. The adapter requests
+448-line cropping and a synchronized start at VBlank 1600. Keep the two wire
+positions stable when updating the framework. The [game-specific log checks](../game/tests/netplay_log.py)
+exercise the live board settings in the paired test.
+
 ## Build the game with P2P play
 
 Use an x64 Developer PowerShell for Visual Studio with MSVC, CMake, Ninja,

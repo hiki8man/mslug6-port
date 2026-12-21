@@ -28,8 +28,16 @@ struct RoomRules {
 };
 thread_local RoomRules rules;
 
-void set_rules(unsigned difficulty, bool blood) {
-    if (difficulty > 8)
+// Keep these two values in protocol-2 order. Their defaults apply only to a match.
+constexpr dream::netplay::RoomRule kRoomRules[]{
+    {"difficulty", "arcade.difficulty", dream::MenuOption::number(1, 8, 1, 4)},
+    {"blood", "arcade.violence", dream::MenuOption::toggle(true)},
+};
+
+void set_rules(const dream::netplay::RuleValues& values) {
+    const auto difficulty = values[0];
+    const bool blood = values[1] != 0;
+    if (!kRoomRules[0].option.accepts(difficulty))
         throw std::invalid_argument("invalid MS6 room difficulty");
     rules = {difficulty, blood};
 }
@@ -118,6 +126,15 @@ dream::netplay::Adapter netplay_adapter() {
 #endif
     const auto id = dream::netplay::linked_compatibility(
         dream::project::kProfile, game_revision, rules_revision, program_crc, kSessionPatches);
-    return {take_load, set_rules, safe_pause, kSessionPatches, id};
+    dream::netplay::Adapter adapter;
+    adapter.take_load = take_load;
+    adapter.rules = kRoomRules;
+    adapter.set_rules = set_rules;
+    adapter.safe_pause = safe_pause;
+    adapter.enabled_patches = kSessionPatches;
+    adapter.compatibility = id;
+    adapter.first_step = 1600;
+    adapter.crop_448p = true;
+    return adapter;
 }
 }  // namespace game

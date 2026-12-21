@@ -118,31 +118,41 @@ void LobbyView::draw_room(float scale) {
 
     const auto* input_delay = label("Input Delay (D)", "输入延迟 (D)", "輸入延遲 (D)");
     const auto* ahead = label("Run-Ahead (RA)", "预执行 (RA)", "預執行 (RA)");
-    const auto* level = label("Difficulty", "难度", "難度");
-    const auto* violence = label("Blood & Violence", "血腥效果", "血腥效果");
-    if (host && !room.local_ready) {
+    const bool editing = host && !room.local_ready;
+    if (editing) {
         if (number(nav_, scale, "##delay", input_delay, delay, 0, 8, 2)) {
             runahead = std::min(runahead, delay);
             action = LobbyAction::Rules;
         }
         if (number(nav_, scale, "##ra", ahead, runahead, 0, std::min(3u, delay), 1))
             action = LobbyAction::Rules;
-        if (number(nav_, scale, "##difficulty", level, difficulty, 1, 8, 4))
-            action = LobbyAction::Rules;
-        const auto edit = nav_.row("##blood", violence, scale, i18n::tr(blood ? "ui.on" : "ui.off"),
-                                   true, RowKind::Bool);
-        if (edit.delta || (edit.clear && !blood)) {
-            blood = !blood;
-            action = LobbyAction::Rules;
-        }
     } else {
         nav_.row("##delay", input_delay, scale, std::to_string(room.delay).c_str(), false,
                  RowKind::Disabled);
         nav_.row("##ra", ahead, scale, std::to_string(room.ra).c_str(), false, RowKind::Disabled);
-        nav_.row("##difficulty", level, scale, std::to_string(room.difficulty).c_str(), false,
-                 RowKind::Disabled);
-        nav_.row("##blood", violence, scale, i18n::tr(room.blood ? "arcade.on" : "arcade.off"),
-                 false, RowKind::Disabled);
+    }
+    for (std::size_t i = 0; i < definitions.size(); ++i) {
+        const auto& [key, name, option] = definitions[i];
+        const auto* title = i18n::tr(name);
+        auto& value = rules[i];
+        const bool toggle = option.kind == MenuOption::Kind::Bool;
+        ImGui::PushID("game_rules");
+        if (!editing) {
+            const std::string text = toggle ? i18n::tr(value ? "arcade.on" : "arcade.off")
+                                            : std::to_string(value);
+            nav_.row(key, title, scale, text.c_str(), false, RowKind::Disabled);
+        } else if (toggle) {
+            const auto edit = nav_.row(key, title, scale, i18n::tr(value ? "ui.on" : "ui.off"),
+                                       true, RowKind::Bool);
+            if (edit.delta || (edit.clear && value != static_cast<unsigned>(option.default_value))) {
+                value = !value;
+                action = LobbyAction::Rules;
+            }
+        } else if (number(nav_, scale, key, title, value, option.first, option.last,
+                          option.default_value)) {
+            action = LobbyAction::Rules;
+        }
+        ImGui::PopID();
     }
 
     ImGui::Separator();
@@ -184,8 +194,9 @@ void LobbyView::draw(float scale) {
         const bool changed = opening || (page == LobbyPage::Room && connected_ != room.connected);
         if (changed) {
             // Don't put initial focus on Leave when the other player arrives.
-            const bool rules = host && !room.local_ready;
-            nav_.select_on_open(page == LobbyPage::Room && room.connected && rules ? 4 : 0);
+            const bool can_edit = host && !room.local_ready;
+            const int edits = 2 + static_cast<int>(definitions.size());
+            nav_.select_on_open(page == LobbyPage::Room && room.connected && can_edit ? edits : 0);
         }
         previous_ = page;
         connected_ = room.connected;

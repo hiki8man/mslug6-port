@@ -48,8 +48,7 @@ struct Boot {
     std::string replay;
     std::uint64_t rtc = 1770000000;
     unsigned first = 2400;
-    unsigned difficulty = 0;
-    bool blood = true;
+    RuleValues rules{};
     Adapter adapter{};
     OutputSink* sink = nullptr;
 };

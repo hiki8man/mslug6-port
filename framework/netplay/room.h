@@ -5,12 +5,16 @@
 
 namespace dream::netplay {
 struct RoomOptions {
+    explicit RoomOptions(RuleList entries = {});
+    bool accepts(const RuleValues& values) const;
+
+    RuleList definitions;
+    RuleValues rules{};
     std::string peer;
-    unsigned seat = 0, port = 10086, lag = 0, difficulty = 4;
+    unsigned seat = 0, port = 10086, lag = 0;
     bool ready = false, window = false, audio = false, realtime = false;
     unsigned wait_ms = 0, volume = 100;
     bool fixed_clock = false;
-    bool blood = true;
 };
 
 // Direct UDP between trusted peers. The lobby and Gekko share the same socket.

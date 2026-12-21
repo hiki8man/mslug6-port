@@ -80,6 +80,8 @@ std::unique_ptr<Room> wait_for_room(boot::Live& live, LobbyView& view, const Boo
                                     const RoomOptions& defaults, RoomOptions& options,
                                     Parameters& p, bool& closed) {
     auto& host = live.window;
+    view.definitions = defaults.definitions;
+    view.rules = defaults.rules;
     LobbyEvents events(live, view);
     std::unique_ptr<Lobby> lobby;
     auto parent = LobbyPage::Home;
@@ -90,12 +92,10 @@ std::unique_ptr<Room> wait_for_room(boot::Live& live, LobbyView& view, const Boo
                 view.room = lobby->state();
                 view.delay = view.room.delay;
                 view.runahead = view.room.ra;
-                view.difficulty = view.room.difficulty;
-                view.blood = view.room.blood;
+                view.rules = view.room.rules;
                 if (match) {
                     p = {{view.delay, view.delay}, view.runahead};
-                    options.difficulty = view.difficulty;
-                    options.blood = view.blood;
+                    options.rules = view.rules;
                     options.ready = true;
                     view.page = LobbyPage::Starting;
                     live.redraw(true, true);
@@ -141,7 +141,7 @@ std::unique_ptr<Room> wait_for_room(boot::Live& live, LobbyView& view, const Boo
                     view.page = LobbyPage::Room;
                     break;
                 case LobbyAction::Rules:
-                    lobby->set_rules(view.difficulty, view.blood, view.delay, view.runahead);
+                    lobby->set_rules(view.rules, view.delay, view.runahead);
                     break;
                 case LobbyAction::Ready:
                     lobby->ready(!view.room.local_ready);

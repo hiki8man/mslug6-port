@@ -32,7 +32,7 @@ void ImGuiOverlay::set_config_path(std::string path) {
     stretch_ = false;
     load_config_toml();
     if (match_mode_)
-        crop_448p_ = true;
+        crop_448p_ = match_crop_;
 }
 
 void ImGuiOverlay::load_patches_from_file(const std::string& path) {

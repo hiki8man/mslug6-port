@@ -268,7 +268,7 @@ void start_window(boot::Live& live, const SessionProfile& session) {
     // Offline first-run migration may create config.toml. A match only
     // reads an existing profile and otherwise uses the built-in defaults.
     std::error_code ec;
-    live.imgui.set_match_mode();
+    live.imgui.set_match_mode(session.crop_448p);
     live.imgui.set_game_menu(title, {});
     live.imgui.set_audio_groups_available(session.game.audio_sources != nullptr);
     if (std::filesystem::is_regular_file(session.profile.settings_path, ec))

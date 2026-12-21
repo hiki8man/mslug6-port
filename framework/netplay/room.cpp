@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstring>
 #include <ctime>
 #include <deque>
@@ -44,14 +45,14 @@ struct Header {
 struct Hello {
     Compatibility compatibility;
     std::uint64_t rtc;
-    std::uint32_t first, steps, level, delay, ra, rb, seat, paced;
-    std::uint32_t blood, revision;
+    std::uint32_t first, steps, rule0, delay, ra, rb, seat, paced;
+    std::uint32_t rule1, revision;
 };
 struct Offer {
     Header header;
     std::uint32_t seen;
     Compatibility compatibility;
-    std::uint32_t delay, ra, level, blood, ready, revision, rb, paced;
+    std::uint32_t delay, ra, rule0, rule1, ready, revision, rb, paced;
 };
 struct Point {
     std::uint64_t state, inputs, ta, pcm;
@@ -60,6 +61,9 @@ struct Point {
 };
 static_assert(sizeof(Header) == 20 && sizeof(Hello) == 88 && sizeof(Point) == 40);
 static_assert(sizeof(Compatibility) == 40 && sizeof(Offer) == 96);
+// The cold-boot message predates the lobby. Preserve both existing layouts.
+static_assert(offsetof(Hello, rule0) == 56 && offsetof(Hello, rule1) == 80);
+static_assert(offsetof(Offer, rule0) == 72 && offsetof(Offer, rule1) == 76);
 void check(bool ok, const char* reason) {
     if (!ok)
         throw std::runtime_error(reason);
@@ -69,6 +73,29 @@ unsigned room_ra(unsigned delay, unsigned ra) {
     return std::min(delay, ra);
 }
 }  // namespace
+
+RoomOptions::RoomOptions(RuleList entries) : definitions(entries) {
+    check(entries.size() <= rules.size(), "too many room rules");
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const auto& [key, label, option] = entries[i];
+        check(key && *key && label && *label && option.first >= 0 && option.step == 1 &&
+                  option.accepts(option.default_value) && option.last <= 1000000 &&
+                  (option.kind == MenuOption::Kind::Number ||
+                   (option.kind == MenuOption::Kind::Bool && option.first == 0 && option.last == 1)),
+              "invalid room rule");
+        if (i)
+            check(std::string_view(key) != entries[0].key, "duplicate room rule");
+        rules[i] = static_cast<std::uint32_t>(option.default_value);
+    }
+}
+
+bool RoomOptions::accepts(const RuleValues& values) const {
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        if (i < definitions.size() ? !definitions[i].option.accepts(values[i]) : values[i] != 0)
+            return false;
+    }
+    return true;
+}
 
 struct Room::Link {
     RoomOptions settings;
@@ -100,7 +127,7 @@ struct Room::Link {
         check(lobby || o.ready, "both players must opt in with --ready");
         check(o.seat == 1 || o.seat == 2, "invalid P2P seat");
         check(o.port >= 1024 && o.port <= (lobby ? 65535u : 65534u) && o.lag <= 250 &&
-                  o.difficulty >= 1 && o.difficulty <= 8 && o.wait_ms <= 10000 && o.volume <= 100,
+                  o.accepts(o.rules) && o.wait_ms <= 10000 && o.volume <= 100,
               "invalid P2P settings");
         sockaddr_in peer{}, here{};
         here.sin_family = peer.sin_family = AF_INET;
@@ -283,11 +310,10 @@ struct Lobby::Impl {
         link.reviewed_id = id;
         link.revision = host ? 1 : 0;
         state.port = link.settings.port;
+        state.rules = o.rules;
         if (host) {
             state.delay = params.delay[0];
             state.ra = room_ra(state.delay, params.runahead);
-            state.difficulty = o.difficulty;
-            state.blood = o.blood;
         }
     }
 
@@ -326,8 +352,8 @@ struct Lobby::Impl {
                 link.reviewed_id,
                 state.delay,
                 state.ra,
-                state.difficulty,
-                state.blood,
+                state.rules[0],
+                state.rules[1],
                 state.local_ready,
                 link.revision,
                 History::depth,
@@ -353,8 +379,8 @@ struct Lobby::Impl {
         require_compatible(link.reviewed_id, p.compatibility);
         check(p.rb == History::depth && p.paced == static_cast<std::uint32_t>(link.settings.realtime),
               "build or session mismatch");
-        check(p.delay <= 8 && p.ra <= 3 && p.ra <= p.delay && p.level >= 1 && p.level <= 8 &&
-                  p.blood <= 1 && p.ready <= 1 && p.revision,
+        check(p.delay <= 8 && p.ra <= 3 && p.ra <= p.delay &&
+                  link.settings.accepts({p.rule0, p.rule1}) && p.ready <= 1 && p.revision,
               "invalid peer settings");
         if (!link.remote) {
             if (host) {
@@ -372,14 +398,12 @@ struct Lobby::Impl {
             link.revision = p.revision;
             state.delay = p.delay;
             state.ra = p.ra;
-            state.difficulty = p.level;
-            state.blood = p.blood != 0;
+            state.rules = {p.rule0, p.rule1};
             state.local_ready = false;
             changed();
         }
         state.peer_ready = p.ready && link.revision == p.revision && state.delay == p.delay &&
-                           state.ra == p.ra && state.difficulty == p.level &&
-                           state.blood == (p.blood != 0);
+                           state.ra == p.ra && state.rules == RuleValues{p.rule0, p.rule1};
         if (!state.peer_ready)
             starting = false;
 
@@ -452,17 +476,16 @@ Lobby::~Lobby() = default;
 const LobbyState& Lobby::state() const {
     return impl_->state;
 }
-void Lobby::set_rules(unsigned difficulty, bool blood, unsigned delay, unsigned ra) {
+void Lobby::set_rules(RuleValues values, unsigned delay, unsigned ra) {
     auto& l = *impl_;
     auto& s = l.state;
     if (!l.room || !l.host || s.local_ready)
         return;
-    check(difficulty >= 1 && difficulty <= 8, "invalid P2P settings");
+    check(l.link.settings.accepts(values), "invalid P2P settings");
     ra = room_ra(delay, ra);
-    if (difficulty == s.difficulty && blood == s.blood && delay == s.delay && ra == s.ra)
+    if (values == s.rules && delay == s.delay && ra == s.ra)
         return;
-    s.difficulty = difficulty;
-    s.blood = blood;
+    s.rules = values;
     s.delay = delay;
     s.ra = ra;
     s.peer_ready = false;
@@ -491,8 +514,7 @@ std::unique_ptr<Room> Lobby::poll(unsigned timeout_ms) {
     }
     if (!l.advance())
         return {};
-    l.link.settings.difficulty = l.state.difficulty;
-    l.link.settings.blood = l.state.blood;
+    l.link.settings.rules = l.state.rules;
     l.link.settings.ready = true;
     l.link.reviewed = {{l.state.delay, l.state.delay}, l.state.ra};
     return std::move(l.room);
@@ -556,13 +578,13 @@ void Room::negotiate(Boot& boot, Parameters& p, unsigned steps) {
                      o.fixed_clock ? boot.rtc : static_cast<std::uint64_t>(std::time(nullptr)),
                      boot.first,
                      steps,
-                     o.difficulty,
+                     o.rules[0],
                      p.delay[o.seat - 1],
                      p.runahead,
                      History::depth,
                      o.seat,
                      o.realtime,
-                     o.blood,
+                     o.rules[1],
                      l.revision};
     const auto peer = l.swap(mine, pump);
     require_compatible(mine.compatibility, peer.compatibility);
@@ -570,22 +592,23 @@ void Room::negotiate(Boot& boot, Parameters& p, unsigned steps) {
               peer.seat == 3 - o.seat && mine.paced == peer.paced && mine.revision == peer.revision,
           "build or session mismatch");
     const auto& owner = host ? mine : peer;
-    check(
-        owner.level >= 1 && owner.level <= 8 && owner.blood <= 1 && peer.ra <= 3 && peer.delay <= 8,
-        "invalid peer settings");
+    check(o.accepts({peer.rule0, peer.rule1}) && peer.ra <= 3 && peer.delay <= 8,
+          "invalid peer settings");
     if (l.revision) {
-        check(mine.compatibility == l.reviewed_id && mine.level == peer.level &&
-                  mine.blood == peer.blood && mine.delay == peer.delay && mine.ra == peer.ra,
+        check(mine.compatibility == l.reviewed_id && mine.rule0 == peer.rule0 &&
+                  mine.rule1 == peer.rule1 && mine.delay == peer.delay && mine.ra == peer.ra,
               "settings changed after ready");
     } else {
         p.delay[2 - o.seat] = peer.delay;
         p.runahead = std::min(p.runahead, peer.ra);
     }
-    boot.difficulty = owner.level;
-    boot.blood = owner.blood != 0;
+    boot.rules = {owner.rule0, owner.rule1};
     boot.rtc = owner.rtc;
-    std::printf("LAN ready seat=%u D=%u/%u RA=%u difficulty=%u nvram=fresh blood=%u\n", o.seat,
-                p.delay[0], p.delay[1], p.effective_ra(), boot.difficulty, owner.blood);
+    std::printf("LAN ready seat=%u D=%u/%u RA=%u nvram=fresh", o.seat, p.delay[0], p.delay[1],
+                p.effective_ra());
+    for (std::size_t i = 0; i < o.definitions.size(); ++i)
+        std::printf(" %s=%u", o.definitions[i].key, boot.rules[i]);
+    std::puts("");
 }
 // A late correction may reveal a real load one or more steps behind
 // the speculative frontier. Agree on the trigger before choosing a common

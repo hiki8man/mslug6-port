@@ -16,8 +16,10 @@ enum class LobbyAction { None, Create, Join, Connect, Back, Rules, Ready, Quit }
 // page transitions, SDL text input, back commands and the live room.
 struct LobbyView {
     LobbyPage page = LobbyPage::Home;
-    unsigned delay = 2, runahead = 1, difficulty = 4;
-    bool blood = true, host = true, embedded = false;
+    unsigned delay = 2, runahead = 1;
+    bool host = true, embedded = false;
+    RuleList definitions;
+    RuleValues rules{};
     bool paused_game = false;
     std::string address, error;
     LobbyState room;

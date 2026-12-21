@@ -71,7 +71,7 @@ public:
     // Configure before the first frame. A custom menu owns its ImGui windows.
     void set_custom_menu(std::function<void(float)> draw);
     // Call before set_config_path to suppress legacy preference migration too.
-    void set_match_mode();
+    void set_match_mode(bool crop_448p = false);
     void sync_patch_value(std::string_view key, int value);
     void set_arcade_settings(std::span<const ArcadeSettingEntry> entries);
     void sync_arcade_settings(std::span<const ArcadeSettingState> states);
@@ -195,6 +195,7 @@ private:
     std::function<void(float)> custom_menu_;
     bool lobby_available_ = false;
     bool match_mode_ = false;
+    bool match_crop_ = false;
     std::vector<PatchItem> patches_;
     unsigned current_slot_ = 1;
     std::array<std::string, 9> slot_labels_;

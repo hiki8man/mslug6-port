@@ -18,6 +18,34 @@ using namespace std::chrono_literals;
 
 constexpr Compatibility test_id{2, 1, 1, 1, 0x12345678, 1, 456, 789};
 
+constexpr RoomRule test_rules[]{
+    {"rounds", "test.rounds", MenuOption::number(2, 10, 1, 4)},
+    {"extra", "test.extra", MenuOption::toggle(true)},
+};
+
+TEST_CASE("unregistered P2P values stay empty and registered values are bounded") {
+    Adapter plain;
+    RoomOptions empty(plain.rules);
+    CHECK(plain.rules.empty());
+    CHECK_FALSE(plain.crop_448p);
+    CHECK(empty.accepts({0, 0}));
+    CHECK_FALSE(empty.accepts({1, 0}));
+    CHECK_FALSE(empty.accepts({0, 1}));
+    RoomOptions one(RuleList(test_rules).first(1));
+    CHECK(one.rules[0] == 4);
+    CHECK(one.accepts({2, 0}));
+    CHECK_FALSE(one.accepts({2, 1}));
+    CHECK_FALSE(one.accepts({1, 0}));
+    RoomOptions two(test_rules);
+    CHECK(two.accepts({10, 1}));
+    CHECK_FALSE(two.accepts({11, 0}));
+    CHECK_FALSE(two.accepts({3, 2}));
+    const RoomRule duplicate[] = {test_rules[1], test_rules[1]};
+    CHECK_THROWS_AS(RoomOptions{duplicate}, std::runtime_error);
+    const RoomRule overflow[] = {test_rules[0], test_rules[1], test_rules[0]};
+    CHECK_THROWS_AS(RoomOptions{overflow}, std::runtime_error);
+}
+
 TEST_CASE("compatibility ignores paths and formatting but preserves game and patch identity") {
     rom::ChipSpec chips[] = {{{"chip", 0, 4096}, 1234}};
     const rom::Cartridge cart{chips, 1, 8, 256, "game.bin"};
@@ -124,7 +152,7 @@ TEST_CASE("LAN host falls back from a busy port and releases its match socket on
 }
 
 TEST_CASE("P2P lobby reviews host settings before promoting its socket") {
-    RoomOptions one;
+    RoomOptions one(test_rules);
     one.seat = 1;
     one.port = 20000 + std::random_device{}() % 18000;
     auto two = one;
@@ -149,8 +177,8 @@ TEST_CASE("P2P lobby reviews host settings before promoting its socket") {
     for (const auto* s : {&host.state(), &guest->state()}) {
         CHECK(s->delay == 3);
         CHECK(s->ra == 3);
-        CHECK(s->difficulty == 4);
-        CHECK(s->blood);
+        CHECK(s->rules[0] == 4);
+        CHECK(s->rules[1]);
     }
 
     SUBCASE("exit before ready leaves the remote lobby") {
@@ -186,31 +214,33 @@ TEST_CASE("P2P lobby reviews host settings before promoting its socket") {
     }
 
     SUBCASE("only the host edits rules and every rule change cancels guest readiness") {
-        guest->set_rules(6, false, 0, 0);
-        CHECK(guest->state().difficulty == 4);
-        CHECK(guest->state().blood);
+        guest->set_rules({6, false}, 0, 0);
+        CHECK(guest->state().rules[0] == 4);
+        CHECK(guest->state().rules[1]);
         CHECK(guest->state().delay == 3);
         CHECK(guest->state().ra == 3);
-        CHECK_THROWS_WITH(host.set_rules(4, true, 9, 0), "invalid P2P settings");
-        CHECK_THROWS_WITH(host.set_rules(4, true, 8, 4), "invalid P2P settings");
-        auto change = [&](unsigned level, bool blood, unsigned delay, unsigned ra) {
+        CHECK_THROWS_WITH(host.set_rules({1, 0}, 2, 1), "invalid P2P settings");
+        CHECK_THROWS_WITH(host.set_rules({5, 2}, 2, 1), "invalid P2P settings");
+        CHECK_THROWS_WITH(host.set_rules({4, true}, 9, 0), "invalid P2P settings");
+        CHECK_THROWS_WITH(host.set_rules({4, true}, 8, 4), "invalid P2P settings");
+        auto change = [&](unsigned level, bool extra, unsigned delay, unsigned ra) {
             guest->ready(true);
             REQUIRE(until([&] {
                 review();
                 return host.state().peer_ready;
             }));
             const auto& s = host.state();
-            host.set_rules(s.difficulty, s.blood, s.delay, s.ra);
+            host.set_rules(s.rules, s.delay, s.ra);
             CHECK(s.peer_ready);
-            host.set_rules(level, blood, delay, ra);
+            host.set_rules({level, extra}, delay, ra);
             CHECK_FALSE(s.peer_ready);
             REQUIRE(until([&] {
                 review();
                 return !guest->state().local_ready;
             }));
             for (const auto* player : {&s, &guest->state()}) {
-                CHECK(player->difficulty == level);
-                CHECK(player->blood == blood);
+                CHECK(player->rules[0] == level);
+                CHECK(player->rules[1] == extra);
                 CHECK(player->delay == delay);
                 CHECK(player->ra == (ra > delay ? delay : ra));
             }
@@ -228,23 +258,23 @@ TEST_CASE("P2P lobby reviews host settings before promoting its socket") {
             review();
             return host.state().peer_ready;
         }));
-        host.set_rules(4, true, 5, 3);
-        host.set_rules(4, true, 3, 3);
+        host.set_rules({4, true}, 5, 3);
+        host.set_rules({4, true}, 3, 3);
         CHECK_FALSE(host.state().peer_ready);
         REQUIRE(until([&] {
             review();
             return !guest->state().local_ready;
         }));
 
-        host.set_rules(7, false, 5, 2);
+        host.set_rules({7, false}, 5, 2);
         host.ready(true);
-        host.set_rules(8, true, 1, 1);
+        host.set_rules({8, true}, 1, 1);
         REQUIRE(until([&] {
             review();
             return guest->state().peer_ready;
         }));
-        CHECK(guest->state().difficulty == 7);
-        CHECK_FALSE(guest->state().blood);
+        CHECK(guest->state().rules[0] == 7);
+        CHECK_FALSE(guest->state().rules[1]);
         CHECK(guest->state().delay == 5);
         CHECK(guest->state().ra == 2);
 
@@ -281,10 +311,10 @@ TEST_CASE("P2P lobby reviews host settings before promoting its socket") {
         auto join = std::async(std::launch::async, [&] { b->negotiate(second, d2, 60); });
         a->negotiate(first, d1, 60);
         join.get();
-        CHECK(first.difficulty == 7);
-        CHECK(second.difficulty == 7);
-        CHECK_FALSE(first.blood);
-        CHECK_FALSE(second.blood);
+        CHECK(first.rules[0] == 7);
+        CHECK(second.rules[0] == 7);
+        CHECK_FALSE(first.rules[1]);
+        CHECK_FALSE(second.rules[1]);
         CHECK(first.rtc == second.rtc);
         for (const auto* timing : {&d1, &d2}) {
             CHECK(timing->delay[0] == 5);
@@ -360,7 +390,7 @@ TEST_CASE("LAN lobby rejects incompatible rules or pacing and reuses the port") 
 }
 
 TEST_CASE("direct LAN rematches use a new session and validate before applying host rules") {
-    RoomOptions one;
+    RoomOptions one(test_rules);
     one.seat = 1;
     one.port = 20000 + std::random_device{}() % 18000;
     one.peer = "127.0.0.1";
@@ -368,8 +398,8 @@ TEST_CASE("direct LAN rematches use a new session and validate before applying h
     one.fixed_clock = true;
     auto two = one;
     two.seat = 2;
-    two.difficulty = 8;
-    two.blood = false;
+    two.rules[0] = 8;
+    two.rules[1] = false;
     std::uint64_t previous = 0;
     for (const int attempt : {0, 1, 2}) {
         Room host(one), guest(two);
@@ -389,13 +419,13 @@ TEST_CASE("direct LAN rematches use a new session and validate before applying h
             CHECK_THROWS_WITH(host.negotiate(first, d1, 60), reason);
             CHECK_THROWS_WITH(join.get(), reason);
             CHECK(second.rtc == 123);
-            CHECK(second.difficulty == 0);
+            CHECK(second.rules[0] == 0);
         } else {
             host.negotiate(first, d1, 60);
             join.get();
             CHECK(second.rtc == first.rtc);
-            CHECK(second.difficulty == one.difficulty);
-            CHECK(second.blood == one.blood);
+            CHECK(second.rules[0] == one.rules[0]);
+            CHECK(second.rules[1] == one.rules[1]);
             for (const auto* timing : {&d1, &d2}) {
                 CHECK(timing->delay[0] == 4);
                 CHECK(timing->delay[1] == 2);

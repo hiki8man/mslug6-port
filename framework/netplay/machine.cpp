@@ -18,7 +18,7 @@ namespace dream::netplay {
 
 SessionProfile::SessionProfile(const char* executable, const boot::GameProfile& g,
                                const std::string& config, Adapter adapter)
-    : game(g), patches(g.patches) {
+    : game(g), patches(g.patches), crop_448p(adapter.crop_448p) {
     boot::BootOptions options;
     options.config = config;
     const auto result = boot::load_boot_profile(executable, game, options, profile);
@@ -192,7 +192,7 @@ void Machine::start(const Boot& args) {
     if (!p.machine.init(p.options, cfg, p.patches, p.game, p.board, std::nullopt, 0))
         throw std::runtime_error("board initialization failed");
     if (p.adapter.set_rules)
-        p.adapter.set_rules(args.difficulty, args.blood);
+        p.adapter.set_rules(args.rules);
     p.input_log = std::move(p.machine.replayed);
     p.entry = cfg.entry;
     p.bind();

@@ -353,7 +353,6 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
         state, barriers, locked, driver.previews(), slowdowns, elapsed, driver.reused());
 }
 
-constexpr unsigned first_interactive_step = 1600;
 constexpr unsigned window_steps = 1000000;
 constexpr Parameters defaults{{2, 2}, 1};
 
@@ -372,21 +371,40 @@ auto match_runner(const Boot& boot, const std::function<UploadProbe(System&)>& m
             if (sink)
                 sink->pump();
         });
-        play_pair(guest, make_probe(guest.system()), start.first, steps, options, agreed, pulse,
-                  &room);
+        auto probe = make_probe ? make_probe(guest.system()) : UploadProbe{};
+        play_pair(guest, probe, start.first, steps, options, agreed, pulse, &room);
         return 0;
     };
 }
+
+void validate_rules(const Adapter& adapter) {
+    require(adapter.rules.empty() == (adapter.set_rules == nullptr),
+            "register room rules and their cold-boot callback together");
+}
 }  // namespace
+
+Adapter bind_adapter(const boot::GameProfile& game, Adapter adapter) {
+    validate_rules(adapter);
+    if (adapter.compatibility == Compatibility{}) {
+#ifdef AW_NETPLAY_PAYLOAD_CRC32
+        constexpr auto crc = AW_NETPLAY_PAYLOAD_CRC32;
+#else
+        constexpr std::uint32_t crc = 0;  // Framework-only build without a cartridge.
+#endif
+        adapter.compatibility = linked_compatibility(game, 1, 1, crc, adapter.enabled_patches);
+    }
+    return adapter;
+}
 
 #ifdef DREAM_WITH_RENDERER
 boot::LobbyExit open_lobby(boot::Live& live, const std::string& config, boot::StartMatch& match,
                            const std::function<UploadProbe(System&)>& probe, Adapter adapter) {
     Boot start;
     start.config = config;
-    start.first = first_interactive_step;
+    start.first = adapter.first_step;
+    validate_rules(adapter);
     start.adapter = adapter;
-    RoomOptions options;
+    RoomOptions options(adapter.rules);
     options.window = options.realtime = true;
     return visit_lobby(live, match, start, options, defaults,
                        match_runner(start, probe, window_steps, false));
@@ -401,9 +419,9 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
     Parameters params;
     unsigned steps = 12;
     bool check = false, pulse = false;
-    RoomOptions pair;
+    RoomOptions pair(adapter.rules);
     bool first_set = false, steps_set = false, loopback = false;
-    bool explicit_level = false, explicit_blood = false, menu = false, explicit_config = false;
+    bool explicit_rules = false, menu = false, explicit_config = false;
 #ifdef DREAM_WITH_RENDERER
     menu = argc == 1;
 #endif
@@ -448,10 +466,12 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
                 "--d1 0..8 --d2 0..8 --ra 0..3 --pulse --verify "
                 "--loopback 1|2 --port BASE --lag-ms 0..250\n"
                 "--lobby (default in window build with no arguments)\n"
-                "--host PEER_IP | --join PEER_IP --ready [--difficulty 1..8] "
-                "[--blood 0|1] "
+                "--host PEER_IP | --join PEER_IP --ready "
                 "[--fixed-clock] [--realtime] [--window | --audio] [--volume 0..100] "
                 "[--load-wait-ms 0..10000]");
+            for (const auto& rule : adapter.rules)
+                std::printf("--%s %d..%d (host only, default %d)\n", rule.key, rule.option.first,
+                            rule.option.last, rule.option.default_value);
             return 0;
         }
         require(++i < argc, "missing option value");
@@ -465,14 +485,6 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
             pair.seat = key == "--host" ? 1u : 2u;
             pair.peer = argv[i];
             require(!pair.peer.empty(), "missing peer IPv4");
-        } else if (key == "--difficulty") {
-            pair.difficulty = number(argv[i]);
-            explicit_level = true;
-        } else if (key == "--blood") {
-            const auto blood = number(argv[i]);
-            require(blood <= 1, "--blood expects 0 or 1");
-            pair.blood = blood != 0;
-            explicit_blood = true;
         } else if (key == "--nvram")
             throw std::invalid_argument("--nvram is no longer supported in netplay");
         else if (key == "--volume")
@@ -502,15 +514,24 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
         } else if (key == "--ra") {
             set_ra = true;
             params.runahead = number(argv[i]);
-        } else
-            throw std::invalid_argument("unknown option");
+        } else {
+            const auto it = std::find_if(adapter.rules.begin(), adapter.rules.end(),
+                                         [&](const RoomRule& rule) {
+                                             return key.starts_with("--") && key.substr(2) == rule.key;
+                                         });
+            require(it != adapter.rules.end(), "unknown option");
+            const auto value = number(argv[i]);
+            require(it->option.accepts(value), "invalid room rule value");
+            pair.rules[it - adapter.rules.begin()] = value;
+            explicit_rules = true;
+        }
     }
     require(steps && boot.first, "VBlanks and step counts start at one");
     require(pair.seat <= 2 && !(pair.seat && check), "select loopback or local verification");
     const auto ra = params.effective_ra();
     if (menu) {
         require(!pair.seat && !loopback && !check && !pair.ready && !pulse && boot.replay.empty() &&
-                    !explicit_level && !explicit_blood,
+                    !explicit_rules,
                 "lobby uses interactive roles and rules, live input and a temporary board");
         pair.window = true;
         if (!explicit_config && !std::filesystem::is_regular_file(boot.config)) {
@@ -523,16 +544,16 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
                               : "";
         }
     }
+    adapter = bind_adapter(game, adapter);
     if (menu || !pair.peer.empty()) {
-        require(!explicit_level || pair.seat == 1, "only the host sets difficulty");
-        require(!explicit_blood || pair.seat == 1, "only the host sets blood");
+        require(!explicit_rules || pair.seat == 1, "only the host sets game rules");
         for (unsigned i = 0; i < 2; ++i)
             if (!set_delay[i])
                 params.delay[i] = defaults.delay[i];
         if (!set_ra)
             params.runahead = defaults.runahead;
         if (!first_set)
-            boot.first = first_interactive_step;
+            boot.first = adapter.first_step;
         if (!steps_set)
             steps = pair.window ? window_steps : 1800;
         pair.realtime |= pair.window || pair.audio;
@@ -564,12 +585,12 @@ int headless(int argc, char** argv, const boot::GameProfile& game,
         }
         return run(nullptr);
     }
-    require(!pair.audio && !pair.window && !pair.ready && !explicit_level && !explicit_blood &&
+    require(!pair.audio && !pair.window && !pair.ready && !explicit_rules &&
                 !pair.wait_ms,
             "LAN options require --host or --join");
     Machine machine(profile);
     machine.start(boot);
-    auto probe = make_probe(machine.system());
+    auto probe = make_probe ? make_probe(machine.system()) : UploadProbe{};
     if (pair.seat) {
         play_pair(machine, probe, boot.first, steps, pair, params, pulse, nullptr);
         return 0;

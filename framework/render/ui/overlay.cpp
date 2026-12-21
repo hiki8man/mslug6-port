@@ -19,11 +19,12 @@ void ImGuiOverlay::set_custom_menu(std::function<void(float)> draw) {
     custom_menu_ = std::move(draw);
 }
 
-void ImGuiOverlay::set_match_mode() {
+void ImGuiOverlay::set_match_mode(bool crop_448p) {
     std::lock_guard lock(mutex_);
     match_mode_ = true;
     custom_menu_ = {};
-    crop_448p_ = true;
+    match_crop_ = crop_448p;
+    crop_448p_ = match_crop_;
     crop_448p_locked_ = false;
     page_ = Page::Main;
     player_tab_ = 0;

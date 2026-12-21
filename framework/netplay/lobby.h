@@ -9,8 +9,7 @@ namespace dream::netplay {
 struct LobbyState {
     unsigned port = 0;  // Host port, including any automatic fallback.
     bool connected = false, local_ready = false, peer_ready = false;
-    unsigned difficulty = 4;
-    bool blood = true;
+    RuleValues rules{};
     unsigned delay = 2, ra = 1;
     std::optional<unsigned> rtt_ms;
 };
@@ -22,7 +21,7 @@ public:
     Lobby(const RoomOptions&, const Parameters&, Compatibility);
     ~Lobby();
     const LobbyState& state() const;
-    void set_rules(unsigned difficulty, bool blood, unsigned delay, unsigned ra);
+    void set_rules(RuleValues values, unsigned delay, unsigned ra);
     void ready(bool value);
     // Wait at most timeout_ms for a datagram before polling the room.
     std::unique_ptr<Room> poll(unsigned timeout_ms = 0);
