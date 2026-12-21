@@ -4,6 +4,7 @@ add_library(dream_boot STATIC
   memory_slot.cpp
   boot_cli.cpp
   boot_debug.cpp
+  execution_log.cpp
   boot_diagnostics.cpp
   boot_machine.cpp
   boot_socd.cpp

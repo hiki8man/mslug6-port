@@ -92,6 +92,8 @@ void print_usage(const char* argv0, std::FILE* out) {
         "  --sample N             sample the CPU every N cycles (--sample-file FILE)\n"
         "\n"
         "Finding where two runs diverged:\n"
+        "  --frame-trace FILE     compare CPU, memory, graphics and sound per VBlank\n"
+        "  --trace-from N         first VBlank recorded by --frame-trace\n"
         "  --write-hash FILE      a rolling hash of every guest write, one line per frame\n"
         "  --write-log FILE       every store in a window of the write sequence, with call sites\n"
         "  --write-log-range F:N  which window: N stores from the Fth\n"
@@ -222,6 +224,10 @@ ParseResult parse_boot_args(int argc, char** argv, BootOptions& opt) {
             opt.capture_at = std::strtoull(argv[++i], nullptr, 0);
         else if (!std::strcmp(argv[i], "--rtc-seed") && i + 1 < argc)
             opt.rtc_seed = std::strtoull(argv[++i], nullptr, 0);
+        else if (!std::strcmp(argv[i], "--frame-trace") && i + 1 < argc)
+            opt.frame_trace = argv[++i];
+        else if (!std::strcmp(argv[i], "--trace-from") && i + 1 < argc)
+            opt.trace_from = std::strtoull(argv[++i], nullptr, 0);
         else if (!std::strcmp(argv[i], "--write-hash") && i + 1 < argc)
             opt.write_hash = argv[++i];
         else if (!std::strcmp(argv[i], "--write-log") && i + 1 < argc)

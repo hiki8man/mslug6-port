@@ -15,6 +15,7 @@
 #include "boot/boot_diagnostics.h"
 #include "boot/boot_machine.h"
 #include "boot/boot_profile.h"
+#include "boot/execution_log.h"
 #include "boot/guest_run.h"
 #ifdef DREAM_DEV_INTERPRETER
 #include "boot/discovery_log.h"
@@ -79,6 +80,12 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
         return 2;
 
     install_capture_tags(machine, game, opt);
+    ExecutionLog execution;
+    if (!execution.attach(machine, profile, opt, session.prior_frames, session.prior_cycles,
+                          session.rtc_seconds.has_value())) {
+        std::fprintf(stderr, "cannot open frame trace output\n");
+        return 2;
+    }
 #ifdef DREAM_WITH_RENDERER
     std::unique_ptr<WindowRun> window;
     if (opt.window_mode) {
@@ -132,6 +139,10 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
     if (session.atomiswave)
         session.atomiswave->report();
     int rc = guest.rc;
+    if (!execution.finish()) {
+        std::fprintf(stderr, "failed to write frame trace output\n");
+        rc = 1;
+    }
     if (opt.stop_on_ta && !machine.reached_ta && rc == 0)
         rc = 1;
     if (guest.soft_reset && rc == 0) {
