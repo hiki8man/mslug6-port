@@ -2,6 +2,8 @@
 // aica_if.cpp; GPL-2.0, ADR 1).
 #include "dream/runtime/aica/aica.h"
 
+#include <algorithm>
+
 #include "dream/runtime/checkpoint.h"
 #ifdef DREAM_AICA_LISTENER
 #include "dream/runtime/aica/write_listener.h"
@@ -139,10 +141,10 @@ void Aica::reg_write(std::uint32_t offset, std::uint32_t value, unsigned size) {
             store(offset, value, size);
             timer_written(static_cast<int>((slot - kTimerA) / 4));
             return;
-        case 0x288C:  // DEXE/DDIR/DLG: the register-to-wave-memory DMA; counted, not modelled yet
+        case kDlg:
             store(offset, value, size);
-            if (value & 1u)
-                ++internal_dma_requests;
+            if (offset == kDlg && (reg16(kDlg) & 1u))
+                internal_dma();
             return;
         case kArmRst: {
             // Low byte ARMRST (bit 0 holds the core in reset), high byte VREG.
@@ -160,6 +162,37 @@ void Aica::reg_write(std::uint32_t offset, std::uint32_t value, unsigned size) {
             store(offset, value, size);
             return;
     }
+}
+
+void Aica::internal_dma() {
+    ++internal_dma_requests;
+    const auto control = reg16(kDlg);
+    const auto target = reg16(kDrga);
+    const bool to_wave = (control & 0x8000u) != 0;  // DDIR
+    const bool clear = (target & 0x8000u) != 0;     // DGATE
+    const auto wave = ((reg16(kDmeaHi) & 0xFE00u) << 7) | (reg16(kDmeaLo) & 0xFFFCu);
+    // DLG, DRGA and DMEA all omit bits 1:0. Keep byte units throughout.
+    auto bytes = control & 0x7FFCu;
+    if (to_wave || !clear)
+        bytes = std::min(bytes, mem::DcMemory::kAramSize - wave);
+
+    // Use the SH-4 wave window for first-write tracking and the normal register
+    // handlers for mixer side effects and playback notifications.
+    constexpr std::uint32_t kWaveBase = 0x00800000u;
+    for (std::uint32_t i = 0; i < bytes; i += 4) {
+        const auto reg = (target + i) & 0x7FFCu;
+        if (to_wave) {
+            memory_.write32(kWaveBase + wave + i, clear ? 0u : reg_read(reg, 4));
+        } else if (reg < kDmeaHi || reg > kDlg) {
+            // The active transfer cannot overwrite its own parameters or retrigger DEXE.
+            reg_write(reg, clear ? 0u : memory_.read32(kWaveBase + wave + i), 4);
+        }
+    }
+    set16(kDlg, control & ~1u);
+    set16(kScipd, reg16(kScipd) | kIntDmaEnd);
+    set16(kMcipd, reg16(kMcipd) | kIntDmaEnd);
+    update_arm_interrupts();
+    update_sh4_interrupts();
 }
 
 std::uint32_t Aica::read(std::uint32_t addr, unsigned size) {

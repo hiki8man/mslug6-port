@@ -53,6 +53,150 @@ struct Rig {
 
 }  // namespace
 
+TEST_CASE("aica: internal DMA moves DSP slots and signals both interrupt controllers") {
+    Rig r;
+    auto& m = r.sys.memory;
+    constexpr unsigned wave = 0x00800000u + 0x65FFFCu;
+    m.write32(wave, 0x123456AB);
+    m.write32(wave + 4, 0xCAFEBEEF);
+    m.write32(wave + 8, 0x12345678);
+    r.w(A::kScilv1, A::kIntDmaEnd);
+    r.w(A::kScieb, A::kIntDmaEnd);
+    r.w(A::kMcieb, A::kIntDmaEnd);
+    r.w(A::kScipd, A::kIntScpu);
+    r.w(A::kMcipd, A::kIntScpu);
+    r.w(A::kDmeaHi, (0x65u << 9) | 0x1FFu);
+    r.w(A::kDmeaLo, 0xFFFF);
+    r.w(A::kDrga, 0x43FB);  // TEMP[127], low two address bits ignored
+    r.w(A::kDlg + 1, 1, 1);
+    r.w(A::kDlg, 8);
+    CHECK(r.aica.internal_dma_requests == 0);
+    CHECK(r.aica.reg16(A::kScipd) == A::kIntScpu);
+    CHECK_FALSE(r.sys.holly.raised(dream::holly::Irq::AicaIrq));
+
+    r.aica.arm_reg_write(A::kDlg, 9, 1);
+    CHECK(r.aica.internal_dma_requests == 1);
+    CHECK(r.aica.reg16(A::kDlg) == 8);
+    CHECK(r.aica.arm_reg_read(0x43F8, 4) == 0xAB);
+    CHECK(r.aica.arm_reg_read(0x43FC, 4) == 0xBEEF);
+    CHECK(r.aica.reg16(A::kScipd) == (A::kIntScpu | A::kIntDmaEnd));
+    CHECK(r.aica.reg16(A::kMcipd) == (A::kIntScpu | A::kIntDmaEnd));
+    CHECK(r.aica.arm_reg_read(A::kIntReqL, 4) == 2);
+    CHECK(r.sys.holly.raised(dream::holly::Irq::AicaIrq));
+    CHECK_FALSE(r.sys.holly.raised(dream::holly::Irq::AicaDma));
+    r.w(A::kMcire, A::kIntDmaEnd);
+    CHECK_FALSE(r.sys.holly.raised(dream::holly::Irq::AicaIrq));
+
+    r.w(A::kDlg + 1, 0x80, 1);  // DDIR, then DEXE
+    r.w(A::kDlg, 9, 1);
+    CHECK(r.aica.reg16(A::kDlg) == 0x8008);
+    CHECK(m.read32(wave) == 0xAB);
+    CHECK(m.read32(wave + 4) == 0xBEEF);
+    CHECK(m.read32(wave + 8) == 0x12345678);
+    r.w(A::kDrga, 0xC3F8);  // DGATE, clear only the destination
+    r.w(A::kDlg, 0x8009, 4);
+    CHECK(m.read32(wave) == 0);
+    CHECK(m.read32(wave + 4) == 0);
+    CHECK(m.read32(wave + 8) == 0x12345678);
+    CHECK(r.aica.arm_reg_read(0x43FC, 4) == 0xBEEF);
+}
+
+TEST_CASE("aica: internal DMA stops at the wave boundary and register clears wrap") {
+    Rig r;
+    auto& m = r.sys.memory;
+    constexpr unsigned last = 0x00800000u + dream::mem::DcMemory::kAramSize - 4;
+    m.write32(last, 0xABCD);
+    m.write32(0x00800000, 0x11223344);
+    r.w(0, 0x0123);
+    r.w(A::kDmeaHi, 0xFE00);
+    r.w(A::kDmeaLo, 0xFFFC);
+    r.w(A::kDrga, 0x7FFC);
+    r.w(A::kDlg, 9);
+    CHECK(r.aica.reg16(0x7FFC) == 0xABCD);
+    CHECK(r.aica.reg16(0) == 0x0123);
+    r.w(A::kDrga, 0xFFFC);
+    r.w(A::kDlg, 0x8009);
+    CHECK(m.read32(last) == 0);
+    CHECK(m.read32(0x00800000) == 0x11223344);
+    CHECK(m.faults().total() == 0);
+    r.w(A::kDlg, 9);  // DGATE to registers does not access wave RAM
+    CHECK(r.aica.reg16(0x7FFC) == 0);
+    CHECK(r.aica.reg16(0) == 0);
+}
+
+TEST_CASE("aica: internal DMA skips its own controls and applies timer side effects") {
+    Rig r;
+    for (unsigned i = 0; i < 4; ++i) r.sys.memory.write32(0x00801000 + i * 4, 0xFFFF);
+    r.sys.memory.write32(0x00801010, 0x02FF);
+    r.w(A::kDmeaLo, 0x1000);
+    r.w(A::kDrga, A::kDmeaHi);
+    r.w(A::kDlg, 21);
+    CHECK(r.aica.internal_dma_requests == 1);
+    CHECK(r.aica.reg16(A::kDmeaHi) == 0);
+    CHECK(r.aica.reg16(A::kDmeaLo) == 0x1000);
+    CHECK(r.aica.reg16(A::kDrga) == A::kDmeaHi);
+    CHECK(r.aica.reg16(A::kDlg) == 20);
+    for (int i = 0; i < 3; ++i) r.aica.sample_tick();
+    CHECK(r.aica.reg16(A::kTimerA) == 0x02FF);
+    r.aica.sample_tick();
+    CHECK(r.aica.reg16(A::kTimerA) == 0x0200);
+    r.w(A::kScire, A::kIntDmaEnd);
+    r.w(A::kDrga, A::kTimerA);
+    r.w(A::kDlg, 1);  // zero words still complete
+    CHECK(r.aica.reg16(A::kDlg) == 0);
+    CHECK(r.aica.reg16(A::kTimerA) == 0x0200);
+    CHECK((r.aica.reg16(A::kScipd) & A::kIntDmaEnd) != 0);
+}
+
+#ifdef DREAM_NETPLAY
+TEST_CASE("aica: internal DMA reports both wave pages and saves their pre-write bytes") {
+    using Memory = dream::mem::DcMemory;
+    struct WaveLog final : dream::mem::WriteWatch {
+        std::array<std::uint64_t, Memory::kAramSize / Memory::kAudioPage> seen{};
+        WriteWatch* previous = active;
+        Memory& memory;
+        dream::Checkpoint undo;
+        explicit WaveLog(Memory& m) : memory(m) {
+            ranges[static_cast<unsigned>(dream::mem::Bank::Aram)] = {m.aram(), Memory::kAramSize,
+                                                                     seen.data()};
+            active = this;
+        }
+        ~WaveLog() { active = previous; }
+        void capture(dream::mem::Bank, unsigned index) override {
+            undo.bytes(memory.aram() + index * block, block);
+        }
+    };
+    Rig r;
+    auto& m = r.sys.memory;
+    constexpr unsigned wave = 0x00800000u + Memory::kAudioPage - 4;
+    m.write32(wave, 0x12345678);
+    m.write32(wave + 4, 0x90ABCDEF);
+    WaveLog log(m);
+    r.w(A::kDmeaLo, Memory::kAudioPage - 4);
+    r.w(A::kDrga, 0x3000);
+    r.w(A::kDlg, 9);
+    CHECK(r.aica.take_audio_pages().none());
+    SUBCASE("copy") {
+        r.w(A::kDlg, 0x8009);
+        CHECK(m.read32(wave) == 0x5678);
+        CHECK(m.read32(wave + 4) == 0xCDEF);
+    }
+    SUBCASE("clear") {
+        r.w(A::kDrga, 0xB000);
+        r.w(A::kDlg, 0x8009);
+        CHECK(m.read32(wave) == 0);
+        CHECK(m.read32(wave + 4) == 0);
+    }
+    const auto pages = r.aica.take_audio_pages();
+    CHECK(pages.count() == 2);
+    CHECK(pages[0]);
+    CHECK(pages[1]);
+    log.undo.restore();
+    CHECK(m.read32(wave) == 0x12345678);
+    CHECK(m.read32(wave + 4) == 0x90ABCDEF);
+}
+#endif
+
 TEST_CASE("mixer: a keyed-on looping PCM channel sounds, then releases to silence") {
     Rig r;
     r.square_wave(0x1000, 64, 8000);

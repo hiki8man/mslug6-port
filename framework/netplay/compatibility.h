@@ -17,7 +17,7 @@ namespace netplay {
 // Bump protocol for wire/Gekko changes and core for simulation or checkpoint
 // semantics. The game owns the revision of its translation and its rules.
 struct Compatibility {
-    std::uint32_t protocol = 2, core = 1;
+    std::uint32_t protocol = 2, core = 2;  // AICA internal DMA changes guest state.
     std::uint32_t game = 0, rules = 0, program_crc = 0, mode = 0;
     std::uint64_t cartridge = 0, patches = 0;
 

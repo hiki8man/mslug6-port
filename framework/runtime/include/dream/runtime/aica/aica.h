@@ -24,6 +24,8 @@ public:
     static constexpr std::uint32_t kRegBase = 0x00700000u, kRegEnd = 0x00708000u;
     static constexpr std::uint64_t kSh4CyclesPerSample = 200'000'000 / 44100;  // 4535
     // Register offsets (16-bit registers on 32-bit slots)
+    static constexpr std::uint32_t kDmeaHi = 0x2880, kDmeaLo = 0x2884, kDrga = 0x2888,
+                                   kDlg = 0x288C;
     static constexpr std::uint32_t kTimerA = 0x2890, kTimerB = 0x2894, kTimerC = 0x2898,
                                    kScieb = 0x289C, kScipd = 0x28A0, kScire = 0x28A4,
                                    kScilv0 = 0x28A8, kScilv1 = 0x28AC, kScilv2 = 0x28B0,
@@ -77,6 +79,7 @@ private:
     void reg_write(std::uint32_t offset, std::uint32_t value, unsigned size);
     void store(std::uint32_t offset, std::uint32_t value, unsigned size);
     void set16(std::uint32_t offset, std::uint32_t value) noexcept;
+    void internal_dma();
     void timer_written(int i);
     void step_timers();
     void update_arm_interrupts();
