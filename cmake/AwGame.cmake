@@ -2,7 +2,7 @@
 option(DREAM_WIN32_GUI "Build the game without a Windows console" OFF)
 
 function(aw_add_game)
-  cmake_parse_arguments(G "" "HLE_DEFS;HLE_NAMESPACE;HOOK;PARTS" "SOURCES;LIBRARIES;HOOK_DEPS" ${ARGN})
+  cmake_parse_arguments(G "" "HLE_DEFS;HLE_NAMESPACE;HOOK;PARTS;NETPLAY_ENTRY" "SOURCES;LIBRARIES;HOOK_DEPS" ${ARGN})
   if(G_UNPARSED_ARGUMENTS OR G_KEYWORDS_MISSING_VALUES)
     message(FATAL_ERROR "Invalid aw_add_game arguments: ${G_UNPARSED_ARGUMENTS} ${G_KEYWORDS_MISSING_VALUES}")
   endif()
@@ -28,6 +28,13 @@ function(aw_add_game)
   set(_entry main.cpp)
   if(DREAM_NETPLAY)
     set(_entry "")
+    if(NOT G_NETPLAY_ENTRY)
+      if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/netplay/main.cpp")
+        set(G_NETPLAY_ENTRY netplay/main.cpp)
+      else()
+        set(G_NETPLAY_ENTRY "${_tools}/templates/game/netplay/main.cpp")
+      endif()
+    endif()
     list(APPEND G_LIBRARIES dream_netplay_headless)
   endif()
   add_library(aw_game_support OBJECT ${_entry} game.cpp ${G_SOURCES})
@@ -35,9 +42,10 @@ function(aw_add_game)
   target_link_libraries(aw_game_support PUBLIC dream::boot dream::translator ${G_LIBRARIES})
   dream_target_defaults(aw_game_support)
   if(DREAM_NETPLAY)
-    # Check both launchers on source-only builds too. Their main functions
-    # must not enter the shared game or translated object libraries.
-    add_library(aw_lan_entry OBJECT netplay/main.cpp)
+    # Compile entry points independently, even in source-only builds. A new
+    # adapter uses one main.cpp with the same registrations for both programs.
+    add_library(aw_lan_entry OBJECT ${G_NETPLAY_ENTRY})
+    target_compile_definitions(aw_lan_entry PRIVATE AW_NETPLAY_DRIVER=1)
     target_link_libraries(aw_lan_entry PRIVATE aw_game_support)
     dream_target_defaults(aw_lan_entry)
     if(DREAM_RENDERER)
@@ -99,49 +107,46 @@ function(aw_add_game)
     COMMENT "Translating ${AW_GAME_ID} and splitting generated code" VERBATIM)
 
   set(_target "${AW_GAME_ID}_boot")
+  set(_executables "")
   if(DREAM_NETPLAY)
-    # The offline entry with a P2P menu and the direct driver use one translation.
-    # Bind the adapter to the actual input of the translator. Never identify
-    # a build by the PE file, which includes linker timestamps and debug paths.
+    # Bind both entry points to the prepared SH-4 program. File paths and
+    # host linker timestamps are deliberately absent from the handshake.
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_payload}")
     execute_process(
       COMMAND "${Python3_EXECUTABLE}" -B -c
         "import pathlib,sys,zlib; print(zlib.crc32(pathlib.Path(sys.argv[1]).read_bytes()))"
         "${_payload}"
       OUTPUT_VARIABLE _payload_crc OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-    target_compile_definitions(aw_game_support PRIVATE AW_NETPLAY_PAYLOAD_CRC32=${_payload_crc}u)
+    target_compile_definitions(aw_game_support PUBLIC AW_NETPLAY_PAYLOAD_CRC32=${_payload_crc}u)
+    target_compile_definitions(dream_netplay_headless PRIVATE AW_NETPLAY_PAYLOAD_CRC32=${_payload_crc}u)
     add_library(aw_translated OBJECT ${_units})
     target_link_libraries(aw_translated PRIVATE aw_game_support)
     dream_target_defaults(aw_translated)
     set(_driver "${AW_GAME_ID}_lan")
     add_executable(${_driver} $<TARGET_OBJECTS:aw_lan_entry> $<TARGET_OBJECTS:aw_translated>)
-    target_link_libraries(${_driver} PRIVATE aw_game_support)
-    dream_target_defaults(${_driver})
+    list(APPEND _executables ${_driver})
     if(DREAM_RENDERER)
       add_executable(${_target} $<TARGET_OBJECTS:aw_boot_entry> $<TARGET_OBJECTS:aw_translated>)
-      add_custom_command(TARGET ${_driver} POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SDL3::SDL3-shared>"
-                "$<TARGET_FILE_DIR:${_driver}>/SDL3.dll" VERBATIM)
+      list(APPEND _executables ${_target})
     endif()
   else()
     add_executable(${_target} ${_units})
+    list(APPEND _executables ${_target})
   endif()
-  if(TARGET ${_target})
-    target_link_libraries(${_target} PRIVATE aw_game_support)
-    dream_target_defaults(${_target})
-  endif()
-  if(DREAM_NETPLAY AND DREAM_RENDERER)
-    add_custom_command(TARGET ${_target} POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SDL3::SDL3-shared>"
-              "$<TARGET_FILE_DIR:${_target}>/SDL3.dll" VERBATIM)
-  endif()
+  foreach(_exe IN LISTS _executables)
+    target_link_libraries(${_exe} PRIVATE aw_game_support)
+    dream_target_defaults(${_exe})
+    if(WIN32 AND TARGET dream::render_window AND TARGET SDL3::SDL3-shared)
+      add_custom_command(TARGET ${_exe} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SDL3::SDL3-shared>"
+                "$<TARGET_FILE_DIR:${_exe}>/SDL3.dll" VERBATIM)
+    endif()
+  endforeach()
   if(TARGET dream::render_window AND DREAM_WINDOWS_THUNK AND (DREAM_VULKAN_DX11 OR DREAM_XP_WINDOW))
     if(NOT TARGET SDL3::SDL3-shared)
       message(FATAL_ERROR "The Windows compatibility package requires shared SDL3")
     endif()
     add_custom_command(TARGET ${_target} POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SDL3::SDL3-shared>"
-              "$<TARGET_FILE_DIR:${_target}>/SDL3.dll"
       COMMAND ${Python3_EXECUTABLE} "${DREAM_ROOT}/tools/check_windows_imports.py" ${DREAM_WINDOWS_COMPAT}
               "$<TARGET_FILE:${_target}>" "$<TARGET_FILE_DIR:${_target}>/SDL3.dll"
       VERBATIM)
