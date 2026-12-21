@@ -23,8 +23,7 @@ public:
 
     MemorySlot(BootMachine& machine, aw::Machine& board, Patches& patches, const GameProfile& game,
                std::uint32_t next_pc, Checkpoint::Image source = {},
-               Checkpoint::Scope scope = Checkpoint::Scope::Full,
-               Layout layout = Layout::Local);
+               Checkpoint::Scope scope = Checkpoint::Scope::Full, Layout layout = Layout::Local);
     Checkpoint::Image image() const { return state_.image(); }
     // Offsets in a freshly captured Devices image. Never part of the byte stream.
     std::array<std::size_t, 2> button_offsets() const { return button_offsets_; }

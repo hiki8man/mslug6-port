@@ -33,8 +33,8 @@ std::unique_ptr<Live> open_renderer(Factory make_live, const std::string& title,
             !window.create(title.c_str(), 960, 720, options.validation, 0.f, backend, true)) {
             live->error = window.error();
         } else if (live->start(options.scale_steps, options.validation, title, patches, backend)) {
-            const auto requested = preferred == render::Backend::Automatic ? render::kDefaultBackend
-                                                                           : preferred;
+            const auto requested =
+                preferred == render::Backend::Automatic ? render::kDefaultBackend : preferred;
             live->imgui.set_active_backend(backend, backend != requested);
             std::printf("renderer: %s%s\n", render::backend_name(backend),
                         backend != requested ? " (fallback)" : "");
