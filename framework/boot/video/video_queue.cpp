@@ -254,20 +254,12 @@ bool VideoQueue::reset_for_load(SlotData from_disk) {
 }
 
 void VideoQueue::clear_input() {
-    std::lock_guard lock(input_mutex_);
-    input_ = input_p2_ = {};
-    pressed_ = pressed_p2_ = 0;
-    coin_ = coin_pressed_ = coin_p2_ = coin_p2_pressed_ = false;
+    publish_input({}, {}, false, false);
 }
 
 void VideoQueue::publish_input(const dream::maple::ControllerState& pad1,
-                               const dream::maple::ControllerState& pad2, bool coin1, bool coin2,
-                               std::uint16_t taps, bool coin_tap) {
+                               const dream::maple::ControllerState& pad2, bool coin1, bool coin2) {
     std::lock_guard lock(input_mutex_);
-    pressed_ |= static_cast<std::uint16_t>((input_.buttons & ~pad1.buttons) | taps);
-    pressed_p2_ |= static_cast<std::uint16_t>(input_p2_.buttons & ~pad2.buttons);
-    coin_pressed_ |= (!coin_ && coin1) || coin_tap;
-    coin_p2_pressed_ |= !coin_p2_ && coin2;
     input_ = pad1;
     input_p2_ = pad2;
     coin_ = coin1;
@@ -275,19 +267,12 @@ void VideoQueue::publish_input(const dream::maple::ControllerState& pad1,
 }
 
 dream::maple::ControllerState VideoQueue::read_input(dream::maple::ControllerState& pad2,
-                                                     bool& coin1, bool& coin2) {
+                                                     bool& coin1, bool& coin2) const {
     std::lock_guard lock(input_mutex_);
-    auto pad1 = input_;
-    pad1.buttons &= static_cast<std::uint16_t>(~pressed_);
-    pressed_ = 0;
     pad2 = input_p2_;
-    pad2.buttons &= static_cast<std::uint16_t>(~pressed_p2_);
-    pressed_p2_ = 0;
-    coin1 = coin_ || coin_pressed_;
-    coin_pressed_ = false;
-    coin2 = coin_p2_ || coin_p2_pressed_;
-    coin_p2_pressed_ = false;
-    return pad1;
+    coin1 = coin_;
+    coin2 = coin_p2_;
+    return input_;
 }
 
 }  // namespace dream::boot

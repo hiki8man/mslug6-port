@@ -302,10 +302,12 @@ selection. Cropping starts at 640×448. Stretch follows the local profile.
 The filter stays on Original to keep local sprite tagging out of synchronized state.
 Direct3D 11 and Vulkan present on a dedicated thread. Direct3D 9Ex and
 OpenGL draw on the SDL window thread, which polls events while waiting for
-new frames. Simulation runs independently in both cases. The input mapper
-latches short digital presses until the next sample and clears pending
-presses on focus loss or controller removal. The session resolves opposing
-directions once per new local input.
+new frames. Simulation runs independently in both cases. Offline and online
+play sample the latest controller and coin states once per new VBlank.
+Presses released between samples are ignored, including during network waits.
+The session resolves opposing directions once and reuses the result on retries
+of the same frame. Rollback uses the recorded frame inputs. Menu navigation
+and window shortcuts still handle key events.
 
 Audio uses an independent AICA mixer. The guest records slot and mixer
 writes at sample offsets and shares unchanged 16 KiB pages of wave memory

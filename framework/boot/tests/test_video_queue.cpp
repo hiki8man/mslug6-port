@@ -147,21 +147,22 @@ TEST_CASE("video: close rejects new submissions and drains or discards pending w
     CHECK_FALSE(queue.take(job));
 }
 
-TEST_CASE("video: short input pulses survive one poll, independently for each player") {
+TEST_CASE("video: guest samples only the latest switch positions on both panels") {
     using namespace dream::maple;
     VideoQueue queue;
     ControllerState one, two;
-    one.buttons ^= kA;
-    two.buttons ^= kB;
-    queue.publish_input(one, two, true, false);
+    one.buttons ^= kLeft | kA | kStart;
+    two.buttons ^= kRight | kB;
+    queue.publish_input(one, one, true, true);
+    queue.publish_input(two, {}, false, false);
     queue.publish_input({}, two, false, true);
 
     ControllerState p2;
     bool coin1 = false, coin2 = false;
     auto p1 = queue.read_input(p2, coin1, coin2);
-    CHECK(p1.buttons == one.buttons);
+    CHECK(p1.buttons == ControllerState{}.buttons);
     CHECK(p2.buttons == two.buttons);
-    CHECK(coin1);
+    CHECK_FALSE(coin1);
     CHECK(coin2);
 
     p1 = queue.read_input(p2, coin1, coin2);
@@ -299,13 +300,12 @@ TEST_CASE("video: a malformed disk image cannot discard pending scanout") {
     CHECK(std::get<VideoState>(work).frame == 33);
 }
 
-TEST_CASE("video: restoring drops old controller and coin pulses only after acknowledgement") {
+TEST_CASE("video: restoring clears held buttons and coins only after acknowledgement") {
     using namespace dream::maple;
     VideoQueue queue;
     ControllerState input;
     input.buttons ^= kA;
     queue.publish_input(input, input, true, true);
-    queue.publish_input({}, {}, false, false);
     queue.requests = VideoQueue::Screenshot | VideoQueue::Capture | VideoQueue::ToggleFps;
     SlotData from_disk;
     bool success = true;

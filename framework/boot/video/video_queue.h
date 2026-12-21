@@ -137,12 +137,12 @@ public:
     SlotMessage<SlotNotice> take_slot_notice() { return notice_.exchange({}); }
 
     void clear_input();
-    // Optional extra positive P1 edges for taps completed within one SDL poll.
+    // Each poll replaces both panels. A stalled guest samples only the latest
+    // switch positions, even if many polls ran between two VBlanks.
     void publish_input(const dream::maple::ControllerState& pad1,
-                       const dream::maple::ControllerState& pad2, bool coin1, bool coin2,
-                       std::uint16_t taps = 0, bool coin_tap = false);
+                       const dream::maple::ControllerState& pad2, bool coin1, bool coin2);
     dream::maple::ControllerState read_input(dream::maple::ControllerState& pad2, bool& coin1,
-                                             bool& coin2);
+                                             bool& coin2) const;
 
     std::uint64_t skipped_renders = 0;
     std::uint64_t skipped_presents = 0;
@@ -153,18 +153,14 @@ private:
     std::atomic<SlotMessage<SlotRequest>> slot_request_{};
     std::atomic<SlotMessage<SlotNotice>> notice_{};
     std::mutex mutex_;
-    std::mutex input_mutex_;
+    mutable std::mutex input_mutex_;
     std::condition_variable ready_;
     std::deque<VideoWork> jobs_;
     bool closed_ = false;
     dream::maple::ControllerState input_{};
     dream::maple::ControllerState input_p2_{};
-    std::uint16_t pressed_ = 0;
-    std::uint16_t pressed_p2_ = 0;
     bool coin_ = false;
-    bool coin_pressed_ = false;
     bool coin_p2_ = false;
-    bool coin_p2_pressed_ = false;
 };
 
 }  // namespace dream::boot

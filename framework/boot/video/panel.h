@@ -21,15 +21,14 @@ struct PanelButtons {
     }
 };
 
-inline PanelButtons read_panel(const render::Window& window, render::ArcadeAction first,
-                               bool pressed = false) {
+inline PanelButtons read_panel(const render::Window& window, render::ArcadeAction first) {
     using render::ArcadeAction;
     constexpr std::array bits{maple::kUp, maple::kDown, maple::kLeft, maple::kRight,
                               maple::kA,  maple::kB,    maple::kC,    maple::kX,
                               maple::kY,  maple::kZ,    maple::kStart};
     const auto read = [&](unsigned offset) {
         auto action = static_cast<ArcadeAction>(static_cast<unsigned>(first) + offset);
-        return pressed ? window.arcade_pressed(action) : window.arcade_held(action);
+        return window.arcade_held(action);
     };
     PanelButtons panel;
     for (unsigned i = 0; i < bits.size(); ++i)

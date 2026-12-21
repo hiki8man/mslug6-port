@@ -7,19 +7,17 @@
 namespace dream::netplay {
 
 // Both peers play their own P1 profile. The session assigns the remote seat.
-// Keep taps until one guest sample, including presses released in one event pump.
 inline void publish_window_input(const render::Window& window, boot::VideoQueue& queue) {
     if (!window.arcade_active(0)) {
         queue.clear_input();
         return;
     }
     const auto held = boot::read_panel(window, render::ArcadeAction::P1Up);
-    const auto taps = boot::read_panel(window, render::ArcadeAction::P1Up, true);
-    queue.publish_input(held.controller(), {}, held.coin, false, taps.buttons, taps.coin);
+    queue.publish_input(held.controller(), {}, held.coin, false);
 }
 
 // LocalInput owns SOCD and caches the resolved sample for retries of this frame.
-inline std::uint32_t consume_window_input(boot::VideoQueue& queue) {
+inline std::uint32_t read_window_input(const boot::VideoQueue& queue) {
     maple::ControllerState unused;
     bool p1_coin, unused_coin;
     const auto pad = queue.read_input(unused, p1_coin, unused_coin);

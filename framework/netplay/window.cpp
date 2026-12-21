@@ -45,7 +45,7 @@ public:
             throw std::runtime_error("local player left");
         audio_.check();
     }
-    std::uint32_t input() override { return video_ ? consume_window_input(queue) : 0; }
+    std::uint32_t input() override { return video_ ? read_window_input(queue) : 0; }
     void attach(aica::Aica& guest) override { audio_.attach(guest); }
     void sample() override { audio_.tick(); }
     void confirm(int n) override { audio_.confirm(n); }

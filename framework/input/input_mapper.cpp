@@ -83,7 +83,7 @@ bool InputMapper::menu_key(int scan, bool menu_open) const {
     return false;
 }
 
-void InputMapper::Rule::apply(Presses& out) const {
+void InputMapper::Rule::apply(Actions& out) const {
     if (!mask)
         out[action] = true;
     else
@@ -92,26 +92,8 @@ void InputMapper::Rule::apply(Presses& out) const {
                 out[action + b] = true;
 }
 
-void InputMapper::key_down(Presses& out, int scan) const {
-    if (!scan)
-        return;
-    for (const auto& rule : rules_)
-        if (rule.slot < 2 && rule.scan == scan)
-            rule.apply(out);
-}
-
-void InputMapper::button_down(Presses& out, std::uint32_t instance, std::string_view button) const {
-    if (!instance)
-        return;
-    for (const auto& rule : rules_)
-        if (rule.slot < 2 && instance_[rule.slot] == instance &&
-            rule.pad.source == BindSource::Button &&
-            DeviceManager::canonical_button(rule.pad.code) == button)
-            rule.apply(out);
-}
-
 void InputMapper::update(const DeviceManager& devices, const bool* keys, bool blocked,
-                         bool menu_open, bool menu_press, const Presses& taps) {
+                         bool menu_open, bool menu_press) {
     decltype(instance_) now{};
     for (const auto& device : devices.devices())
         for (unsigned p = 0; p < selected_.size(); ++p)
@@ -133,13 +115,12 @@ void InputMapper::update(const DeviceManager& devices, const bool* keys, bool bl
         const auto p = slot_for(i);
         // Require a fresh press after binding, focus recovery or a new connection.
         // Unplugging the other player's device must never clear a held input.
-        const bool tap = taps[i] && player_active(p) && !wait_release_[i];
         if (blocked || rearm_ || now[p] != instance_[p] || (menu_open && p < 2) || consumed[i])
             wait_release_[i] = active[i];
         if (!active[i])
             wait_release_[i] = false;
         const bool down = active[i] && !wait_release_[i];
-        pressed_[i] = (down || tap) && !held_[i];
+        pressed_[i] = down && !held_[i];
         held_[i] = down;
     }
     // A key may have gone down and back up before SDL's keyboard snapshot.

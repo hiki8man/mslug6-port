@@ -43,7 +43,7 @@ struct WindowInput {
     }
 };
 
-TEST_CASE_FIXTURE(WindowInput, "P1 mappings and one-poll taps survive one network sample") {
+TEST_CASE_FIXTURE(WindowInput, "one-poll keyboard taps never become gameplay input") {
     auto map = ArcadeInputMap::defaults();
     map[ArcadeAction::P1Btn1] = {{BindSource::Key, "Q"}};
     map[ArcadeAction::P2Btn2] = {{BindSource::Key, "J"}};
@@ -55,8 +55,7 @@ TEST_CASE_FIXTURE(WindowInput, "P1 mappings and one-poll taps survive one networ
     tap(SDL_SCANCODE_F2);
     tap(SDL_SCANCODE_F3);
     poll();
-    CHECK(window.arcade_pressed(ArcadeAction::P2Btn2));
-    CHECK(consume_window_input(queue) == 0);
+    CHECK(read_window_input(queue) == 0);
 
     tap(SDL_SCANCODE_Q);
     tap(SDL_SCANCODE_V);
@@ -64,18 +63,17 @@ TEST_CASE_FIXTURE(WindowInput, "P1 mappings and one-poll taps survive one networ
     tap(SDL_SCANCODE_5);
     poll();
     CHECK_FALSE(window.arcade_held(ArcadeAction::P1Btn1));
+    CHECK_FALSE(window.arcade_pressed(ArcadeAction::P1Btn1));
+    CHECK(read_window_input(queue) == 0);
     poll();
-    LocalInput local;
-    auto read = [&] { return consume_window_input(queue); };
-    const auto expected = coin | maple::kStart | maple::kA | maple::kC | maple::kZ;
-    CHECK(local.sample(0, false, read) == expected);
-    CHECK(local.sample(0, false, read) == expected);
-    CHECK(local.sample(1, false, read) == 0);
+    CHECK(read_window_input(queue) == 0);
 }
 
-TEST_CASE_FIXTURE(WindowInput, "focus loss discards buffered presses even within one poll") {
-    tap(SDL_SCANCODE_5);
-    poll();
+TEST_CASE_FIXTURE(WindowInput, "focus loss clears held input before rearming the panel") {
+    maple::ControllerState down;
+    down.buttons ^= maple::kA;
+    queue.publish_input(down, {}, true, false);
+    CHECK(read_window_input(queue) == (coin | maple::kA));
     SDL_Event event{};
     event.window.windowID = SDL_GetWindowID(window.sdl_window());
     event.type = SDL_EVENT_WINDOW_FOCUS_LOST;
@@ -84,15 +82,17 @@ TEST_CASE_FIXTURE(WindowInput, "focus loss discards buffered presses even within
     event.type = SDL_EVENT_WINDOW_FOCUS_GAINED;
     REQUIRE(SDL_PushEvent(&event));
     poll();
-    CHECK(consume_window_input(queue) == 0);
+    CHECK_FALSE(window.arcade_active(0));
+    CHECK(read_window_input(queue) == 0);
+    poll();  // Re-arm from the current device state without a synthetic press.
+    CHECK_FALSE(window.arcade_active(0));
+    CHECK(read_window_input(queue) == 0);
     poll();
-    tap(SDL_SCANCODE_5);
-    poll();
-    CHECK(consume_window_input(queue) == coin);
-    CHECK(consume_window_input(queue) == 0);
+    CHECK(window.arcade_active(0));
+    CHECK(read_window_input(queue) == 0);
 }
 
-TEST_CASE_FIXTURE(WindowInput, "P1 pad reaches the SOCD owner unchanged and unplug clears taps") {
+TEST_CASE_FIXTURE(WindowInput, "P1 pad samples across frame retries, SOCD and disconnect") {
     SDL_VirtualJoystickDesc desc{};
     SDL_INIT_INTERFACE(&desc);
     desc.name = "Virtual netplay";
@@ -110,6 +110,8 @@ TEST_CASE_FIXTURE(WindowInput, "P1 pad reaches the SOCD owner unchanged and unpl
             REQUIRE(map.select_device(0, info.key, info.name, false));
     REQUIRE_FALSE(map.selected_device[0].empty());
     map[ArcadeAction::P1Btn1] = {{BindSource::Button, "south"}};
+    map.combos[0][0].pad = {BindSource::Button, "rightshoulder"};
+    map.combos[0][0].mask = (1u << 2) | (1u << 5);
     window.set_arcade_input(map);
     poll();
     auto* pad = SDL_GetJoystickFromID(id);
@@ -123,20 +125,49 @@ TEST_CASE_FIXTURE(WindowInput, "P1 pad reaches the SOCD owner unchanged and unpl
         REQUIRE(SDL_PushEvent(&event));
     }
     poll();
-    CHECK(consume_window_input(queue) == maple::kA);
-    CHECK(consume_window_input(queue) == 0);
-    tap(SDL_SCANCODE_5);
-    REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT, true));
-    poll();
     LocalInput local;
-    auto read = [&] { return consume_window_input(queue); };
-    CHECK(local.sample(0, false, read) == maple::kLeft);
-    REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, true));
-    poll();
-    CHECK(read() == (maple::kLeft | maple::kRight));
-    CHECK(local.sample(1, false, read) == maple::kRight);
-    REQUIRE(SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_BACK, true));
-    poll();
+    auto read = [&] { return read_window_input(queue); };
+    CHECK(read() == 0);
+    const auto set = [&](SDL_GamepadButton button, bool down) {
+        REQUIRE(SDL_SetJoystickVirtualButton(pad, button, down));
+        poll();
+    };
+    SUBCASE("network wait cannot merge released buttons, direction, combo, start or coin") {
+        set(SDL_GAMEPAD_BUTTON_SOUTH, true);
+        CHECK(local.sample(0, false, read) == maple::kA);
+        set(SDL_GAMEPAD_BUTTON_SOUTH, false);
+        // The window keeps polling while Gekko retries the same local frame.
+        for (auto button : {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST,
+                            SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
+                            SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_BACK}) {
+            set(button, true);
+            CHECK(read() != 0);
+            CHECK(local.sample(0, false, read) == maple::kA);
+            set(button, false);
+        }
+        CHECK(local.sample(1, false, read) == 0);
+        set(SDL_GAMEPAD_BUTTON_DPAD_LEFT, true);
+        set(SDL_GAMEPAD_BUTTON_DPAD_LEFT, false);
+        set(SDL_GAMEPAD_BUTTON_DPAD_RIGHT, true);
+        set(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true);
+        CHECK(local.sample(1, false, read) == 0);
+        const auto held = maple::kRight | maple::kC | maple::kZ;
+        CHECK(local.sample(2, false, read) == held);
+        CHECK(local.sample(3, false, read) == held);
+        set(SDL_GAMEPAD_BUTTON_DPAD_RIGHT, false);
+        set(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, false);
+        set(SDL_GAMEPAD_BUTTON_START, true);
+        set(SDL_GAMEPAD_BUTTON_BACK, true);
+        CHECK(local.sample(4, false, read) == (coin | maple::kStart));
+    }
+    SUBCASE("SOCD sees both directions before resolving the latest one") {
+        set(SDL_GAMEPAD_BUTTON_DPAD_LEFT, true);
+        CHECK(local.sample(0, false, read) == maple::kLeft);
+        set(SDL_GAMEPAD_BUTTON_DPAD_RIGHT, true);
+        CHECK(read() == (maple::kLeft | maple::kRight));
+        CHECK(local.sample(1, false, read) == maple::kRight);
+        set(SDL_GAMEPAD_BUTTON_BACK, true);
+    }
     REQUIRE(SDL_DetachVirtualJoystick(id));
     poll();
     CHECK(read() == 0);
