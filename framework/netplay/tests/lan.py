@@ -1,5 +1,9 @@
 """Cold start two trusted loopback peers without reading personal board files."""
 import argparse
+from contextlib import ExitStack
+from copy import deepcopy
+from datetime import date, time
+import json
 import math
 import os
 from pathlib import Path
@@ -7,10 +11,51 @@ import re
 import runpy
 import statistics
 import subprocess
+import sys
 import tempfile
-from contextlib import ExitStack
 
 from network_sim import add_network_options, check_network, network_options
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools"))
+from awtool.cartridge import load_cartridge
+from awtool.project import read_config
+
+
+def source_profile(directory: Path) -> dict:
+    manifest = directory / "cartridge.toml"
+    cart = load_cartridge(manifest) if manifest.is_file() else {}
+    # The temporary --config files have no sibling manifest. Materialize all
+    # derived fields here so both peers see the same settings as the build.
+    return read_config(directory, cart)[1]
+
+
+def _literal(value) -> str:
+    """Emit tomllib values as inline TOML for the two temporary profiles."""
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{_literal(k)} = {_literal(v)}" for k, v in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(_literal(v) for v in value) + "]"
+    if isinstance(value, (date, time)):
+        return value.isoformat()
+    if isinstance(value, float):
+        return repr(value)
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+def write_peer_profile(work: Path, profile: dict, guest: bool) -> Path:
+    data = deepcopy(profile)
+    prefix = "../.././game/" if guest else "../../game/"
+    for table, key in (("binary", "path"), ("atomiswave", "cart"), ("functions", "symbols")):
+        value = data.get(table, {}).get(key)
+        if value and not Path(value).is_absolute():
+            data[table][key] = prefix + value
+    filename = "guest_flash.bin" if guest else "aw_flash.bin"
+    data["atomiswave"]["flash"] = filename
+    text = "# Seat 2\n" if guest else ""
+    text += "".join(f"{_literal(k)} = {_literal(v)}\n" for k, v in data.items())
+    (work / "game.toml").write_text(text, encoding="utf-8")
+    return work / filename
 
 
 def report_replays(text, peer):
@@ -31,8 +76,7 @@ def report_replays(text, peer):
 
 def main():
     # Keep assertions about guest settings in the title's test suite.
-    root = Path(__file__).resolve().parents[3]
-    checks = root / "game/tests/netplay_log.py"
+    checks = ROOT / "game/tests/netplay_log.py"
     game = runpy.run_path(str(checks)) if checks.is_file() else {}
     parser = argparse.ArgumentParser()
     parser.add_argument("executable", type=Path)
@@ -79,23 +123,15 @@ def main():
         common.append("--window")
     # Local paths and TOML formatting must not affect compatibility. Both peers
     # must cold boot from a blank board and leave their own files untouched.
-    profile = (root / "game/game.toml").read_text(encoding="utf-8")
-    profile = re.sub(r'^(path|cart|symbols) = "', r'\1 = "../../game/', profile, flags=re.M)
-    profile, count = re.subn(r'^flash = ".*"$', 'flash = "aw_flash.bin"', profile, flags=re.M)
-    assert count == 1
-    with tempfile.TemporaryDirectory(dir=root) as temp, ExitStack() as stack:
+    profile = source_profile(ROOT / "game")
+    with tempfile.TemporaryDirectory(dir=ROOT) as temp, ExitStack() as stack:
         before, jobs, results, logs = {}, [], [], []
         host_rules = game["host_args"](args) if game else []
         try:
             for guest in (False, True):
                 work = Path(temp) / ("guest" if guest else "host")
                 work.mkdir()
-                filename = "guest_flash.bin" if guest else "aw_flash.bin"
-                local_profile = profile.replace("aw_flash.bin", filename)
-                if guest:
-                    local_profile = "# Seat 2\n" + local_profile.replace("../../game/", "../.././game/")
-                (work / "game.toml").write_text(local_profile, encoding="utf-8")
-                board = work / filename
+                board = write_peer_profile(work, profile, guest)
                 for sram in (False, True):
                     data = bytearray([0 if sram else 255]) * 131072
                     data[-1] = 9 if guest else 7
