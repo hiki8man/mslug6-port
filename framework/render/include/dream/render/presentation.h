@@ -40,14 +40,39 @@ constexpr PresentationRect fit_presentation(std::uint32_t target_width, std::uin
     return {(target_width - width) / 2, (target_height - height) / 2, width, height};
 }
 
+// A game can opt into trimming rows from the native 480-line picture. An
+// empty or invalid interval leaves the full picture and no crop control.
+struct VerticalCrop {
+    static constexpr std::uint32_t lines = 480;
+    std::uint32_t top = 0, bottom = 0;
+
+    constexpr bool available() const noexcept {
+        return (top || bottom) && top < lines && bottom < lines - top;
+    }
+
+    constexpr std::uint32_t visible_height(std::uint32_t height = lines) const noexcept {
+        if (!available())
+            return height;
+        return static_cast<std::uint32_t>(std::uint64_t{height} * (lines - top - bottom) / lines);
+    }
+
+    constexpr float top_uv() const noexcept {
+        return available() ? static_cast<float>(top) / lines : 0.0f;
+    }
+    constexpr float bottom_uv() const noexcept {
+        return available() ? static_cast<float>(bottom) / lines : 0.0f;
+    }
+    constexpr float uv_span() const noexcept { return 1.0f - (top_uv() + bottom_uv()); }
+};
+
 // Only the final scanout may stretch. The offscreen render size and sprite
 // filters continue to use the aspect-fitted viewport from plan_draw.
 struct PresentationOptions {
-    bool crop_448p = false;
+    VerticalCrop crop{};
     bool stretch = false;
 
     constexpr std::uint32_t visible_height(std::uint32_t guest_height = 480) const noexcept {
-        return crop_448p ? 448u : guest_height;
+        return crop.visible_height(guest_height);
     }
 
     constexpr PresentationRect viewport(std::uint32_t width, std::uint32_t height,

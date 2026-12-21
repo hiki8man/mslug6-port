@@ -701,13 +701,13 @@ void Renderer::present_image(const Target* target, const std::uint32_t* pixels, 
     const float projection[]{2.0f, -2.0f, -1.0f - 1.0f / static_cast<float>(rect.width),
                              1.0f + 1.0f / static_cast<float>(rect.height)};
     device_->SetVertexShaderConstantF(0, projection, 1);
-    const float crop = presentation.crop_448p ? 16.0f / 480.0f : 0.0f;
-    const float vertical_uv[]{crop, 1.0f - crop, 0.0f, 0.0f};
+    const auto crop = presentation.crop;
+    const float vertical_uv[]{crop.top_uv(), 1.0f - crop.bottom_uv(), 0.0f, 0.0f};
     device_->SetVertexShaderConstantF(1, vertical_uv, 1);
     const float w = static_cast<float>(width);
     const float h = static_cast<float>(height);
     const float ratio_x = w / static_cast<float>(rect.width);
-    const float ratio_y = h * (1.0f - 2.0f * crop) / static_cast<float>(rect.height);
+    const float ratio_y = h * crop.uv_span() / static_cast<float>(rect.height);
     const float taps[]{1.0f / w, 1.0f / h, std::clamp(std::ceil(ratio_x - 0.05f), 1.0f, 4.0f),
                        std::clamp(std::ceil(ratio_y - 0.05f), 1.0f, 4.0f)};
     device_->SetPixelShaderConstantF(0, taps, 1);

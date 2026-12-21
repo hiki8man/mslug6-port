@@ -41,12 +41,18 @@ std::size_t filter_index(std::span<const VideoFilterOption> options, VideoFilter
 
 PresentationOptions ImGuiOverlay::presentation() const {
     std::lock_guard lock(mutex_);
-    return {crop_448p_ && !crop_448p_locked_, stretch_};
+    return {crop_enabled_ && !crop_locked_ ? crop_ : VerticalCrop{}, stretch_};
 }
 
-void ImGuiOverlay::set_crop_448p_locked(bool locked) {
+void ImGuiOverlay::set_crop(VerticalCrop crop) {
     std::lock_guard lock(mutex_);
-    crop_448p_locked_ = locked;
+    crop_ = crop.available() ? crop : VerticalCrop{};
+    crop_enabled_ = false;
+}
+
+void ImGuiOverlay::set_crop_locked(bool locked) {
+    std::lock_guard lock(mutex_);
+    crop_locked_ = locked;
 }
 
 VideoFilter ImGuiOverlay::video_filter() const {
@@ -106,14 +112,17 @@ void ImGuiOverlay::draw_video_page(Actions& actions, float scale) {
         }
     }
 
-    if (crop_448p_locked_) {
-        nav().row("##video_crop_448p", i18n::tr("video.crop_448p"), scale,
-                  i18n::tr("video.crop_448p_locked"), false, RowKind::Disabled);
-    } else if (const auto crop = toggle_row("##video_crop_448p", i18n::tr("video.crop_448p"), scale,
-                                            crop_448p_, match_mode_)) {
-        crop_448p_ = *crop;
-        save_config_toml();
-        actions.presentation_changed = true;
+    if (crop_.available()) {
+        const auto label = i18n::format("video.crop", {std::to_string(crop_.visible_height())});
+        if (crop_locked_) {
+            nav().row("##video_crop", label.c_str(), scale, i18n::tr("video.crop_locked"), false,
+                      RowKind::Disabled);
+        } else if (const auto crop = toggle_row("##video_crop", label.c_str(), scale, crop_enabled_,
+                                                match_crop_)) {
+            crop_enabled_ = *crop;
+            save_config_toml();
+            actions.presentation_changed = true;
+        }
     }
 
     if (const auto stretch =

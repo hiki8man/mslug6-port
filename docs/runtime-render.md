@@ -189,6 +189,11 @@ draws the title screen: the logo with its flames and the game's "No VMU found" n
 decoded textures with none failing. With the TSP word's fields at the right bit positions (below)
 the live window draws it exactly: the flames keep their shape, and the copyright line is legible.
 
+The [game profile](../game/game.cpp) declares a 16-line crop at each edge of
+the 480-line output. The video menu retains `crop_448p` and the full-height
+patch can lock cropping off. A match requests this crop without changing
+the saved offline preference.
+
 ## Metal Slug 6 Sprite Filters
 
 Choose a filter under **Tab → Video Settings → Filter**. The [game adapter](../game/render/sprite_draws.cpp)

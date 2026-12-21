@@ -71,12 +71,13 @@ public:
     // Configure before the first frame. A custom menu owns its ImGui windows.
     void set_custom_menu(std::function<void(float)> draw);
     // Call before set_config_path to suppress legacy preference migration too.
-    void set_match_mode(bool crop_448p = false);
+    void set_match_mode(bool crop_enabled = false);
     void sync_patch_value(std::string_view key, int value);
     void set_arcade_settings(std::span<const ArcadeSettingEntry> entries);
     void sync_arcade_settings(std::span<const ArcadeSettingState> states);
     PresentationOptions presentation() const;
-    void set_crop_448p_locked(bool locked);
+    void set_crop(VerticalCrop crop);
+    void set_crop_locked(bool locked);
     VideoFilter video_filter() const;
     AudioLevels audio_levels() const;
     void set_audio_groups_available(bool available);
@@ -202,9 +203,10 @@ private:
     std::vector<ArcadeItem> arcade_settings_;
     std::size_t arcade_selection_ = 0;
     std::uint64_t arcade_revision_ = 0;
-    bool crop_448p_ = false;
+    VerticalCrop crop_{};
+    bool crop_enabled_ = false;
     bool stretch_ = false;
-    bool crop_448p_locked_ = false;
+    bool crop_locked_ = false;
     VideoFilter video_filter_ = VideoFilter::Original;
     AudioLevels audio_levels_{};
     bool audio_groups_available_ = false;

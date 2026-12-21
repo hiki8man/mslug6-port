@@ -747,7 +747,7 @@ void Renderer::present_image(const Target* target, const std::uint32_t* pixels, 
     const auto rect = presentation.viewport(width_, height_);
     if (!rect.width || !rect.height)
         return;
-    const float crop = presentation.crop_448p ? 16.0f / 480.0f : 0.0f;
+    const auto crop = presentation.crop;
     const D3D11_VIEWPORT viewport{static_cast<float>(rect.x),
                                   static_cast<float>(rect.y),
                                   static_cast<float>(rect.width),
@@ -768,9 +768,9 @@ void Renderer::present_image(const Target* target, const std::uint32_t* pixels, 
     context_->UpdateSubresource(frame_constants_.Get(), 0, nullptr, &frame, 0, 0);
     const float taps_x = static_cast<float>(width) / static_cast<float>(rect.width);
     const float taps_y =
-        static_cast<float>(height) * (1.0f - 2.0f * crop) / static_cast<float>(rect.height);
+        static_cast<float>(height) * crop.uv_span() / static_cast<float>(rect.height);
     const DrawConstants draw{
-        {0, crop, 1, 1.0f - crop},
+        {0, crop.top_uv(), 1, 1.0f - crop.bottom_uv()},
         static_cast<unsigned>(std::clamp(std::ceil(taps_x - 0.05f), 1.0f, 4.0f)),
         static_cast<unsigned>(std::clamp(std::ceil(taps_y - 0.05f), 1.0f, 4.0f)),
         0,
@@ -781,7 +781,7 @@ void Renderer::present_image(const Target* target, const std::uint32_t* pixels, 
     ID3D11Buffer* buffers[] = {frame_constants_.Get(), draw_constants_.Get()};
     context_->VSSetConstantBuffers(0, 2, buffers);
     context_->PSSetConstantBuffers(0, 2, buffers);
-    const auto effective_height = presentation.crop_448p ? height * 448u / 480u : height;
+    const auto effective_height = crop.visible_height(height);
     const bool integer = !smooth && rect.width % width == 0 && effective_height > 0 &&
                          rect.height % effective_height == 0;
     auto* present_sampler = sampler(integer ? 0u : 1u << 13, false);

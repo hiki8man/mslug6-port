@@ -610,13 +610,15 @@ void Renderer::present_image(const Target* target, const std::uint32_t* pixels, 
     api.BindVertexArray(vao_);
     api.UseProgram(present_program_);
     api.BindSampler(0, sampler(1u << 13, false));
-    const float crop = presentation.crop_448p ? 16.0f / 480.0f : 0.0f;
-    api.Uniform2f(present_vertical_, target ? crop : 1.0f - crop, target ? 1.0f - crop : crop);
+    const auto crop = presentation.crop;
+    // Screen bottom comes first in GL. Uploads have their first row at the top.
+    api.Uniform2f(present_vertical_, target ? crop.bottom_uv() : 1.0f - crop.bottom_uv(),
+                  target ? 1.0f - crop.top_uv() : crop.top_uv());
     const float w = static_cast<float>(width);
     const float h = static_cast<float>(height);
     api.Uniform2f(present_texel_, 1.0f / w, 1.0f / h);
     const float taps_x = w / static_cast<float>(rect.width);
-    const float taps_y = h * (1.0f - crop * 2.0f) / static_cast<float>(rect.height);
+    const float taps_y = h * crop.uv_span() / static_cast<float>(rect.height);
     api.Uniform2i(present_taps_,
                   static_cast<GLint>(std::clamp(std::ceil(taps_x - 0.05f), 1.0f, 4.0f)),
                   static_cast<GLint>(std::clamp(std::ceil(taps_y - 0.05f), 1.0f, 4.0f)));

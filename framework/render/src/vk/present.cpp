@@ -412,10 +412,12 @@ bool Presenter::draw(VkCommandBuffer cmd, VkExtent2D target, VkExtent2D guest,
     float vp_y = static_cast<float>(rect.y);
     float vp_h = static_cast<float>(rect.height);
     std::uint32_t effective_src_h = src_h;
-    if (presentation.crop_448p) {
-        vp_h = static_cast<float>(rect.height) * (480.0f / 448.0f);
-        vp_y = static_cast<float>(rect.y) - static_cast<float>(rect.height) * (16.0f / 448.0f);
-        effective_src_h = (src_h * 448u) / 480u;
+    const auto crop = presentation.crop;
+    if (crop.available()) {
+        const float visible = static_cast<float>(crop.visible_height());
+        vp_h = static_cast<float>(rect.height) * (VerticalCrop::lines / visible);
+        vp_y -= static_cast<float>(rect.height) * (static_cast<float>(crop.top) / visible);
+        effective_src_h = crop.visible_height(src_h);
     }
     const VkViewport viewport{
         static_cast<float>(rect.x), vp_y, static_cast<float>(rect.width), vp_h, 0.0f, 1.0f};

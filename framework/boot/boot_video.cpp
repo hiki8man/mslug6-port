@@ -26,7 +26,7 @@ bool Live::start(unsigned scale_steps, bool validation, const std::string& title
         error = window.error();
         return false;
     }
-    imgui.set_crop_448p_locked(patches.requires_full_height());
+    imgui.set_crop_locked(patches.requires_full_height());
     const auto transform = [&patches](const render::TextureInfo& texture, std::uint64_t hash,
                                       std::span<std::uint32_t> texels) {
         patches.on_texture_decoded(texture, hash, texels);
@@ -116,8 +116,8 @@ bool Live::render(VideoRender& job) {
     std::function<void()> textures_ready;
     if (has_background && !job.background_patches.empty()) {
         const bool show_overscan = slot && target.width == kGuestWidth &&
-                                   target.height == kGuestHeight && !presentation_.crop_448p &&
-                                   !job.writeback;
+                                   target.height == kGuestHeight &&
+                                   !presentation_.crop.available() && !job.writeback;
         textures_ready = [&, show_overscan] {
             const auto& opaque =
                 frame.lists[static_cast<unsigned>(dream::render::ListType::Opaque)];
@@ -134,7 +134,7 @@ bool Live::render(VideoRender& job) {
         index = static_cast<std::size_t>(slot - targets_.data());
     const auto extent = device_->extent();
     const auto plan = render::frontend::plan_draw(
-        extent.width, extent.height, presentation_.crop_448p, fixed_scale_steps_, video_filter_,
+        extent.width, extent.height, presentation_.crop, fixed_scale_steps_, video_filter_,
         !job.sprite_groups.empty(), valid_target && job.writeback, slot != nullptr);
     const auto alpha = static_cast<float>(regs[0x11C / 4] & 0xFFu) / 255.0f;
     render::FogSettings fog{};

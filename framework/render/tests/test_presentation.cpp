@@ -34,11 +34,33 @@ TEST_CASE("presentation: the largest 4:3 rectangle fits the client area") {
     }
 }
 
+TEST_CASE("presentation: valid asymmetric crop ranges use native rows at every scale") {
+    using namespace dream::render;
+    const PresentationOptions option{{12, 36}, false};
+    CHECK(option.crop.available());
+    CHECK(option.visible_height() == 432);
+    CHECK(option.visible_height(960) == 864);
+    CHECK(option.crop.top_uv() == doctest::Approx(0.025f));
+    CHECK(option.crop.bottom_uv() == doctest::Approx(0.075f));
+    CHECK(option.viewport(1280, 960).height == 864);
+    CHECK(option.viewport(1280, 960).y == 48);
+    CHECK((VerticalCrop{0, 1}.visible_height() == 479));
+    CHECK((VerticalCrop{1, 0}.visible_height() == 479));
+    for (const auto crop : {VerticalCrop{}, VerticalCrop{479, 1}, VerticalCrop{0, 480},
+                            VerticalCrop{480, 0}, VerticalCrop{0xffffffffu, 2}}) {
+        CHECK_FALSE(crop.available());
+        CHECK(crop.visible_height() == 480);
+        CHECK(crop.top_uv() == 0.0f);
+        CHECK(crop.bottom_uv() == 0.0f);
+    }
+}
+
 TEST_CASE("presentation: stretch fills only the final viewport, including cropped frames") {
     using namespace dream::render;
     for (bool crop : {false, true}) {
-        const PresentationOptions fit{crop, false};
-        const PresentationOptions stretch{crop, true};
+        const auto trim = crop ? VerticalCrop{16, 16} : VerticalCrop{};
+        const PresentationOptions fit{trim, false};
+        const PresentationOptions stretch{trim, true};
         const auto native = fit.viewport(1920, 1080);
         CHECK(native.width == (crop ? 1540 : 1440));
         CHECK(native.x == (crop ? 190 : 240));
@@ -55,7 +77,7 @@ TEST_CASE("presentation: stretch fills only the final viewport, including croppe
         CHECK(stretch.viewport(1280, 0).width == 0);
         for (auto filter : {VideoFilter::Original, VideoFilter::SpriteXbrzAuto}) {
             const auto plan =
-                frontend::plan_draw(1920, 1080, stretch.crop_448p, 0, filter, true, false, true);
+                frontend::plan_draw(1920, 1080, stretch.crop, 0, filter, true, false, true);
             CHECK(plan.width == 1280);
             CHECK(plan.height == 960);
             CHECK(plan.viewport.width == native.width);
@@ -124,12 +146,11 @@ TEST_CASE("sprite xBRZ: fitted viewport and render target both limit the level")
 TEST_CASE("draw plan: integer rendering, xBRZ half steps and resize fallback") {
     using namespace dream::render;
     using frontend::plan_draw;
-    const auto original = plan_draw(1600, 1200, false, 0, VideoFilter::Original, true, false, true);
+    const auto original = plan_draw(1600, 1200, {}, 0, VideoFilter::Original, true, false, true);
     CHECK(original.width == 1280);
     CHECK(original.height == 960);
     CHECK(original.sprites(original.width).level == 0);
-    const auto xbrz =
-        plan_draw(1600, 1200, false, 0, VideoFilter::SpriteXbrzAuto, true, false, true);
+    const auto xbrz = plan_draw(1600, 1200, {}, 0, VideoFilter::SpriteXbrzAuto, true, false, true);
     CHECK(xbrz.width == 1600);
     CHECK(xbrz.height == 1200);
     CHECK(xbrz.sprites(xbrz.width).level == 5);
@@ -137,7 +158,7 @@ TEST_CASE("draw plan: integer rendering, xBRZ half steps and resize fallback") {
     CHECK(xbrz.integer_step(xbrz.width) == 1.25f);
     CHECK(xbrz.integer_step(1280) == 0.f);
     const auto capped =
-        plan_draw(2560, 1920, false, 0, VideoFilter::SpriteXbrzAuto, true, false, true);
+        plan_draw(2560, 1920, {}, 0, VideoFilter::SpriteXbrzAuto, true, false, true);
     CHECK(capped.sprites(capped.width).level == 6);
 }
 
@@ -146,20 +167,22 @@ TEST_CASE("draw plan: no sprite processing on scratch targets or untagged quads"
     using frontend::plan_draw;
     for (auto filter :
          {VideoFilter::ScaleNxPlus, VideoFilter::LinearSoftening, VideoFilter::SpriteXbrzAuto}) {
-        const auto scratch = plan_draw(1920, 1080, true, 6, filter, true, true, false);
+        const auto scratch =
+            plan_draw(1920, 1080, VerticalCrop{16, 16}, 6, filter, true, true, false);
         CHECK(scratch.width == 640);
         CHECK(scratch.height == 480);
         CHECK(scratch.writeback);
         CHECK(scratch.sprites(scratch.width).level == 0);
         CHECK(scratch.integer_step(960) == 0.f);
-        const auto no_tags = plan_draw(1440, 1080, false, 0, filter, false, false, true);
+        const auto no_tags = plan_draw(1440, 1080, {}, 0, filter, false, false, true);
         CHECK(no_tags.sprites(no_tags.width).level == 0);
     }
-    const auto scale = plan_draw(1920, 1080, false, 0, VideoFilter::ScaleNxPlus, true, false, true);
+    const auto scale = plan_draw(1920, 1080, {}, 0, VideoFilter::ScaleNxPlus, true, false, true);
     CHECK(scale.sprites(640).level == 2);
     CHECK(scale.sprites(1280).level == 4);
     CHECK(scale.sprites(1920).level == 4);
-    const auto soft = plan_draw(640, 448, true, 0, VideoFilter::LinearSoftening, true, false, true);
+    const auto soft = plan_draw(640, 448, VerticalCrop{16, 16}, 0, VideoFilter::LinearSoftening,
+                                true, false, true);
     CHECK(soft.sprites(640).algorithm == SpriteFilter::LinearSoftening);
     CHECK(soft.viewport.height == 448);
     CHECK(soft.height == 480);

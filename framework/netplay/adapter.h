@@ -33,7 +33,7 @@ struct Adapter {
     // preceding latch as its initial rollback snapshot.
     static constexpr unsigned earliest_step = 1;
     unsigned first_step = earliest_step;
-    bool crop_448p = false;
+    bool crop_enabled = false;
     RuleList rules{};
     // Called once on the guest thread before a negotiated cold boot.
     void (*set_rules)(const RuleValues&) = nullptr;

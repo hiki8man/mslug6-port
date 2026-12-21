@@ -23,16 +23,22 @@ std::string trim_copy(std::string_view s) {
     return std::string(s);
 }
 
+// Keep existing crop_<height>p preferences specific to the declared output height.
+std::string crop_key(VerticalCrop crop) {
+    return "crop_" + std::to_string(crop.visible_height()) + "p";
+}
+
 }  // namespace
 
 void ImGuiOverlay::set_config_path(std::string path) {
     std::lock_guard lock(mutex_);
     config_path_ = std::move(path);
     audio_levels_ = {};
+    crop_enabled_ = false;
     stretch_ = false;
     load_config_toml();
     if (match_mode_)
-        crop_448p_ = match_crop_;
+        crop_enabled_ = match_crop_;
 }
 
 void ImGuiOverlay::load_patches_from_file(const std::string& path) {
@@ -41,6 +47,7 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
         return;
     std::string line;
     std::string section;
+    const auto crop_setting = crop_key(crop_);
     bool seen_video_crop = false;
     std::optional<VideoFilter> saved_filter;
     std::optional<bool> legacy_xbrz;
@@ -84,8 +91,8 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
                     v.size() >= 2 && v.front() == '"' && v.back() == '"'
                         ? parse_backend(std::string_view(v).substr(1, v.size() - 2))
                         : Backend::Automatic;
-            } else if (k == "crop_448p") {
-                crop_448p_ = (v == "true");
+            } else if (crop_.available() && k == crop_setting) {
+                crop_enabled_ = (v == "true");
                 seen_video_crop = true;
             } else if (k == "stretch") {
                 stretch_ = (v == "true");
@@ -109,8 +116,8 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
         }
         if (section != "patches")
             continue;
-        if (k == "crop_448p" && !seen_video_crop) {
-            crop_448p_ = (v == "true");
+        if (crop_.available() && k == crop_setting && !seen_video_crop) {
+            crop_enabled_ = (v == "true");
             continue;
         }
     }
@@ -184,8 +191,8 @@ void ImGuiOverlay::save_config_toml() const {
     out << "[video]\n";
     out << "backend = \"" << backend_key(preferred_backend_) << "\"\n";
     out << "stretch = " << (stretch_ ? "true" : "false") << "\n";
-    out << "crop_448p = " << (crop_448p_ ? "true" : "false")
-        << "  # Crop top and bottom 16px overscan bars (640x448, 10:7 aspect ratio).\n";
+    if (crop_.available())
+        out << crop_key(crop_) << " = " << (crop_enabled_ ? "true" : "false") << "\n";
     const auto filter = std::ranges::find(kVideoFilters, video_filter_, &VideoFilterOption::mode);
     out << "filter = \"" << filter->key << "\"\n\n";
     out << "[audio]\n";

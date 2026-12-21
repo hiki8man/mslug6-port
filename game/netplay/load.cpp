@@ -135,7 +135,7 @@ dream::netplay::Adapter netplay_adapter() {
     adapter.compatibility = id;
     adapter.first_step = 1600;
     adapter.verification_step = 2400;
-    adapter.crop_448p = true;
+    adapter.crop_enabled = true;
     return adapter;
 }
 }  // namespace game

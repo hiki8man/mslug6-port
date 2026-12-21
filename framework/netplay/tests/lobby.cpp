@@ -49,7 +49,7 @@ TEST_CASE("unregistered P2P values stay empty and registered values are bounded"
     Adapter plain;
     RoomOptions empty(plain.rules);
     CHECK(plain.rules.empty());
-    CHECK_FALSE(plain.crop_448p);
+    CHECK_FALSE(plain.crop_enabled);
     CHECK(empty.accepts({0, 0}));
     CHECK_FALSE(empty.accepts({1, 0}));
     CHECK_FALSE(empty.accepts({0, 1}));

@@ -9,6 +9,8 @@
 
 #include "boot/arcade_settings.h"
 #ifdef DREAM_WITH_RENDERER
+#include "dream/render/presentation.h"
+
 #include "boot/lobby.h"
 #endif
 #include "patches/patches.h"
@@ -41,6 +43,7 @@ struct GameProfile {
     void (*capture_state)(Checkpoint&) = nullptr;
     AudioSources (*audio_sources)(Memory&) = nullptr;
 #ifdef DREAM_WITH_RENDERER
+    render::VerticalCrop crop{};
     LobbyExit (*open_lobby)(Live&, const std::string&, StartMatch&) = nullptr;
 #endif
 #ifdef DREAM_DEV_INTERPRETER

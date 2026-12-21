@@ -266,10 +266,13 @@ TEST_CASE_FIXTURE(MenuTest, "LAN settings stay local and match menus have no boa
                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
                       ".toml";
     const std::string original =
-        "[video]\ncrop_448p = false\nstretch = true\n[audio]\nvoice = 55\n";
+        "[video]\ncrop_432p = false\nstretch = true\n[audio]\nvoice = 55\n";
     std::ofstream(name, std::ios::binary) << original;
+    ui.set_match_mode(true);
+    CHECK_FALSE(ui.presentation().crop.available());
+    ui.set_crop({12, 36});
     ui.set_match_mode();
-    CHECK_FALSE(ui.presentation().crop_448p);
+    CHECK_FALSE(ui.presentation().crop.available());
     ui.set_match_mode(true);
     ui.set_audio_groups_available(true);
     ui.set_lobby_available(true);  // Match mode must suppress even a registered launcher.
@@ -282,7 +285,7 @@ TEST_CASE_FIXTURE(MenuTest, "LAN settings stay local and match menus have no boa
     CHECK(lobby_frames == 2);
     ui.set_custom_menu({});
     reopen();
-    CHECK(ui.presentation().crop_448p);
+    CHECK(ui.presentation().visible_height() == 432);
     CHECK(ui.presentation().stretch);
     CHECK(ui.audio_levels().voice == 55);
     key(ImGuiKey_Home);
@@ -291,7 +294,10 @@ TEST_CASE_FIXTURE(MenuTest, "LAN settings stay local and match menus have no boa
     REQUIRE(page() == Page::Video);
     key(ImGuiKey_Home);
     key(ImGuiKey_LeftArrow);
-    CHECK_FALSE(ui.presentation().crop_448p);
+    CHECK_FALSE(ui.presentation().crop.available());
+    key(ImGuiKey_Delete);
+    CHECK(ui.presentation().visible_height() == 432);
+    key(ImGuiKey_LeftArrow);
     back();
     key(ImGuiKey_DownArrow);
     key(ImGuiKey_Enter);
@@ -313,7 +319,7 @@ TEST_CASE_FIXTURE(MenuTest, "LAN settings stay local and match menus have no boa
     key(ImGuiKey_Enter);
     CHECK(result.quit);
     reopen();
-    CHECK_FALSE(ui.presentation().crop_448p);
+    CHECK_FALSE(ui.presentation().crop.available());
     CHECK(ui.audio_levels().master < 100);
     ui.save_config_toml();
     std::ifstream saved(name, std::ios::binary);
@@ -323,15 +329,48 @@ TEST_CASE_FIXTURE(MenuTest, "LAN settings stay local and match menus have no boa
     std::filesystem::remove(name);
 }
 
+TEST_CASE_FIXTURE(MenuTest, "the port selects the crop range and owns its preference") {
+    const auto name = "menu-crop-" +
+                      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                      ".toml";
+    std::ofstream(name) << "[patches]\ncrop_448p = true\n";
+    ui.set_config_path(name);
+    CHECK_FALSE(ui.presentation().crop.available());
+    ui.set_crop({16, 16});
+    ui.set_config_path(name);
+    CHECK(ui.presentation().visible_height() == 448);
+    ui.set_crop({12, 36});
+    ui.set_config_path(name);
+    CHECK_FALSE(ui.presentation().crop.available());
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::Video);
+    key(ImGuiKey_End);
+    key(ImGuiKey_UpArrow);
+    key(ImGuiKey_UpArrow);
+    key(ImGuiKey_RightArrow);
+    CHECK(result.presentation_changed);
+    CHECK(ui.presentation().visible_height() == 432);
+    ImGuiOverlay restarted;
+    restarted.set_crop({12, 36});
+    restarted.set_config_path(name);
+    CHECK(restarted.presentation().crop.top == 12);
+    CHECK(restarted.presentation().crop.bottom == 36);
+    restarted.set_crop({480, 1});
+    CHECK_FALSE(restarted.presentation().crop.available());
+    std::filesystem::remove(name);
+}
+
 TEST_CASE_FIXTURE(MenuTest, "stretch changes live, persists and stays independent of crop lock") {
     const auto name = "menu-stretch-" +
                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
                       ".toml";
     std::ofstream(name) << "[video]\ncrop_448p = true\n[audio]\nvoice = 55\n";
+    ui.set_crop({16, 16});
     ui.set_config_path(name);
     REQUIRE_FALSE(ui.presentation().stretch);
-    REQUIRE(ui.presentation().crop_448p);
-    ui.set_crop_448p_locked(true);
+    REQUIRE(ui.presentation().crop.available());
+    ui.set_crop_locked(true);
     key(ImGuiKey_DownArrow);
     key(ImGuiKey_Enter);
     REQUIRE(page() == Page::Video);
@@ -340,20 +379,21 @@ TEST_CASE_FIXTURE(MenuTest, "stretch changes live, persists and stays independen
     key(ImGuiKey_RightArrow, 60);
     CHECK(result.presentation_changed);
     CHECK(ui.presentation().stretch);
-    CHECK_FALSE(ui.presentation().crop_448p);
+    CHECK_FALSE(ui.presentation().crop.available());
 
     ImGuiOverlay restarted;
+    restarted.set_crop({16, 16});
     restarted.set_audio_groups_available(true);
     restarted.set_config_path(name);
     CHECK(restarted.presentation().stretch);
-    CHECK(restarted.presentation().crop_448p);
+    CHECK(restarted.presentation().crop.available());
     CHECK(restarted.audio_levels().voice == 55);
 
     key(ImGuiKey_Enter);
     CHECK(result.presentation_changed);
     CHECK_FALSE(ui.presentation().stretch);
-    ui.set_crop_448p_locked(false);
-    CHECK(ui.presentation().crop_448p);
+    ui.set_crop_locked(false);
+    CHECK(ui.presentation().crop.available());
     restarted.set_config_path(name);
     CHECK_FALSE(restarted.presentation().stretch);
     std::filesystem::remove(name);
@@ -366,6 +406,7 @@ TEST_CASE_FIXTURE(MenuTest,
                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
                       ".toml";
     std::ofstream(name) << "[video]\ncrop_448p = true\n[audio]\neffects = 80\n";
+    ui.set_crop({16, 16});
     ui.set_config_path(name);
     CHECK(ui.audio_levels().master == 100);
     CHECK(ui.audio_levels().music == 100);
@@ -388,10 +429,11 @@ TEST_CASE_FIXTURE(MenuTest,
     key(ImGuiKey_LeftArrow);
     back();
     ImGuiOverlay restarted;
+    restarted.set_crop({16, 16});
     restarted.set_audio_groups_available(true);
     restarted.set_config_path(name);
     const auto saved = restarted.audio_levels();
-    CHECK(restarted.presentation().crop_448p);
+    CHECK(restarted.presentation().crop.available());
     CHECK(saved.master == 95);
     CHECK(saved.music == 0);
     CHECK(saved.effects == 70);
@@ -569,7 +611,8 @@ TEST_CASE_FIXTURE(MenuTest, "an adapter without groups or sprites retains inacti
     if constexpr (kBackends.size() > 1)
         key(ImGuiKey_DownArrow);
     key(ImGuiKey_RightArrow);
-    CHECK(ui.presentation().crop_448p);
+    CHECK_FALSE(ui.presentation().crop.available());
+    CHECK(ui.presentation().stretch);
     CHECK_FALSE(result.video_filter);
     back();
     key(ImGuiKey_DownArrow);

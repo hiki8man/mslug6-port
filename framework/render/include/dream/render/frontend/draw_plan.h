@@ -47,7 +47,7 @@ struct DrawPlan {
     }
 };
 
-constexpr DrawPlan plan_draw(std::uint32_t width, std::uint32_t height, bool crop,
+constexpr DrawPlan plan_draw(std::uint32_t width, std::uint32_t height, VerticalCrop crop,
                              unsigned fixed_steps, VideoFilter filter, bool tagged, bool writeback,
                              bool scanout) noexcept {
     DrawPlan plan{};
@@ -56,7 +56,7 @@ constexpr DrawPlan plan_draw(std::uint32_t width, std::uint32_t height, bool cro
         return plan;
     plan.filter = filter;
     plan.tagged = tagged;
-    plan.viewport = fit_presentation(width, height, kGuestWidth, crop ? 448u : kGuestHeight);
+    plan.viewport = fit_presentation(width, height, kGuestWidth, crop.visible_height(kGuestHeight));
     const auto steps = render_scale_steps(plan.viewport.width, kGuestWidth,
                                           filter == VideoFilter::SpriteXbrzAuto, fixed_steps);
     plan.width = kGuestWidth * steps / 2;
