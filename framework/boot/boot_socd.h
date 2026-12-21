@@ -7,8 +7,9 @@
 namespace dream::boot {
 
 enum class SocdMode : std::uint8_t {
-    // Last-input-priority with a 1-frame neutral transition on reversal (GSC2007 rev 3).
-    Gsc2007,
+    // GSC2007 Rev.4: pause a reversing axis for one sample on overlap or a shared diagonal.
+    Gsc2007Rev4,
+    Gsc2007 = Gsc2007Rev4,  // Existing callers select the updated rule.
     // Standard arcade neutral: Left+Right -> neutral, Up+Down -> neutral.
     Neutral,
     // Pure last-input-priority without a neutral transition frame.
@@ -23,7 +24,12 @@ class SocdCleaner {
 public:
     explicit SocdCleaner(SocdMode mode = SocdMode::LastInput) noexcept : mode_(mode) {}
 
-    void set_mode(SocdMode mode) noexcept { mode_ = mode; }
+    void set_mode(SocdMode mode) noexcept {
+        if (mode_ != mode) {
+            reset();
+            mode_ = mode;
+        }
+    }
     SocdMode mode() const noexcept { return mode_; }
 
     void reset() noexcept {

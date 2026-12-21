@@ -9,36 +9,14 @@ std::uint16_t SocdCleaner::clean_held(std::uint16_t held) noexcept {
     const std::uint16_t cur = held;
 
     switch (mode_) {
-        case SocdMode::Gsc2007: {
-            // Opposite directions on the same frame cancel the one already held; the pair never
-            // coexists, and the first frame of a switch reads neutral so a fast roll cannot
-            // reverse in one frame.
-            if ((cur & kLr) == kLr)
-                held &= static_cast<std::uint16_t>(~prev_lr_);
-            else if (cur & kLr)
-                prev_lr_ = static_cast<std::uint16_t>(cur & kLr);
-
-            if ((cur & kUd) == kUd)
-                held &= static_cast<std::uint16_t>(~prev_ud_);
-            else if (cur & kUd)
-                prev_ud_ = static_cast<std::uint16_t>(cur & kUd);
-
-            if (((held | previous_) & kLr) == kLr)
-                held &= static_cast<std::uint16_t>(~kLr);
-            if (((held | previous_) & kUd) == kUd)
-                held &= static_cast<std::uint16_t>(~kUd);
-
-            previous_ = held;
-            break;
-        }
         case SocdMode::Neutral: {
             if ((cur & kLr) == kLr)
                 held &= static_cast<std::uint16_t>(~kLr);
             if ((cur & kUd) == kUd)
                 held &= static_cast<std::uint16_t>(~kUd);
-            previous_ = held;
             break;
         }
+        case SocdMode::Gsc2007Rev4:
         case SocdMode::LastInput: {
             // Remember the older direction while both remain down. If both
             // first appear in one sample, there is no winner until one lifts.
@@ -51,7 +29,22 @@ std::uint16_t SocdCleaner::clean_held(std::uint16_t held) noexcept {
             };
             resolve(kLr, prev_lr_);
             resolve(kUd, prev_ud_);
-            previous_ = held;
+            if (mode_ == SocdMode::LastInput)
+                break;
+
+            // A clean reversal is immediate. On a diagonal roll, keep only the shared
+            // direction for one sample. Evaluate both axes against the same candidate.
+            const auto candidate = held & (kLr | kUd);
+            const bool shared = (previous_ & candidate) != 0;
+            const auto transition = [&](std::uint16_t axis) {
+                const bool reversed = ((previous_ | candidate) & axis) == axis;
+                const bool overlap = (cur & axis) == axis;
+                if (reversed && (overlap || shared))
+                    held &= static_cast<std::uint16_t>(~axis);
+            };
+            transition(kLr);
+            transition(kUd);
+            previous_ = static_cast<std::uint16_t>(held & (kLr | kUd));
             break;
         }
         case SocdMode::UpPriority: {
@@ -59,7 +52,6 @@ std::uint16_t SocdCleaner::clean_held(std::uint16_t held) noexcept {
                 held &= static_cast<std::uint16_t>(~kLr);
             if ((cur & kUd) == kUd)
                 held &= static_cast<std::uint16_t>(~dream::maple::kDown);
-            previous_ = held;
             break;
         }
     }
