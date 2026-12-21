@@ -19,6 +19,23 @@ target_include_directories(dream_slot_store SYSTEM PRIVATE
 target_link_libraries(dream_slot_store PRIVATE miniz Threads::Threads)
 dream_target_defaults(dream_slot_store)
 target_link_libraries(dream_boot PRIVATE dream_slot_store)
+add_library(dream_sequence STATIC video/render_sequence.cpp)
+target_include_directories(dream_sequence PUBLIC ${DREAM_ROOT}/framework)
+target_link_libraries(dream_sequence PUBLIC dream::render)
+dream_target_defaults(dream_sequence)
+target_link_libraries(dream_boot PRIVATE dream_sequence)
+add_executable(dream_render_sequence video/sequence_main.cpp)
+target_link_libraries(dream_render_sequence PRIVATE dream_sequence)
+dream_target_defaults(dream_render_sequence)
+if(TARGET dream::render_window)
+  target_link_libraries(dream_render_sequence PRIVATE dream::render_window)
+  target_compile_definitions(dream_render_sequence PRIVATE DREAM_WITH_RENDERER)
+  if(WIN32 AND TARGET SDL3::SDL3-shared)
+    add_custom_command(TARGET dream_render_sequence POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SDL3::SDL3-shared>"
+              "$<TARGET_FILE_DIR:dream_render_sequence>")
+  endif()
+endif()
 if(TARGET dream::render_window OR DREAM_BUILD_TESTS)
   # The producer, snapshots and input latches also run without a window in unit tests.
   add_library(dream_video_queue STATIC video/video_queue.cpp)
@@ -42,9 +59,10 @@ add_library(dream::boot ALIAS dream_boot)
 
 if(DREAM_BUILD_TESTS)
   add_executable(dream_video_queue_tests tests/test_video_queue.cpp tests/test_slot_store.cpp
+    tests/test_render_sequence.cpp
     ${DREAM_ROOT}/framework/runtime/tests/test_main.cpp)
   target_include_directories(dream_video_queue_tests SYSTEM PRIVATE ${DREAM_ROOT}/third_party/doctest)
-  target_link_libraries(dream_video_queue_tests PRIVATE dream_video_queue dream_slot_store)
+  target_link_libraries(dream_video_queue_tests PRIVATE dream_video_queue dream_slot_store dream_sequence)
   dream_target_defaults(dream_video_queue_tests)
   add_test(NAME boot.video_queue COMMAND dream_video_queue_tests)
 

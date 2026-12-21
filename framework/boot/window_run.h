@@ -19,14 +19,15 @@ struct BootProfile;
 struct BootSession;
 struct GameProfile;
 struct GuestRun;
+class SequenceCapture;
 
 // One renderer lifetime per boot. Only the event loop and the guest worker
 // use this state, and both have stopped before it is destroyed.
 class WindowRun {
 public:
     WindowRun(BootSession& s, BootMachine& m, Patches& p, const GameProfile& g,
-              const BootOptions& o)
-        : session(s), machine(m), patches(p), game(g), opt(o) {}
+              const BootOptions& o, SequenceCapture* capture = nullptr)
+        : session(s), machine(m), patches(p), game(g), opt(o), sequence(capture) {}
     ~WindowRun();
     bool open(const BootProfile& profile);
     void run(GuestRun& guest, std::uint32_t entry);
@@ -51,6 +52,7 @@ private:
     Patches& patches;
     const GameProfile& game;
     const BootOptions& opt;
+    SequenceCapture* sequence;
 
     std::unique_ptr<ArcadeSettings> arcade;
     std::unique_ptr<Live> live;

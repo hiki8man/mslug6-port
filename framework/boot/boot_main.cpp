@@ -18,6 +18,7 @@
 #include "boot/boot_profile.h"
 #include "boot/execution_log.h"
 #include "boot/guest_run.h"
+#include "boot/video/render_sequence.h"
 #ifdef DREAM_DEV_INTERPRETER
 #include "boot/discovery_log.h"
 #endif
@@ -87,10 +88,13 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
         std::fprintf(stderr, "cannot open frame trace or coverage output\n");
         return 2;
     }
+    SequenceCapture sequence;
+    sequence.attach(machine.sys, machine.pvr, opt.capture_sequence, opt.sequence_frame,
+                    session.prior_frames);
 #ifdef DREAM_WITH_RENDERER
     std::unique_ptr<WindowRun> window;
     if (opt.window_mode) {
-        window = std::make_unique<WindowRun>(session, machine, patches, game, opt);
+        window = std::make_unique<WindowRun>(session, machine, patches, game, opt, &sequence);
         if (!window->open(profile))
             return 2;
     }
@@ -145,6 +149,8 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
     if (session.atomiswave)
         session.atomiswave->report();
     int rc = guest.rc;
+    if (!sequence.finish(guest.soft_reset))
+        rc = 1;
     if (!execution.finish()) {
         std::fprintf(stderr, "failed to write frame trace or coverage output\n");
         rc = 1;

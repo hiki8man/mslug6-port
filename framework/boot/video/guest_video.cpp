@@ -10,6 +10,7 @@
 #include "boot/boot_debug.h"
 #include "boot/boot_machine.h"
 #include "boot/session.h"
+#include "boot/video/render_sequence.h"
 #include "boot/window_run.h"
 
 namespace dream::boot {
@@ -84,6 +85,8 @@ void WindowRun::render_stream(const std::vector<std::uint32_t>& stream) {
         try {
             if (!completed.get())
                 throw std::runtime_error("framebuffer writeback render failed");
+            if (to_texture && sequence)
+                sequence->after_writeback(machine.sys.memory.vram());
         } catch (const std::future_error&) {
             if (window_state.close_requested.load())
                 throw StopRun{"the window was closed"};

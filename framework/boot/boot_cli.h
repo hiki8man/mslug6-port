@@ -32,7 +32,9 @@ struct BootOptions {
     std::string write_hash;
     std::string frame_trace;
     std::string coverage;
+    std::string capture_sequence;
     std::uint64_t trace_from = 0;
+    std::uint64_t sequence_frame = 0;
     std::string write_log;
     std::string replay_only;
 
