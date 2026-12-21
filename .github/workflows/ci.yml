@@ -18,6 +18,8 @@ jobs:
           - { os: ubuntu-latest,  name: linux-x64,   devinterp: "OFF", renderer: "ON"  }
           - { os: ubuntu-latest,  name: linux-x64,   devinterp: "ON",  renderer: "OFF" }
           - { os: windows-latest, name: windows-x64, devinterp: "OFF", renderer: "OFF", cmake_args: "-A x64" }
+          - { os: windows-latest, name: netplay-headless, devinterp: "OFF", renderer: "OFF", cmake_args: "-A x64 -DDREAM_NETPLAY=ON" }
+          - { os: windows-latest, name: netplay-dx11, devinterp: "OFF", renderer: "ON", cmake_args: "-A x64 -DDREAM_NETPLAY=ON -DDREAM_DX11=ON" }
           - { os: windows-latest, name: windows-x86, devinterp: "OFF", renderer: "OFF", cmake_args: "-A Win32 -DDREAM_WINDOWS_COMPAT=xp" }
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +38,24 @@ jobs:
           sudo apt-get install -y libvulkan-dev glslc libsdl3-dev || \
             sudo apt-get install -y libvulkan-dev glslc
 
+      - name: Install the x64 SDL3 SDK and locate the Windows shader compiler
+        if: matrix.name == 'netplay-dx11'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'SDL3-devel.zip'
+          $sdk = Join-Path $env:RUNNER_TEMP 'sdl3'
+          Invoke-WebRequest -Uri 'https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-devel-3.4.22-VC.zip' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '8e2abf2c6a0d91593b1cc9af6da5368f916da7fc8defae1bb1921247ba30954b') {
+            throw 'Unexpected SDL3 SDK checksum'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $sdk
+          $config = Get-ChildItem -LiteralPath $sdk -Filter SDL3Config.cmake -File -Recurse | Select-Object -First 1
+          $fxc = Get-ChildItem -Path 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\fxc.exe' -File |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$config -or !$fxc) { throw 'Missing SDL3Config.cmake or Windows SDK fxc.exe' }
+          "SDL3_DIR=$($config.DirectoryName)" >> $env:GITHUB_ENV
+          $fxc.DirectoryName >> $env:GITHUB_PATH
+
       - name: Configure
         run: >
           cmake -S . -B build
@@ -47,6 +67,13 @@ jobs:
 
       - name: Build
         run: cmake --build build --config Release --parallel
+
+      - name: Check rollback test registration
+        if: startsWith(matrix.name, 'netplay-')
+        run: |
+          if (!(ctest --test-dir build -C Release -N | Select-String -SimpleMatch 'netplay.history')) {
+            throw 'Rollback tests were not registered'
+          }
 
       # The launcher requires a local cartridge dump. Check a binary linked
       # with the same compatibility settings that is always available in CI.
