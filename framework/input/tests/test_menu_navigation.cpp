@@ -110,12 +110,12 @@ TEST_CASE_FIXTURE(MenuTest, "menu wraps, jumps and restores the parent selection
 TEST_CASE_FIXTURE(MenuTest,
                   "offline More keeps its selection and returns through both back paths") {
     ui.set_lobby_available(true);
-    ui.set_arcade_settings(std::array{ArcadeSettingEntry{
-        ArcadeSettingGroup::Game, "arcade.continue", "arcade.now", MenuOption::toggle(true)}});
+    ui.set_arcade_settings(std::array{ArcadeSettingEntry{ArcadeSettingGroup::Game, "test.enabled",
+                                                         "arcade.now", MenuOption::toggle(true)}});
     ui.sync_arcade_settings(std::array{ArcadeSettingState{1}});
     ui.set_game_menu(
         "Test", {{"ordinary", "Ordinary", "restart", MenuOption::toggle(false)},
-                 {"time", "Time", "time", MenuOption::toggle(false), true, {}, PatchPage::Cheats}});
+                 {"flag", "Flag", "flag", MenuOption::toggle(false), true, {}, PatchPage::Cheats}});
     open_more();
     for (const auto child : {Page::Arcade, Page::Patches, Page::Cheats}) {
         key(ImGuiKey_Enter);
@@ -453,9 +453,9 @@ TEST_CASE_FIXTURE(MenuTest, "device chooser, capture cancellation and single-bin
 }
 
 TEST_CASE_FIXTURE(MenuTest, "only numeric settings repeat and Enter leaves numbers alone") {
-    const std::array settings{ArcadeSettingEntry{ArcadeSettingGroup::Game, "arcade.hero",
+    const std::array settings{ArcadeSettingEntry{ArcadeSettingGroup::Game, "test.count",
                                                  "arcade.now", MenuOption::number(1, 99, 1, 3)},
-                              ArcadeSettingEntry{ArcadeSettingGroup::Game, "arcade.continue",
+                              ArcadeSettingEntry{ArcadeSettingGroup::Game, "test.enabled",
                                                  "arcade.now", MenuOption::toggle(true)}};
     ui.set_arcade_settings(settings);
     const std::array values{ArcadeSettingState{3}, ArcadeSettingState{0}};
@@ -506,29 +506,29 @@ TEST_CASE_FIXTURE(MenuTest, "player and state slot use the chooser without trigg
 }
 
 TEST_CASE_FIXTURE(MenuTest, "explicit arcade options preserve the operator request path") {
-    static constexpr std::array languages{"arcade.japanese", "arcade.english"};
+    static constexpr std::array modes{"test.left", "test.right"};
     const std::array settings{
-        ArcadeSettingEntry{ArcadeSettingGroup::Game, "arcade.time", "arcade.next_game",
-                           MenuOption::number(60, 90, 10, 60, "arcade.seconds")},
-        ArcadeSettingEntry{ArcadeSettingGroup::Game, "arcade.continue", "arcade.next_continue",
+        ArcadeSettingEntry{ArcadeSettingGroup::Game, "test.size", "arcade.next_game",
+                           MenuOption::number(5, 20, 5, 5, "test.units")},
+        ArcadeSettingEntry{ArcadeSettingGroup::Game, "test.enabled", "arcade.now",
                            MenuOption::toggle(true)},
-        ArcadeSettingEntry{ArcadeSettingGroup::System, "arcade.language", "arcade.restart",
-                           MenuOption::choice(languages, 1)}};
+        ArcadeSettingEntry{ArcadeSettingGroup::System, "test.mode", "arcade.restart",
+                           MenuOption::choice(modes, 1)}};
     ui.set_arcade_settings(settings);
     ui.sync_arcade_settings(
-        std::array{ArcadeSettingState{80}, ArcadeSettingState{0}, ArcadeSettingState{1}});
+        std::array{ArcadeSettingState{15}, ArcadeSettingState{0}, ArcadeSettingState{1}});
     frames();
     open_more();
     key(ImGuiKey_Enter);
     REQUIRE(page() == Page::Arcade);
     key(ImGuiKey_RightArrow);
     REQUIRE(result.arcade_setting);
-    CHECK(result.arcade_setting->value == 90);
+    CHECK(result.arcade_setting->value == 20);
     key(ImGuiKey_RightArrow);
     CHECK_FALSE(result.arcade_setting);
     key(ImGuiKey_Delete);
     REQUIRE(result.arcade_setting);
-    CHECK(result.arcade_setting->value == 60);
+    CHECK(result.arcade_setting->value == 5);
     key(ImGuiKey_DownArrow);
     key(ImGuiKey_Delete);
     REQUIRE(result.arcade_setting);
@@ -592,7 +592,7 @@ TEST_CASE_FIXTURE(MenuTest, "an adapter without groups or sprites retains inacti
 
 TEST_CASE_FIXTURE(MenuTest, "a cheat alone exposes no empty arcade or patch page") {
     ui.set_game_menu(
-        "Test", {{"time", "Time", "", MenuOption::toggle(false), true, {}, PatchPage::Cheats}});
+        "Test", {{"flag", "Flag", "", MenuOption::toggle(false), true, {}, PatchPage::Cheats}});
     frames();
     open_more();
     key(ImGuiKey_Enter);
@@ -603,7 +603,7 @@ TEST_CASE_FIXTURE(MenuTest, "cheats have a separate persistent live page with in
     static constexpr std::array modes{"original", "scaled", "unlimited"};
     const std::vector<PatchMenuEntry> entries{
         {"ordinary", "Ordinary", "restart", MenuOption::toggle(false)},
-        {"time", "Time", "time", MenuOption::toggle(false), true, {}, PatchPage::Cheats},
+        {"flag", "Flag", "flag", MenuOption::toggle(false), true, {}, PatchPage::Cheats},
         {"p1", "P1", "p1", MenuOption::choice(modes), true, {}, PatchPage::Cheats, true},
         {"p2", "P2", "p2", MenuOption::choice(modes), true, {}, PatchPage::Cheats}};
     const auto name = "cheats-" +
@@ -623,7 +623,7 @@ TEST_CASE_FIXTURE(MenuTest, "cheats have a separate persistent live page with in
     REQUIRE(page() == Page::Cheats);
     key(ImGuiKey_RightArrow);
     REQUIRE(result.live_patch);
-    CHECK(result.live_patch->first == "time");
+    CHECK(result.live_patch->first == "flag");
     key(ImGuiKey_DownArrow);
     key(ImGuiKey_LeftArrow);
     REQUIRE(result.live_patch);
