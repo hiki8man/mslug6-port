@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Edge classification adapted from PPSSPP's GPU xBRZ shaders. See THIRD-PARTY.md.
+// Edge classification adapted from PPSSPP's GPU xBRZ shaders. See THIRD_PARTY_NOTICES.md.
 
 uint readColoru(uvec2 p) { return read_source(p.y * sprite_width() + p.x); }
 vec4 readColorf(uvec2 p) { return unpackUnorm4x8(readColoru(p)); }

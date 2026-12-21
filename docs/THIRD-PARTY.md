@@ -1,5 +1,9 @@
 # Third-party code
 
+The [framework notices](../THIRD_PARTY_NOTICES.md) and [license texts](../notices/THIRD_PARTY_LICENSES.txt)
+ship with the desktop package. The optional P2P build uses [GekkoNet](../third_party/GekkoNet/UPSTREAM.txt)
+(BSD-2-Clause) and its bundled zpp component (MIT).
+
 This build started from dream-recomp (GPL-2.0, see `LICENSE`) and carries no code from the KOF XI
 port. The hardware descriptions it was written against are third-party and are listed here.
 

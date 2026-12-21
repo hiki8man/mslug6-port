@@ -41,11 +41,8 @@ if (!(Test-Path -LiteralPath $ExeSrc -PathType Leaf)) {
     throw "Cannot find $Target.exe in $GameDir or its Release directory. Build $Target first."
 }
 $SdlSrc = Join-Path (Split-Path -Parent $ExeSrc) 'SDL3.dll'
-if (!$compat -and !(Test-Path -LiteralPath $SdlSrc -PathType Leaf)) {
-    $SdlSrc = Join-Path $RepoRoot "third_party\win-deps\sdl3\SDL3-3.4.22\lib\x64\SDL3.dll"
-}
 if (!(Test-Path -LiteralPath $SdlSrc -PathType Leaf)) {
-    throw "SDL3.dll not found: $SdlSrc"
+    throw "Build the windowed target with shared SDL3 or place its matching SDL3.dll next to $ExeSrc."
 }
 
 # A previous release may already contain a player's dumps, config and save files.
@@ -58,6 +55,11 @@ if ((Test-Path -LiteralPath $Dest) -and
 
 Copy-Item -LiteralPath $ExeSrc -Destination (Join-Path $Dest $ExeName)
 Copy-Item -LiteralPath $SdlSrc -Destination (Join-Path $Dest 'SDL3.dll')
+foreach ($Name in @('LICENSE', 'THIRD_PARTY_NOTICES.md', 'notices\THIRD_PARTY_LICENSES.txt')) {
+    $TargetPath = Join-Path $Dest $Name
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($TargetPath))
+    Copy-Item -LiteralPath (Join-Path $RepoRoot $Name) -Destination $TargetPath
+}
 
 $Heading = "$($Game.title) (Atomiswave)"
 $Readme = @"
@@ -92,8 +94,24 @@ Default Controls (customizable via the in-game menu, saved to data/config.toml):
 - Start: 1 (1P) / 2 (2P)
 - 1P Movement / Buttons 1-6: WASD / J K L U I O
 
-Note: This package contains NO copyrighted ROMs, BIOS, or game assets.
+Use your own lawful cartridge dump. Game data and personal saves are not included.
+This build uses Atomiswave Recomp, based on dream-recomp.
+https://github.com/phobos665/dream-recomp
+See LICENSE, THIRD_PARTY_NOTICES.md and notices/THIRD_PARTY_LICENSES.txt.
 "@
+if ((Test-Path -LiteralPath $cache) -and
+    (Select-String -LiteralPath $cache -Pattern '^DREAM_NETPLAY:BOOL=ON$' -Quiet)) {
+    $Readme += @"
+
+
+P2P Play
+Press Tab and choose P2P Play.
+The host creates a room and shares the displayed UDP port (default 10086).
+The guest enters the host's IPv4 address and port. Both players select Ready.
+Use a trusted peer. Each player needs their own matching game data.
+Matches use a temporary board and leave personal NVRAM files untouched.
+"@
+}
 Set-Content -LiteralPath (Join-Path $Dest "README.txt") -Value $Readme -Encoding UTF8
 
 $ImGuiLic = Join-Path $RepoRoot "third_party\imgui\LICENSE.txt"

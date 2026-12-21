@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Scale2x pixel selection rules: https://www.scale2x.it/algorithm
-// ScaleNxPlus subpixel sampling: see docs/THIRD-PARTY.md.
+// ScaleNxPlus subpixel sampling. See THIRD_PARTY_NOTICES.md.
 
 uint read_pixel(ivec2 p) {
     const uvec2 pixel = uvec2(clamp(p, ivec2(0, 0), ivec2(sprite_width(), sprite_height()) - 1));
