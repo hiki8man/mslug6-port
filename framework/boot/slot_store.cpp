@@ -61,8 +61,42 @@ SlotData unpack(const SlotBytes& packed, std::uint32_t raw) {
     return bytes;
 }
 
+// Never overwrite a different backup. A matching one may be left over after a failed
+// replacement. Compare the original bytes and verify the checksum from the actual load.
+bool preserve_original(const fs::path& path, std::uint32_t expected) {
+    auto backup = path;
+    backup += ".bak";
+    std::error_code ec;
+    if (!fs::is_regular_file(fs::symlink_status(path, ec)))
+        return false;
+    fs::copy_file(path, backup, fs::copy_options::skip_existing, ec);
+    if (ec || !fs::is_regular_file(fs::symlink_status(backup, ec)))
+        return false;
+
+    std::ifstream original(path, std::ios::binary), saved(backup, std::ios::binary);
+    Header header{}, copy{};
+    if (!original.read(reinterpret_cast<char*>(header.data()), header.size()) ||
+        !saved.read(reinterpret_cast<char*>(copy.data()), copy.size()) || header != copy ||
+        get(header, 36) != expected)
+        return false;
+    auto crc = mz_crc32(MZ_CRC32_INIT, header.data(), 36);
+    std::array<char, 16384> a{}, b{};
+    do {
+        original.read(a.data(), a.size());
+        saved.read(b.data(), b.size());
+        const auto n = original.gcount();
+        if (n != saved.gcount() ||
+            !std::equal(a.begin(), a.begin() + static_cast<std::ptrdiff_t>(n), b.begin()))
+            return false;
+        crc = mz_crc32(crc, reinterpret_cast<const unsigned char*>(a.data()),
+                       static_cast<std::size_t>(n));
+    } while (original && saved);
+    return original.eof() && saved.eof() && !original.bad() && !saved.bad() && crc == expected;
+}
+
 template <class Write>
-bool write_atomic(const fs::path& path, Write write) {
+bool write_atomic(const fs::path& path, Write write,
+                  std::optional<std::uint32_t> backup = std::nullopt) {
     fs::create_directories(path.parent_path());
     auto temporary = path;
     temporary += ".";
@@ -74,7 +108,7 @@ bool write_atomic(const fs::path& path, Write write) {
     write(out);
     out.close();
     std::error_code ec;
-    if (out) {
+    if (out && (!backup || preserve_original(path, *backup))) {
         fs::rename(temporary, path, ec);
         if (!ec)
             return true;
@@ -83,7 +117,8 @@ bool write_atomic(const fs::path& path, Write write) {
     return false;
 }
 
-bool write_image(const fs::path& path, std::uint64_t identity, const SlotImage& image) {
+bool write_image(const fs::path& path, std::uint64_t identity, const SlotImage& image,
+                 std::optional<std::uint32_t> backup) {
     SlotBytes machine, video;
     if (!pack(*image.machine, machine) || !pack(*image.video, video))
         return false;
@@ -98,21 +133,22 @@ bool write_image(const fs::path& path, std::uint64_t identity, const SlotImage& 
     put(header, 32, static_cast<std::uint32_t>(video.size()));
     put(header, 36, checksum(header, machine, video));
 
-    return write_atomic(path, [&](std::ofstream& out) {
+    const auto write = [&](std::ofstream& out) {
         out.write(reinterpret_cast<const char*>(header.data()), header.size());
         out.write(reinterpret_cast<const char*>(machine.data()),
                   static_cast<std::streamsize>(machine.size()));
         out.write(reinterpret_cast<const char*>(video.data()),
                   static_cast<std::streamsize>(video.size()));
-    });
+    };
+    return write_atomic(path, write, backup);
 }
 
 bool valid_sizes(std::uint32_t raw, std::uint32_t packed, std::uint32_t limit) {
     return raw && raw <= limit && packed && packed <= mz_compressBound(raw);
 }
 
-SlotResult read_image(const fs::path& path, std::uint64_t identity, SlotImage& image,
-                      bool prefetch) {
+SlotResult read_image(const fs::path& path, std::uint64_t identity, SlotImage& image, bool prefetch,
+                      SlotCompatibility accepts) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in)
         return !fs::exists(path) ? SlotResult::Empty : SlotResult::Failed;
@@ -123,7 +159,8 @@ SlotResult read_image(const fs::path& path, std::uint64_t identity, SlotImage& i
         !std::equal(kMagic.begin(), kMagic.end(), header.begin()))
         return SlotResult::Failed;
     const auto stored = get(header, 12) | (static_cast<std::uint64_t>(get(header, 16)) << 32);
-    if (get(header, 8) != kVersion || stored != identity)
+    if (get(header, 8) != kVersion ||
+        (stored != identity && (!accepts || !accepts(stored, identity))))
         return SlotResult::Incompatible;
 
     const auto machine_size = get(header, 20), machine_packed = get(header, 24);
@@ -144,14 +181,16 @@ SlotResult read_image(const fs::path& path, std::uint64_t identity, SlotImage& i
     SlotImage next{unpack(machine, machine_size), unpack(video, video_size)};
     if (!next.machine || !next.video)
         return SlotResult::Failed;
+    if (stored != identity)
+        next.legacy_checksum = get(header, 36);
     image = std::move(next);
     return SlotResult::Saved;
 }
 
 }  // namespace
 
-SlotStore::SlotStore(fs::path directory, std::uint64_t identity)
-    : directory_(std::move(directory)), identity_(identity) {
+SlotStore::SlotStore(fs::path directory, std::uint64_t identity, SlotCompatibility accepts)
+    : directory_(std::move(directory)), identity_(identity), accepts_(accepts) {
     std::ifstream in(directory_ / "current", std::ios::binary);
     char digit = 0;
     if (in.get(digit) && digit >= '1' && digit <= '9' &&
@@ -224,6 +263,16 @@ SlotInfo SlotStore::info(unsigned number) {
 }
 
 bool SlotStore::save(unsigned number, SlotImage image) {
+    return enqueue(number, std::move(image), false);
+}
+
+bool SlotStore::upgrade(unsigned number, SlotImage image) {
+    return enqueue(number, std::move(image), true);
+}
+
+bool SlotStore::enqueue(unsigned number, SlotImage image, bool upgrading) {
+    if (upgrading != image.needs_upgrade() || (upgrading && !accepts_))
+        return false;
     if (!valid_slot(number) || !image.machine || !image.video || image.machine->empty() ||
         image.video->empty() || image.machine->size() > kMachineLimit ||
         image.video->size() > kVideoLimit)
@@ -232,6 +281,8 @@ bool SlotStore::save(unsigned number, SlotImage image) {
     if (!start_writer())
         return false;
     auto& entry = slots_[number - 1];
+    if (upgrading && entry.image.machine)
+        return false;
     if (!entry.queued) {
         queue_.push_back(number);
         entry.queued = true;
@@ -243,6 +294,10 @@ bool SlotStore::save(unsigned number, SlotImage image) {
         if (cached.number == number)
             cached = {};
     }
+    // A manual save may replace a queued upgrade. It must still back up the old slot.
+    if (upgrading)
+        entry.backup_checksum = std::exchange(image.legacy_checksum, std::nullopt);
+    entry.upgrading = upgrading;
     entry.image = std::move(image);
     entry.failed = false;
     entry.result = SlotResult::None;
@@ -267,6 +322,7 @@ void SlotStore::run() {
         SlotImage image;
         unsigned number;
         bool selecting;
+        std::optional<std::uint32_t> backup;
         {
             std::unique_lock lock(mutex_);
             ready_.wait(lock, [&] {
@@ -281,6 +337,7 @@ void SlotStore::run() {
                 auto& entry = slots_[number - 1];
                 entry.queued = false;
                 image = entry.image;
+                backup = entry.backup_checksum;
             } else {
                 // Never delay a queued save or start a speculative read at exit.
                 if (closing_)
@@ -303,7 +360,7 @@ void SlotStore::run() {
                 });
             } else {
                 const auto file = path(number);
-                saved = write_image(file, identity_, image);
+                saved = write_image(file, identity_, image, backup);
                 if (saved)
                     written = stamp(file);
             }
@@ -315,14 +372,23 @@ void SlotStore::run() {
             selection_failed_ = !saved && !selection_pending_;
         } else {
             auto& entry = slots_[number - 1];
+            if (saved)
+                entry.backup_checksum.reset();
             // A newer snapshot may have arrived while this one was being compressed.
             if (!entry.queued) {
                 if (saved) {
                     remember(number, written, image);
                     entry.image = {};
                 }
-                entry.failed = !saved;
-                entry.result = saved ? SlotResult::Saved : SlotResult::Failed;
+                if (entry.upgrading) {
+                    // A failed import leaves the original disk image authoritative.
+                    entry.image = {};
+                    entry.backup_checksum.reset();
+                    entry.result = saved ? SlotResult::Upgraded : SlotResult::UpgradeFailed;
+                } else {
+                    entry.failed = !saved;
+                    entry.result = saved ? SlotResult::Saved : SlotResult::Failed;
+                }
             }
         }
     }
@@ -388,7 +454,7 @@ SlotResult SlotStore::read(unsigned number, SlotImage& image, bool prefetch) {
             }
         }
         SlotImage decoded;
-        const auto result = read_image(file, identity_, decoded, prefetch);
+        const auto result = read_image(file, identity_, decoded, prefetch, accepts_);
         const auto after = stamp(file);
         std::lock_guard lock(mutex_);
         if (generation != entry.generation) {
