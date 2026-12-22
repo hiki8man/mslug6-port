@@ -28,6 +28,8 @@ rollback = "debug"
 
 The log omits player addresses, absolute file paths, raw button sequences and save contents. Review logs before sharing. Existing command-line output, developer discovery reports and explicit traces are separate and may include local paths.
 
+A failed direct IP match can also save a separate [netplay trace](netplay-diagnostics.md) in this directory. It contains both players' game inputs. Set `DREAM_NETPLAY_TRACE=0` before launch to disable automatic traces. Trace files stay local and are outside text log rotation. Delete them manually when finished.
+
 On Windows the exception handler attempts to append the exception code directly. Only an explicit `crash_dump = true` enables a same-name `.dmp` through the system copy of DbgHelp. Dumps can contain private process memory. They are never uploaded or removed by the text-log retention policy. Delete them manually when finished. A hard process kill or severe fault can prevent a dump or lose queued lines.
 
 ## Developer notes

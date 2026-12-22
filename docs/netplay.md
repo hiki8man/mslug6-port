@@ -1,5 +1,7 @@
 # P2P netplay
 
+See [direct IP diagnostics](netplay-diagnostics.md) for waiting, timeouts, local failure traces and offline replay.
+
 Both Windows packages start in single-player mode. An x86 host can play with an x64 guest and vice versa. Open **Tab → P2P Play** in `mslug6_boot.exe` to [host or join a match](#play-from-the-lobby)
 in the same window. The game uses the [pinned GekkoNet sources](../third_party/GekkoNet/UPSTREAM.txt)
 and direct IPv4 UDP. Each player keeps the renderer active in their own window.
