@@ -14,6 +14,7 @@
 #include "dream/runtime/system.h"
 
 #include "boot/boot.h"
+#include "netplay/diagnostics/match_trace.h"
 #include "netplay/driver.h"
 #include "netplay/headless.h"
 #include "netplay/input.h"
@@ -112,20 +113,14 @@ std::uint64_t input_digest(std::uint64_t hash, Inputs keys) {
     return hash;
 }
 
-std::uint64_t digest(Machine& m) {
-    const auto image = m.capture(full);
-    std::uint64_t value = 14695981039346656037ull;
-    for (auto b : *image) value = (value ^ b) * 1099511628211ull;
-    return value;
-}
-
 void report_check(int frame, std::uint64_t state, std::uint64_t inputs, const Output& sum) {
     std::printf("CHECK frame=%d state=%016llx inputs=%016llx TA=%016llx PCM=%016llx\n", frame,
                 state, inputs, sum.ta, sum.pcm);
 }
 
 void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned steps,
-               const RoomOptions& pair, const Parameters& params, bool pulse, Room* room) {
+               const RoomOptions& pair, const Parameters& params, bool pulse, Room* room,
+               MatchTrace* trace = nullptr) {
     const int seat = static_cast<int>(pair.seat) - 1;
     UdpPair link(pair.port, seat, pair.network, room);
     Session session;
@@ -252,7 +247,10 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
         }
         if (quality.waiting)
             observe(false);
-        driver.process(events, count);
+        if (trace)
+            trace->process(driver, events, count);
+        else
+            driver.process(events, count);
         notices();
         publish_timing();
         const auto frontier = gekko_confirmed_frame(g);
@@ -342,6 +340,8 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
             if (drain_to >= 0 && confirmed == drain_to) {
                 require(trigger >= 0, "confirmed trigger vanished");
                 driver.boundary(*g);
+                if (trace)
+                    trace->boundary(driver.frame());
                 if (loads.loading() && pair.wait_ms) {
                     const auto until = Clock::now() + std::chrono::milliseconds(pair.wait_ms);
                     while (Clock::now() < until) {
@@ -352,7 +352,7 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
                 }
                 if (m.sink())
                     m.sink()->publish(false);
-                room->barrier(loads.loading() ? 2u : 1u, confirmed, digest(m), inputs, sum, pump);
+                room->barrier(loads.loading() ? 2u : 1u, confirmed, m.state_hash(), inputs, sum, pump);
                 ++barriers;
                 consumed = trigger;
                 drain_to = -1;
@@ -381,7 +381,10 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
                 const auto period = std::chrono::nanoseconds(m.system().spg.frame_cycles() * 5);
                 const bool catching_up = Clock::now() >= deadline + period;
                 auto batch = gekko_update_session_ready(g, &count, !synchronized);
-                driver.process(batch, count);
+                if (trace)
+                    trace->process(driver, batch, count);
+                else
+                    driver.process(batch, count);
                 notices();
                 observe(!synchronized && driver.frame() != next);
                 if (driver.frame() == next) {
@@ -419,18 +422,21 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
         } catch (const std::exception& error) {
             const std::string_view why = error.what();
             leaving = why == "local player left" || why == "peer left";
+            if (trace)
+                trace->failure(m, why);
         } catch (...) {
         }
         if (!leaving) {
             GekkoNetworkStats net{};
             gekko_network_stats(g, 1 - seat, &net);
-            DREAM_LOG_ERROR(Netplay,
-               "First failure phase=%s seat=%u frame=%d attempted=%d confirmed=%d depth=%d "
-               "RA=%u loading=%d pc=0x%08x vblank=%llu RTT=%.1f J=%.1f idle_ms=%u",
-               driver.phase(), pair.seat, driver.frame(), driver.attempted(), confirmed,
-               driver.rewind_depth(), static_cast<unsigned>(active_ra), loads.loading(),
-               m.system().ctx.pc, static_cast<unsigned long long>(m.system().spg.frames()),
-               net.avg_ping, net.jitter, gekko_peer_receive_idle_ms(g, 1-seat));
+            DREAM_LOG_ERROR(
+                Netplay,
+                "First failure phase=%s seat=%u frame=%d attempted=%d confirmed=%d depth=%d "
+                "RA=%u loading=%d pc=0x%08x vblank=%llu RTT=%.1f J=%.1f idle_ms=%u",
+                driver.phase(), pair.seat, driver.frame(), driver.attempted(), confirmed,
+                driver.rewind_depth(), static_cast<unsigned>(active_ra), loads.loading(),
+                m.system().ctx.pc, static_cast<unsigned long long>(m.system().spg.frames()),
+                net.avg_ping, net.jitter, gekko_peer_receive_idle_ms(g, 1 - seat));
         }
         GekkoRollbackStats stats{};
         gekko_rollback_stats(g, &stats);
@@ -455,7 +461,7 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
     poll();
     driver.boundary(*g);
     const auto elapsed = std::chrono::duration<double>(Clock::now() - began).count();
-    const auto state = digest(m);
+    const auto state = m.state_hash();
     if (m.sink())
         m.sink()->publish(false);
     if (room)
@@ -474,6 +480,8 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
     GekkoRollbackStats stats{};
     gekko_rollback_stats(g, &stats);
     log_summary("complete", elapsed, stats);
+    if (trace)
+        trace->finish(m, state);
     const auto traffic = link.counts();
     std::printf(
         "PASS seat=%u confirmed=%d rollbacks=%u depth=%u inputs=%016llx TA=%016llx PCM=%016llx "
@@ -489,28 +497,38 @@ constexpr Parameters defaults{{2, 2}, 1};
 
 // Both entry points negotiate and cold boot the same guest on the simulation thread.
 auto match_runner(const Boot& boot, const std::function<UploadProbe(System&)>& make_probe,
-                  unsigned steps, bool pulse) {
-    return [boot, make_probe, steps, pulse](SessionProfile& profile, Room& room,
-                                            const RoomOptions& options, Parameters agreed,
-                                            OutputSink* sink) {
+                  unsigned steps, bool pulse, std::string record = {}) {
+    return [boot, make_probe, steps, pulse, record](SessionProfile& profile, Room& room,
+                                                    const RoomOptions& options, Parameters agreed,
+                                                    OutputSink* sink) {
         Boot start = boot;
         start.sink = sink;
         room.negotiate(start, agreed, steps);
         Machine guest(profile);
+        MatchTrace trace(start, agreed, options.seat, record);
         try {
             guest.start(start);
-        } catch (...) {
-            DREAM_LOG_ERROR(Netplay, "First failure phase=boot seat=%u first=%u pc=0x%08x vblank=%llu",
+        } catch (const std::exception& e) {
+            trace.failure(guest, e.what());
+            DREAM_LOG_ERROR(Netplay,
+                            "First failure phase=boot seat=%u first=%u pc=0x%08x vblank=%llu",
                             options.seat, start.first, guest.system().ctx.pc,
                             static_cast<unsigned long long>(guest.system().spg.frames()));
             throw;
         }
-        room.barrier(0, -1, digest(guest), 0, {}, [&] {
-            if (sink)
-                sink->pump();
-        });
-        auto probe = make_probe ? make_probe(guest.system()) : UploadProbe{};
-        play_pair(guest, probe, start.first, steps, options, agreed, pulse, &room);
+        try {
+            const auto initial = guest.state_hash();
+            trace.booted(initial);
+            room.barrier(0, -1, initial, 0, {}, [&] {
+                if (sink)
+                    sink->pump();
+            });
+            auto probe = make_probe ? make_probe(guest.system()) : UploadProbe{};
+            play_pair(guest, probe, start.first, steps, options, agreed, pulse, &room, &trace);
+        } catch (const std::exception& e) {
+            trace.failure(guest, e.what());
+            throw;
+        }
         return 0;
     };
 }
@@ -558,6 +576,7 @@ static int run_driver(int argc, char** argv, const boot::GameProfile& game,
     Parameters params;
     unsigned steps = 12;
     bool check = false, pulse = false;
+    std::string record, replay;
     RoomOptions pair(adapter.rules);
     bool first_set = false, steps_set = false, loopback = false;
     bool explicit_rules = false, menu = false, explicit_config = false;
@@ -608,6 +627,7 @@ static int run_driver(int argc, char** argv, const boot::GameProfile& game,
                 "--jitter-ms 0..250 --loss-pct 0..100 --net-seed 0..1000000\n"
                 "--burst-every N --burst-count K (drop K packets starting at N, 2N, ...; K < N)\n"
                 "--lobby (default in window build with no arguments)\n"
+                "--record-netplay NEW_FILE (host or join) | --replay-netplay FILE (offline)\n"
                 "--host PEER_IP | --join PEER_IP --ready "
                 "[--fixed-clock] [--realtime] [--window | --audio] [--volume 0..100] "
                 "[--load-wait-ms 0..10000]");
@@ -620,7 +640,11 @@ static int run_driver(int argc, char** argv, const boot::GameProfile& game,
         if (key == "--config") {
             boot.config = argv[i];
             explicit_config = true;
-        } else if (key == "--replay-input")
+        } else if (key == "--record-netplay")
+            record = argv[i];
+        else if (key == "--replay-netplay")
+            replay = argv[i];
+        else if (key == "--replay-input")
             boot.replay = argv[i];
         else if (key == "--host" || key == "--join") {
             require(pair.peer.empty() && !loopback, "select a single LAN role");
@@ -667,10 +691,10 @@ static int run_driver(int argc, char** argv, const boot::GameProfile& game,
             set_ra = true;
             params.runahead = number(argv[i]);
         } else {
-            const auto it = std::find_if(adapter.rules.begin(), adapter.rules.end(),
-                                         [&](const RoomRule& rule) {
-                                             return key.starts_with("--") && key.substr(2) == rule.key;
-                                         });
+            const auto it =
+                std::find_if(adapter.rules.begin(), adapter.rules.end(), [&](const RoomRule& rule) {
+                    return key.starts_with("--") && key.substr(2) == rule.key;
+                });
             require(it != adapter.rules.end(), "unknown option");
             const auto value = number(argv[i]);
             require(it->option.accepts(value), "invalid room rule value");
@@ -684,11 +708,16 @@ static int run_driver(int argc, char** argv, const boot::GameProfile& game,
     require(pair.seat <= 2 && !(pair.seat && check), "select loopback or local verification");
     require(pair.network.valid(), "invalid network simulation settings");
     const auto ra = params.effective_ra();
-    if (menu) {
+    require(record.empty() || (!pair.peer.empty() && !std::filesystem::exists(record)),
+            "record-netplay requires a new file and a direct IP session");
+    require(replay.empty() || (!menu && !pair.seat && !check && !explicit_rules && !pair.ready &&
+                               !pair.window && !pair.audio && boot.replay.empty() && !pulse),
+            "netplay replay runs offline");
+    if (menu || !replay.empty()) {
         require(!pair.seat && !loopback && !check && !pair.ready && !pulse && boot.replay.empty() &&
                     !explicit_rules,
                 "lobby uses interactive roles and rules, live input and a temporary board");
-        pair.window = true;
+        pair.window = menu;
         if (!explicit_config && !std::filesystem::is_regular_file(boot.config)) {
             // A developer build can be run from Explorer. A standalone copy
             // uses the same local first-run setup as the offline application.
@@ -712,7 +741,7 @@ static int run_driver(int argc, char** argv, const boot::GameProfile& game,
         pair.realtime |= pair.window || pair.audio;
         boot.adapter = adapter;
     }
-    auto match = match_runner(boot, make_probe, steps, pulse);
+    auto match = match_runner(boot, make_probe, steps, pulse, record);
     if (menu) {
 #ifdef DREAM_WITH_RENDERER
         return run_lobby(argv[0], game, boot, pair, params, match);
@@ -723,6 +752,10 @@ static int run_driver(int argc, char** argv, const boot::GameProfile& game,
     SessionProfile profile(argv[0], game, boot.config, adapter);
     if (profile.cancelled)
         return 0;
+    if (!replay.empty()) {
+        boot.adapter = adapter;
+        return MatchTrace::replay(replay, boot, profile, make_probe);
+    }
     if (!pair.peer.empty()) {
         auto run = [&](OutputSink* sink) {
             Room room(pair);
@@ -738,8 +771,7 @@ static int run_driver(int argc, char** argv, const boot::GameProfile& game,
         }
         return run(nullptr);
     }
-    require(!pair.audio && !pair.window && !pair.ready && !explicit_rules &&
-                !pair.wait_ms,
+    require(!pair.audio && !pair.window && !pair.ready && !explicit_rules && !pair.wait_ms,
             "LAN options require --host or --join");
     Machine machine(profile);
     machine.start(boot);
@@ -809,7 +841,7 @@ static int run_driver(int argc, char** argv, const boot::GameProfile& game,
         "retained_bytes=%zu refs=%zu "
         "step_ms=%.3f undo_and_untracked_replay_ms=%.3f\n",
         boot.first, steps, params.delay[0], params.delay[1], ra, driver.previews(), groups, inputs,
-        sum.draws, sum.ta, sum.samples, sum.pcm, digest(machine), peak, refs, elapsed / steps,
+        sum.draws, sum.ta, sum.samples, sum.pcm, machine.state_hash(), peak, refs, elapsed / steps,
         groups ? replay_ms / groups : 0.0);
     return 0;
 } catch (const std::exception& error) {

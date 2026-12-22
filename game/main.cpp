@@ -13,7 +13,8 @@ int main(int argc, char** argv) {
         return dream::netplay::open_lobby(live, config, match, game::uploads,
                                           game::netplay_adapter());
     };
-    if (argc > 1 && std::string_view(argv[1]) == "--lobby")
+    if (argc > 1 && (std::string_view(argv[1]) == "--lobby" ||
+                     std::string_view(argv[1]) == "--replay-netplay"))
         return dream::netplay::headless(argc, argv, profile, game::uploads,
                                         game::netplay_adapter());
 #endif

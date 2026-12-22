@@ -6,6 +6,7 @@
 #include <span>
 #include <string>
 
+#include "dream/runtime/maple/maple.h"
 #include "netplay/adapter.h"
 #include "netplay/history.h"
 
@@ -57,12 +58,15 @@ class Machine {
 public:
     explicit Machine(SessionProfile&);
     ~Machine();
-    void start(const Boot&);
+    using BootInput = std::pair<std::uint64_t, maple::ControllerState>;
+    void start(const Boot&, std::span<const BootInput> prefix = {});
+    std::span<const BootInput> boot_inputs() const;
     System& system();
     Inputs recorded(unsigned vblank) const;
     Output advance(int frame, Inputs, bool preview = false);
     OutputSink* sink() const;
     bool has_recording() const;
+    std::uint64_t state_hash();
     Checkpoint::Image capture(Checkpoint::Scope scope = Checkpoint::Scope::Devices,
                               StepInfo* step = nullptr);
     void restore(Checkpoint::Image, Checkpoint::Scope scope = Checkpoint::Scope::Devices);

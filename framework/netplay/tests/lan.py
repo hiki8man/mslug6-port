@@ -84,6 +84,8 @@ def main():
                         help="use a second independent build for seat 2")
     parser.add_argument("--require-rollback", action="store_true",
                         help="require both peers to correct at least one predicted step")
+    parser.add_argument("--check-traces", action="store_true",
+                        help="record both seats, replay offline and reject a truncated trace")
     parser.add_argument("--profile-rollback", action="store_true",
                         help="report six-step rollback cost per peer, split by first-step reuse")
     parser.add_argument("--port", type=int, default=39800)
@@ -115,6 +117,8 @@ def main():
         common += ["--start", str(args.start)]
     if args.replay_input:
         common += ["--replay-input", str(args.replay_input.resolve())]
+    if args.check_traces:
+        common += ["--record-netplay", "match.awtrace"]
     if args.pulse:
         common.append("--pulse")
     if args.audio:
@@ -186,6 +190,20 @@ def main():
                 if child.poll() is None:
                     child.kill()
                 child.wait()
+        if args.check_traces:
+            for (child, _), peer in zip(jobs, ("host", "guest")):
+                assert child.returncode == 0
+                work = Path(temp) / peer
+                cmd = [child.args[0], "--config", "game.toml", "--replay-netplay"]
+                replay = subprocess.run([*cmd, "match.awtrace"], cwd=work, timeout=180,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                assert replay.returncode == 0 and b"TRACE PASS " in replay.stdout, replay.stdout[-1100:]
+                print(next(line for line in replay.stdout.decode(errors="replace").splitlines()
+                           if line.startswith("TRACE PASS ")), flush=True)
+                (work / "partial.awtrace").write_bytes((work / "match.awtrace").read_bytes()[:-6])
+                bad = subprocess.run([*cmd, "partial.awtrace"], cwd=work, timeout=60,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                assert bad.returncode != 0 and b"truncated netplay trace" in bad.stdout, bad.stdout[-1100:]
         assert all((path.read_bytes(), path.stat().st_mtime_ns) == snapshot
                    for path, snapshot in before.items())
         for child, _ in jobs:

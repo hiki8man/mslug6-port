@@ -63,6 +63,8 @@ public:
     Ticket reset(int frame, Checkpoint::Image devices);
     void trim();
     Ticket current() const;
+    // File diagnostics name a frame, never a live process ticket.
+    Ticket ticket_for_replay(int frame) const;
     // The active branch only. Read the live banks and saved device pages in place.
     std::uint64_t fingerprint() const;
     void begin();

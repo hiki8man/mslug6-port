@@ -239,6 +239,13 @@ Ticket History::current() const {
         throw std::logic_error("no rollback baseline");
     return impl_->entries.back().ticket;
 }
+Ticket History::ticket_for_replay(int frame) const {
+    for (const auto& entry : impl_->entries)
+        if (entry.ticket.frame == frame)
+            return entry.ticket;
+    throw std::logic_error("replay target outside live history");
+}
+
 std::uint64_t History::fingerprint() const {
     const auto& h = *impl_;
     if (Impl::active || h.entries.empty())

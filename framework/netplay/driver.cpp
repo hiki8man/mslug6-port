@@ -73,7 +73,14 @@ void Driver::log_replays() const {
                    static_cast<double>(peak_ns_) / 1e6, late_);
 }
 
+void Driver::note_output(const Output& out) {
+    for (const auto word : {out.ta, out.pcm, static_cast<std::uint64_t>(out.load),
+                            (std::uint64_t(out.draws) << 32) | out.samples})
+        batch_hash_ = (batch_hash_ ^ word) * 1099511628211ull;
+}
+
 void Driver::process(GekkoGameEvent* const* events, int count) {
+    batch_hash_ = 0;
     // Time only the correction, from the real LOAD through the last replay
     // SAVE. Exclude the next forward step, local runahead and network waits.
     using Clock = std::chrono::steady_clock;
@@ -104,11 +111,12 @@ void Driver::process(GekkoGameEvent* const* events, int count) {
                     if (ns > 1'000'000'000 / 60)
                         ++late_;
                     if (profile)
-                        std::fprintf(stderr,
-                                     "LAN replay end_frame=%d rb_steps=%d first_reused=%u ns=%lld\n",
-                                     last, depth, reused_ - reuse_before, static_cast<long long>(ns));
+                        std::fprintf(
+                            stderr, "LAN replay end_frame=%d rb_steps=%d first_reused=%u ns=%lld\n",
+                            last, depth, reused_ - reuse_before, static_cast<long long>(ns));
                     DREAM_LOG_DEBUG(Rollback, "Correction end_frame=%d steps=%d reused=%u ns=%lld",
-                                    last, depth, reused_ - reuse_before, static_cast<long long>(ns));
+                                    last, depth, reused_ - reuse_before,
+                                    static_cast<long long>(ns));
                     depth = 0;
                 }
                 if (save.speculative) {
@@ -153,6 +161,7 @@ void Driver::process(GekkoGameEvent* const* events, int count) {
                             phase_ = "reuse";
                             attempted_ = next.frame;
                             machine_.restore_reused(next.frame, keys, *saved);
+                            note_output(saved->output);
                             ++reused_;
                             ++i;
                             if (observe_)
@@ -172,14 +181,19 @@ void Driver::process(GekkoGameEvent* const* events, int count) {
                     throw std::logic_error("misaligned Gekko inputs");
                 std::memcpy(keys.data(), adv.inputs, sizeof(keys));
                 attempted_ = adv.frame;
-                phase_ = preview ? "preview" : adv.rolling_back ? "replay" :
-                         lockstep_ ? "loading" : "forward";
-                if (!adv.rolling_back) depth_ = 0;
+                phase_ = preview            ? "preview"
+                         : adv.rolling_back ? "replay"
+                         : lockstep_        ? "loading"
+                                            : "forward";
+                if (!adv.rolling_back)
+                    depth_ = 0;
                 if (preview) {
                     if (++ahead > 3)
                         throw std::logic_error("runahead limit exceeded");
                     if (!blocked) {
-                        blocked = machine_.advance(adv.frame, keys, true).load != Load::None;
+                        const auto preview_output = machine_.advance(adv.frame, keys, true);
+                        note_output(preview_output);
+                        blocked = preview_output.load != Load::None;
                         ++previews_;
                     }
                 } else {
@@ -188,6 +202,7 @@ void Driver::process(GekkoGameEvent* const* events, int count) {
                     if (!lockstep_)
                         history_.begin();
                     const auto output = machine_.advance(adv.frame, keys);
+                    note_output(output);
                     if (lockstep_)
                         history_.reset(adv.frame, machine_.capture());
                     else {

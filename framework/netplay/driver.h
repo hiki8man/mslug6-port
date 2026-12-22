@@ -48,6 +48,9 @@ public:
     void boundary(GekkoSession& session);
 
 private:
+    friend class MatchTrace;
+    void note_output(const Output& out);
+    std::uint64_t batch_hash_ = 0;
     Machine& machine_;
     History history_;
     Observer observe_;

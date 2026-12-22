@@ -30,7 +30,8 @@ int main(int argc, char** argv) {
                             dream::boot::StartMatch& match) {
         return net::open_lobby(live, config, match, uploads, session(game::profile()));
     };
-    if (argc > 1 && std::string_view(argv[1]) == "--lobby")
+    if (argc > 1 && (std::string_view(argv[1]) == "--lobby" ||
+                     std::string_view(argv[1]) == "--replay-netplay"))
         return net::headless(argc, argv, profile, uploads, session(profile));
 #endif
     return dream::boot::run_game(argc, argv, profile);

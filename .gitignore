@@ -8,6 +8,7 @@
 /roms/
 /gen/
 *.rep
+*.awtrace
 *.raw
 *.wav
 *.dmp

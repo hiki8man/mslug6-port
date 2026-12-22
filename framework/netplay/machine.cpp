@@ -86,6 +86,7 @@ struct Machine::Impl {
     std::uint32_t* resume_pc = nullptr;
     bool pending = false, stopping = false, finished = false;
     unsigned first = 0;
+    std::size_t boot_count = 0;
     std::uint64_t latched = 0;
     std::array<std::uint64_t, 2> reads_at_latch{};
     Inputs input{};
@@ -202,7 +203,12 @@ System& Machine::system() {
     return impl_->machine.sys;
 }
 
-void Machine::start(const Boot& args) {
+std::span<const Machine::BootInput> Machine::boot_inputs() const {
+    auto log = std::span<const BootInput>(impl_->input_log);
+    return log.first(std::min(log.size(), std::max(impl_->boot_count, impl_->machine.replay_next)));
+}
+
+void Machine::start(const Boot& args, std::span<const BootInput> prefix) {
     auto& p = *impl_;
     if (!args.first || !p.profile.config.atomiswave || p.profile.config.atomiswave->flash_path ||
         p.host)
@@ -223,6 +229,8 @@ void Machine::start(const Boot& args) {
     if (p.adapter.set_rules)
         p.adapter.set_rules(args.rules);
     p.input_log = std::move(p.machine.replayed);
+    if (!prefix.empty())
+        p.input_log.assign(prefix.begin(), prefix.end());
     p.entry = cfg.entry;
     p.bind();
 #ifdef _M_IX86
@@ -236,6 +244,7 @@ void Machine::start(const Boot& args) {
     if (!p.fiber)
         throw std::runtime_error("cannot create guest fiber");
     p.resume(args.first - 1);
+    p.boot_count = p.machine.replay_next;
     p.machine.replay_next = 0;
     if (p.adapter.take_load)
         p.adapter.take_load();
@@ -276,6 +285,13 @@ Output Machine::advance(int frame, Inputs keys, bool preview) {
         impl_->sink->end(impl_->sources);
     return impl_->output;
 }
+std::uint64_t Machine::state_hash() {
+    const auto image = capture(Checkpoint::Scope::Full);
+    std::uint64_t value = 14695981039346656037ull;
+    for (auto b : *image) value = (value ^ b) * 1099511628211ull;
+    return value;
+}
+
 Checkpoint::Image Machine::capture(Checkpoint::Scope scope, StepInfo* step) {
     auto& p = *impl_;
     if (!Memory::is_fast_ram(*p.resume_pc) || (*p.resume_pc & 1))
