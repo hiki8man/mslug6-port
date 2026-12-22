@@ -176,6 +176,9 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
     Gekko::TimeSyncClock pacing;
     pacing.Reset();
     InputQuality quality;
+    // Gekko reports zero idle time once an actor has disconnected. Retain
+    // the last timing sample to distinguish link silence from a game fault.
+    unsigned sampled_idle_ms = 0;
     bool warned = false;
     auto observe = [&](bool failed) {
         GekkoPeerInputStats peer{};
@@ -199,6 +202,7 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
                         "Timing confirmed=%d RTT_ms=%.1f jitter_ms=%.1f rollbacks=%u stalls=%u",
                         confirmed, net.avg_ping, net.jitter, rb.total_count, rb.total_stalls);
         const auto idle = gekko_peer_receive_idle_ms(g, 1 - seat);
+        sampled_idle_ms = idle;
         const bool waiting = health.waiting(now, idle);
         if (waiting != warned) {
             DREAM_LOG_INFO(Netplay, "Peer wait=%d idle_ms=%u confirmed=%d", waiting, idle,
@@ -432,11 +436,11 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
             DREAM_LOG_ERROR(
                 Netplay,
                 "First failure phase=%s seat=%u frame=%d attempted=%d confirmed=%d depth=%d "
-                "RA=%u loading=%d pc=0x%08x vblank=%llu RTT=%.1f J=%.1f idle_ms=%u",
+                "RA=%u loading=%d pc=0x%08x vblank=%llu RTT=%.1f J=%.1f last_sample_idle_ms=%u",
                 driver.phase(), pair.seat, driver.frame(), driver.attempted(), confirmed,
                 driver.rewind_depth(), static_cast<unsigned>(active_ra), loads.loading(),
                 m.system().ctx.pc, static_cast<unsigned long long>(m.system().spg.frames()),
-                net.avg_ping, net.jitter, gekko_peer_receive_idle_ms(g, 1 - seat));
+                net.avg_ping, net.jitter, sampled_idle_ms);
         }
         GekkoRollbackStats stats{};
         gekko_rollback_stats(g, &stats);

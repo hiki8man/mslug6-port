@@ -182,7 +182,8 @@ def main():
                         titles = [line for line in text.splitlines() if line.startswith("LAN title ")]
                         delay = args.d2 if "PASS seat=2 " in text else args.d1
                         ra = min(args.d1, args.d2, args.ra)
-                        pattern = rf"LAN title .+ - (?:\d+RTT-\d+J|\?RTT-\?J) {delay}D (?:0|{ra})RA \d+RB"
+                        pattern = (r"LAN title .+ - (?:Waiting for peer \| )?"
+                                   rf"(?:\d+RTT-\d+J|\?RTT-\?J) {delay}D (?:0|{ra})RA \d+RB")
                         assert titles and all(re.fullmatch(pattern, line) for line in titles), titles
                 results.append(dict(re.findall(r"(\w+)=([\w./]+)", text)))
         finally:
