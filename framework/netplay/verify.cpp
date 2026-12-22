@@ -411,6 +411,27 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     } catch (...) {
+        // Snapshot before abandon() tries to restore the last confirmed step.
+        // Never replace a guest failure with a secondary cleanup error.
+        bool leaving = false;
+        try {
+            throw;
+        } catch (const std::exception& error) {
+            const std::string_view why = error.what();
+            leaving = why == "local player left" || why == "peer left";
+        } catch (...) {
+        }
+        if (!leaving) {
+            GekkoNetworkStats net{};
+            gekko_network_stats(g, 1 - seat, &net);
+            DREAM_LOG_ERROR(Netplay,
+               "First failure phase=%s seat=%u frame=%d attempted=%d confirmed=%d depth=%d "
+               "RA=%u loading=%d pc=0x%08x vblank=%llu RTT=%.1f J=%.1f idle_ms=%u",
+               driver.phase(), pair.seat, driver.frame(), driver.attempted(), confirmed,
+               driver.rewind_depth(), static_cast<unsigned>(active_ra), loads.loading(),
+               m.system().ctx.pc, static_cast<unsigned long long>(m.system().spg.frames()),
+               net.avg_ping, net.jitter, gekko_peer_receive_idle_ms(g, 1-seat));
+        }
         GekkoRollbackStats stats{};
         gekko_rollback_stats(g, &stats);
         log_summary("interrupted", std::chrono::duration<double>(Clock::now() - began).count(),
@@ -476,7 +497,14 @@ auto match_runner(const Boot& boot, const std::function<UploadProbe(System&)>& m
         start.sink = sink;
         room.negotiate(start, agreed, steps);
         Machine guest(profile);
-        guest.start(start);
+        try {
+            guest.start(start);
+        } catch (...) {
+            DREAM_LOG_ERROR(Netplay, "First failure phase=boot seat=%u first=%u pc=0x%08x vblank=%llu",
+                            options.seat, start.first, guest.system().ctx.pc,
+                            static_cast<unsigned long long>(guest.system().spg.frames()));
+            throw;
+        }
         room.barrier(0, -1, digest(guest), 0, {}, [&] {
             if (sink)
                 sink->pump();

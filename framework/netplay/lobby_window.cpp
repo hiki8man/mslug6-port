@@ -35,6 +35,12 @@ std::string explain(std::string_view what) {
     const auto& lang = i18n::global().language();
     const bool tw = lang == "zh_TW";
     if (tw || lang == "zh_CN") {
+        if (what == "fault" || what == "unexpected guest exception")
+            return tw ? "遊戲執行異常，請查看本機日誌。" : "游戏执行异常，请查看本机日志。";
+        if (what == "Gekko peer disconnected" || what == "input confirmation timeout")
+            return tw ? "對方連線中斷或輸入逾時。" : "对方连接中断或输入超时。";
+        if (what == "confirmed frame mismatch" || what == "Gekko desync detected")
+            return tw ? "雙方遊戲狀態不同步。" : "双方游戏状态不同步。";
         if (what == "peer left")
             return tw ? "對方已離開房間。" : "对方已离开房间。";
         if (what.find("timeout") != what.npos)
@@ -55,6 +61,8 @@ std::string explain(std::string_view what) {
         if (what == "build or session mismatch")
             return tw ? "雙方版本或設定不一致。" : "双方版本或设置不一致。";
     }
+    if (what == "fault" || what == "unexpected guest exception")
+        return "Game execution failed. Check the local log.";
     return std::string(what);
 }
 

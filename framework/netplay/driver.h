@@ -37,6 +37,10 @@ public:
     unsigned previews() const { return previews_; }
     unsigned reused() const { return reused_; }
     void log_replays() const;
+    // Keep the attempted step intact when an exception unwinds the guest.
+    const char* phase() const { return phase_; }
+    int attempted() const { return attempted_; }
+    int rewind_depth() const { return depth_; }
     const History& history() const { return history_; }
     void confirm(int frame);
     void lockstep(bool enable) { lockstep_ = enable; }
@@ -48,6 +52,8 @@ private:
     History history_;
     Observer observe_;
     int confirmed_ = -1;
+    const char* phase_ = "network";
+    int attempted_ = -1, depth_ = 0;
     bool lockstep_ = false;
     bool allow_reuse_ = true;
     unsigned reused_ = 0;

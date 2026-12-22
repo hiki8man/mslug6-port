@@ -119,6 +119,9 @@ void Driver::process(GekkoGameEvent* const* events, int count) {
             }
             case GekkoLoadEvent: {
                 const auto& load = event.data.load;
+                phase_ = load.speculative ? "preview-base" : "restore";
+                attempted_ = load.frame;
+                depth_ = load.speculative ? 0 : frame() - load.frame;
                 Ticket id{};
                 if (preview || load.state_len != sizeof(id) || load.frame < confirmed_)
                     throw std::logic_error("invalid rollback request");
@@ -147,6 +150,8 @@ void Driver::process(GekkoGameEvent* const* events, int count) {
                         Inputs keys{};
                         std::memcpy(keys.data(), next.inputs, sizeof(keys));
                         if (auto saved = history_.reuse(id, keys)) {
+                            phase_ = "reuse";
+                            attempted_ = next.frame;
                             machine_.restore_reused(next.frame, keys, *saved);
                             ++reused_;
                             ++i;
@@ -166,6 +171,10 @@ void Driver::process(GekkoGameEvent* const* events, int count) {
                     adv.frame != frame() + 1 + ahead)
                     throw std::logic_error("misaligned Gekko inputs");
                 std::memcpy(keys.data(), adv.inputs, sizeof(keys));
+                attempted_ = adv.frame;
+                phase_ = preview ? "preview" : adv.rolling_back ? "replay" :
+                         lockstep_ ? "loading" : "forward";
+                if (!adv.rolling_back) depth_ = 0;
                 if (preview) {
                     if (++ahead > 3)
                         throw std::logic_error("runahead limit exceeded");
@@ -197,12 +206,18 @@ void Driver::process(GekkoGameEvent* const* events, int count) {
                 throw std::logic_error("unsupported Gekko event");
         }
     }
-    if (preview)
+    if (preview) {
+        phase_ = "discard-preview";
         machine_.restore(history_.discard());
+    }
+    phase_ = "publish";
     // A held poll can replay several corrected frames. Publish only with
     // the next forward step or the explicit flush at a confirmed fence.
     if (forward && machine_.sink())
         machine_.sink()->publish(preview && !blocked);
+    phase_ = "network";
+    attempted_ = -1;
+    depth_ = 0;
 }
 
 }  // namespace dream::netplay

@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <string_view>
 #include <utility>
 
 #include "dream/log.h"
@@ -74,8 +75,14 @@ void GuestRun::execute(BootMachine& machine, [[maybe_unused]] const BootOptions&
     } catch (const StopRun& s) {
         stop = s.why;
     } catch (const std::exception& e) {
-        DREAM_LOG_ERROR(CPU, "Guest fault pc=0x%08x frame=%llu", machine.sys.ctx.pc,
-                        static_cast<unsigned long long>(machine.sys.spg.frames()));
+        // Log known guest failures only. Arbitrary exceptions can contain
+        // private filesystem paths. Keep the full message on stderr.
+        const std::string_view reason = e.what();
+        const bool known = reason == "no safe dispatch between VBlanks" ||
+                           reason == "nested rollback dispatch";
+        DREAM_LOG_ERROR(CPU, "Guest fault pc=0x%08x frame=%llu reason=%s", machine.sys.ctx.pc,
+                        static_cast<unsigned long long>(machine.sys.spg.frames()),
+                        known ? e.what() : "other guest exception");
         stop = "fault";
         std::fprintf(stderr, "fault: %s (hooks at fault: %p, system: %p)\n", e.what(),
                      static_cast<void*>(dream::sh4::hooks()), static_cast<void*>(&machine.sys));
