@@ -20,6 +20,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <timeapi.h>
+#include "netplay/transport/udp_worker.h"
 // clang-format on
 
 namespace dream::netplay {
@@ -145,6 +146,8 @@ bool RoomOptions::accepts(const RuleValues& values) const {
 struct Room::Link {
     RoomOptions settings;
     SOCKET fd = INVALID_SOCKET;
+    std::unique_ptr<UdpWorker> worker;
+    unsigned input_drops = 0;
     std::deque<std::vector<char>> inputs;
     std::uint32_t local = std::random_device{}() | 1u, remote = 0, seq = 1;
     // Nonzero only for a room promoted from an interactive review.
@@ -164,6 +167,9 @@ struct Room::Link {
         timer = timeBeginPeriod(1) == TIMERR_NOERROR;
     }
     ~Link() {
+        worker.reset();
+        if (input_drops)
+            DREAM_LOG_WARN(Netplay, "UDP input queue dropped=%u", input_drops);
         if (fd != INVALID_SOCKET) {
             if (remote && !left)
                 for (int i = 0; i < 3; ++i) send_packet(Leave, seq, {});
@@ -233,7 +239,10 @@ struct Room::Link {
         std::memcpy(buf.data(), &hdr, sizeof(hdr));
         if (!body.empty())
             std::memcpy(buf.data() + sizeof(hdr), body.data(), body.size());
-        return send(fd, buf.data(), static_cast<int>(sizeof(hdr) + body.size()), 0);
+        const auto size = static_cast<int>(sizeof(hdr) + body.size());
+        if (worker)
+            return worker->submit(buf.data(), size) ? size : SOCKET_ERROR;
+        return send(fd, buf.data(), size, 0);
     }
     void send_checks() {
         if (checks.empty())
@@ -277,7 +286,9 @@ struct Room::Link {
         send_checks();
         for (int i = 0; i < 64; ++i) {
             std::array<char, sizeof(Header) + max_input> buf;
-            const int n = recv(fd, buf.data(), static_cast<int>(buf.size()), 0);
+            const int n = worker ? worker->receive(buf.data(), static_cast<int>(buf.size()))
+                                 : recv(fd, buf.data(), static_cast<int>(buf.size()), 0);
+            if (!n && worker) break;
             if (n < 0) {
                 const auto e = WSAGetLastError();
                 if (e == WSAEWOULDBLOCK || e == WSAECONNRESET)
@@ -316,8 +327,12 @@ struct Room::Link {
             // Gekko handles delivery and ordering itself. Preserve packets
             // that arrive while the main loop is inside a load barrier.
             if (h.code == PlayInput) {
-                if (n > static_cast<int>(sizeof(Header)) && inputs.size() < 256)
-                    inputs.emplace_back(buf.data() + sizeof(Header), buf.data() + n);
+                if (n > static_cast<int>(sizeof(Header))) {
+                    if (inputs.size() < 256)
+                        inputs.emplace_back(buf.data() + sizeof(Header), buf.data() + n);
+                    else
+                        ++input_drops;
+                }
                 continue;
             }
             if (h.code == Leave) {
@@ -638,6 +653,7 @@ bool Room::send_input(std::span<const char> data) {
     if (link_->send_packet(PlayInput, 0,
                            {reinterpret_cast<const std::uint8_t*>(data.data()), data.size()}) >= 0)
         return true;
+    if (link_->worker) return false; // leave the datagram queued for the next poll
     const auto error = WSAGetLastError();
     if (error == WSAEWOULDBLOCK)
         return false;
@@ -723,6 +739,7 @@ void Room::negotiate(Boot& boot, Parameters& p, unsigned steps) {
     }
     boot.rules = {owner.rule0, owner.rule1};
     boot.rtc = owner.rtc;
+    l.worker = std::make_unique<UdpWorker>(l.fd);
     DREAM_LOG_INFO(Netplay,
                    "Negotiated seat=%u D=%u/%u RA=%u RB=%u protocol=%u core=%u nvram=fresh",
                    o.seat, p.delay[0], p.delay[1], p.effective_ra(), mine.rb,

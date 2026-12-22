@@ -16,7 +16,7 @@ dream_target_defaults(dream_netplay)
 add_library(dream::netplay ALIAS dream_netplay)
 
 # Keep the local test transport and command-line checks out of the simulation library.
-add_library(dream_netplay_headless STATIC verify.cpp loopback.cpp room.cpp)
+add_library(dream_netplay_headless STATIC verify.cpp loopback.cpp room.cpp transport/udp_worker.cpp)
 target_link_libraries(dream_netplay_headless PUBLIC dream::netplay PRIVATE ws2_32 winmm)
 if(DREAM_RENDERER)
   target_sources(dream_netplay_headless PRIVATE window.cpp playback.cpp lobby_window.cpp lobby_view.cpp)

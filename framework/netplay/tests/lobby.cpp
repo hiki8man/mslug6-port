@@ -1,3 +1,4 @@
+#include "netplay/transport/udp_worker.h"
 #include "netplay/lobby.h"
 
 #include <array>
@@ -57,6 +58,25 @@ TEST_CASE("failed forward attempts open one prediction wait until the first good
     CHECK(pace.Tick(true) == 0);
     pace.Publish(200);
     CHECK(pace.Tick(true) == 200);
+}
+
+TEST_CASE("bounded UDP queues preserve old datagrams and wrap in order") {
+    DatagramRing<4> q;
+    for (int batch = 0; batch < 200; ++batch) {
+        for (int i = 0; i < 4; ++i) {
+            REQUIRE(q.next());
+            q.next()->size = i;
+            q.publish();
+        }
+        CHECK_FALSE(q.next());
+        for (int i = 0; i < 4; ++i) {
+            REQUIRE(q.front());
+            CHECK(q.front()->size == i);
+            q.pop();
+        }
+        CHECK_FALSE(q.front());
+    }
+    CHECK(q.peak() == 4);
 }
 
 constexpr Compatibility test_id{2, 1, 1, 1, 0x12345678, 1, 456, 789};
