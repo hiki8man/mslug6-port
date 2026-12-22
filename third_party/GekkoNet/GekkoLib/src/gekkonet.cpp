@@ -149,6 +149,13 @@ void gekko_network_stats(GekkoSession* session, int player, GekkoNetworkStats* s
     session->NetworkStats(player, stats);
 }
 
+bool gekko_peer_input_stats(GekkoSession* session, int player, GekkoPeerInputStats* stats)
+{
+    if (!stats) return false;
+    *stats = {};
+    return session && session->PeerInputStats(player, *stats);
+}
+
 unsigned int gekko_peer_receive_idle_ms(GekkoSession* session, int player)
 {
     return session->PeerReceiveIdleMs(player);

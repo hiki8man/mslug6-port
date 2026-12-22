@@ -27,6 +27,7 @@ struct GekkoSession {
     virtual i32 SpectatorBufferedFrames() { return 0; }
     virtual void NetworkStats(i32 player, GekkoNetworkStats* stats) {}
     virtual u32 PeerReceiveIdleMs(i32 player) { return 0; }
+    virtual bool PeerInputStats(i32, GekkoPeerInputStats&) { return false; }
     virtual void RollbackStats(GekkoRollbackStats* stats) { *stats = GekkoRollbackStats(); }
     virtual void NetworkPoll() {}
     virtual bool StartRecording(bool save_initial_state, bool disable_compression) { return false; }

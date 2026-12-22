@@ -49,6 +49,7 @@ namespace Gekko {
 
         void NetworkStats(i32 player, GekkoNetworkStats* stats) override;
         u32 PeerReceiveIdleMs(i32 player) override;
+        bool PeerInputStats(i32 player, GekkoPeerInputStats& stats) override;
 
         void RollbackStats(GekkoRollbackStats* stats) override;
 

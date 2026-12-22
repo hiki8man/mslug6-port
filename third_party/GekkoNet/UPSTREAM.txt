@@ -1,4 +1,4 @@
-AW pin: Kov3App ThirdParty/GekkoNet at 1c68d76cd5e25d62007221b94e06fa8cb1aa30ee.
+AW pin: Kov3App ThirdParty/GekkoNet at ed178fbb3ea8b610040c928ccc76a0ea39652b98.
 This copy includes the library, zpp and their licenses only. The AW driver
 and its loopback diagnostic are built separately in framework/netplay.
 
@@ -65,3 +65,6 @@ formal and physical simulation cursors separately, excludes private saves
 from confirmation observers, and suspends forecasts before the existing held
 history-boundary protocol. These changes do not enable game-side runahead or
 make resource/audio/persistence side effects safe automatically.
+
+Read-only peer diagnostics (Kov3 ed178fb): gekko_peer_input_stats reports
+unacknowledged frames and prediction window exhaustion. No protocol change.

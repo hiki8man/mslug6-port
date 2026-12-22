@@ -199,6 +199,13 @@ typedef struct GekkoNetworkStats {
     float jitter;
 } GekkoNetworkStats;
 
+// Local input history awaiting acknowledgment from this remote. The
+// prediction flag describes the next real frame, not a speculative preview.
+typedef struct GekkoPeerInputStats {
+    unsigned int unacked_frames;
+    bool prediction_exhausted;
+} GekkoPeerInputStats;
+
 typedef struct GekkoRollbackStats {
     unsigned int total_count;
     unsigned int last_frames;
@@ -286,6 +293,10 @@ GEKKONET_API bool gekko_copy_state(GekkoSession* session, int frame, void* desti
 
 // spectator sessions: received frames not played yet. 0 for other sessions.
 GEKKONET_API int gekko_spectator_buffered_frames(GekkoSession* session);
+
+// Read-only sample for a connected game peer. No polling or counter reset.
+// False and a zeroed result if the session or remote is unavailable.
+GEKKONET_API bool gekko_peer_input_stats(GekkoSession* session, int player, GekkoPeerInputStats* stats);
 
 // copies the network stats gathered for a remote actor or spectator.
 GEKKONET_API void gekko_network_stats(GekkoSession* session, int player, GekkoNetworkStats* stats);

@@ -317,6 +317,29 @@ f32 Gekko::GameSession::FramesAhead()
     return ahead;
 }
 
+bool Gekko::GameSession::PeerInputStats(i32 player, GekkoPeerInputStats& stats)
+{
+    if (!_started || _msg.locals.empty()) return false;
+
+    for (const auto& remote : _msg.remotes) {
+        if (remote->handle != player || remote->GetStatus() != Connected) continue;
+
+        // The send queue can still contain acknowledged records until another
+        // input arrives. Compare frame numbers rather than queue capacity.
+        const Frame sent = _msg.GetLastAddedInput();
+        const Frame ack = remote->stats.last_acked_frame;
+        stats.unacked_frames = sent > ack ? u32(sent) - u32(ack) : 0;
+
+        // Runahead restores the real frame cursor before returning to callers.
+        // A zero window is a deliberate lockstep boundary, not exhaustion.
+        const Frame received = _sync.GetLastReceivedFrom(player);
+        stats.prediction_exhausted = _input_prediction_window != 0 &&
+            i64(_sync.GetCurrentFrame()) - received > _input_prediction_window;
+        return true;
+    }
+    return false;
+}
+
 u32 Gekko::GameSession::PeerReceiveIdleMs(i32 player)
 {
     return _msg.PeerReceiveIdleMs(player);
