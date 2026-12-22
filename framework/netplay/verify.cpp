@@ -18,9 +18,11 @@
 #include "netplay/headless.h"
 #include "netplay/input.h"
 #include "netplay/loopback.h"
+#include "netplay/peer_health.h"
 #include "netplay/room.h"
 #include "netplay/session_profile.h"
 #include "netplay/timing.h"
+#include <gekko_time_sync.h>
 #ifdef DREAM_WITH_RENDERER
 #include "netplay/lobby_window.h"
 #endif
@@ -132,14 +134,17 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
     auto config = session_config();
     gekko_start(g, &config);
     gekko_net_adapter_set(g, &link.adapter);
+    PeerHealth health;
+    unsigned timeout = PeerHealth::timeout_ms;
+    gekko_set_disconnect_timeout(g, timeout);
     for (int i = 0; i < 2; ++i) {
         const int handle = i == seat ? gekko_add_actor(g, GekkoLocalPlayer, nullptr)
                                      : gekko_add_actor(g, GekkoRemotePlayer, &link.address);
         require(handle == i, "invalid Gekko seat");
     }
     const auto ra = static_cast<unsigned char>(params.effective_ra());
-    DREAM_LOG_INFO(Netplay, "Session start seat=%u D=%u RA=%u first=%u realtime=%d",
-                   pair.seat, params.delay[seat], static_cast<unsigned>(ra), first, pair.realtime);
+    DREAM_LOG_INFO(Netplay, "Session start seat=%u D=%u RA=%u first=%u realtime=%d", pair.seat,
+                   params.delay[seat], static_cast<unsigned>(ra), first, pair.realtime);
     unsigned char active_ra = 0;
     auto set_ra = [&](unsigned char value) {
         gekko_set_runahead(g, value);
@@ -173,12 +178,20 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
     unsigned barriers = 0, locked = 0, slowdowns = 0;
     const int last = static_cast<int>(steps) - 1;
     auto progress = Clock::now(), deadline = progress;
-    double extra = 0;
+    Gekko::TimeSyncClock pacing;
+    pacing.Reset();
+    InputQuality quality;
+    bool warned = false;
+    auto observe = [&](bool failed) {
+        GekkoPeerInputStats peer{};
+        gekko_peer_input_stats(g, 1 - seat, &peer);
+        quality.observe(Clock::now(), peer, failed);
+    };
     Output sum;
     std::uint64_t inputs = 0;
     TimingDisplay timing;
     auto publish_timing = [&] {
-        if (!pair.window || !started)
+        if (!started)
             return;
         const auto now = Clock::now();
         if (!timing.due(now))
@@ -190,8 +203,16 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
         DREAM_LOG_DEBUG(Netplay,
                         "Timing confirmed=%d RTT_ms=%.1f jitter_ms=%.1f rollbacks=%u stalls=%u",
                         confirmed, net.avg_ping, net.jitter, rb.total_count, rb.total_stalls);
-        m.sink()->set_timing(timing.sample(now, net, rb, gekko_peer_receive_idle_ms(g, 1 - seat),
-                                           params.delay[seat], active_ra));
+        const auto idle = gekko_peer_receive_idle_ms(g, 1 - seat);
+        const bool waiting = health.waiting(now, idle);
+        if (waiting != warned) {
+            DREAM_LOG_INFO(Netplay, "Peer wait=%d idle_ms=%u confirmed=%d", waiting, idle,
+                           confirmed);
+            warned = waiting;
+        }
+        auto title = timing.sample(now, net, rb, idle, params.delay[seat], active_ra);
+        if (pair.window)
+            m.sink()->set_timing(waiting ? "Waiting for peer | " + title : title);
     };
     auto pump = [&] {
         if (m.sink())
@@ -208,10 +229,12 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
                 started = true;
                 DREAM_LOG_INFO(Netplay, "Gekko session ready");
             }
-            if (notice.type == GekkoTimeSync && pair.realtime && !loads.loading())
-                extra = notice.data.time_sync.extra_us;
-            require(notice.type != GekkoPlayerDisconnected && notice.type != GekkoDesyncDetected,
-                    "Gekko peer lost or desynchronized");
+            if (notice.type == GekkoTimeSync && pair.realtime && !loads.loading()) {
+                require(notice.data.time_sync.frame == driver.frame(), "stale time sync");
+                pacing.Publish(notice.data.time_sync.extra_us);
+            }
+            require(notice.type != GekkoPlayerDisconnected, "Gekko peer disconnected");
+            require(notice.type != GekkoDesyncDetected, "Gekko desync detected");
         }
     };
     auto poll = [&] {
@@ -220,7 +243,15 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
         if (m.sink())
             m.sink()->pump();
         int count = 0;
+        // Give queued input a poll before restoring expiry after the grace period.
         auto events = gekko_update_session_held(g, &count);
+        const unsigned current = health.timeout(Clock::now());
+        if (timeout != current) {
+            timeout = current;
+            gekko_set_disconnect_timeout(g, timeout);
+        }
+        if (quality.waiting)
+            observe(false);
         driver.process(events, count);
         notices();
         publish_timing();
@@ -267,12 +298,19 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
                        status, pair.seat, confirmed + 1, room ? room->checks_passed() : 0u,
                        barriers, locked, stats.total_count, stats.max_frames, stats.total_stalls,
                        elapsed);
+        quality.close(Clock::now());
+        DREAM_LOG_INFO(
+            Netplay,
+            "Input waits=%u wait_ms=%llu longest_ms=%llu unacked_peak=%u sample_gap_ms=%llu",
+            quality.waits, quality.total_ms, quality.longest_ms, quality.unacked,
+            quality.sample_gap_ms);
         driver.log_replays();
     };
     try {
         while (confirmed < last || gate() >= 0) {
             poll();
-            require(Clock::now() - progress < std::chrono::seconds(loads.loading() ? 30 : 15),
+            require(Clock::now() - progress <
+                        std::chrono::seconds(loads.loading() || drain_to >= 0 ? 30 : 15),
                     "input confirmation timeout");
             const auto trigger = gate();
             if (trigger >= 0 && drain_to < 0) {
@@ -282,8 +320,15 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     continue;
                 }
+                quality.close(Clock::now());
+                quality.sampled = false;
                 set_ra(0);
                 poll();
+                // The remote may be waiting in a control exchange for up to 30s.
+                // No synthetic ACKs and no extension of the control deadline.
+                health.boundary(true, Clock::now());
+                timeout = 0;
+                gekko_set_disconnect_timeout(g, timeout);
                 drain_to = room->align_load(trigger, at(trigger).output.load, driver.frame(), pump);
                 require(drain_to <= last, "load extends beyond session");
                 progress = Clock::now();
@@ -315,13 +360,17 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
                 driver.lockstep(loads.loading());
                 gekko_set_input_prediction_window(g, loads.predicts_inputs() ? History::depth : 0);
                 set_ra(loads.loading() ? 0 : ra);
-                extra = 0;
+                pacing.Reset();
                 progress = deadline = Clock::now();
+                health.boundary(loads.loading(), progress);
+                quality.sampled = false;
                 continue;
             }
             const int next = driver.frame() + 1;
             if (started && next <= last && (!pair.realtime || Clock::now() >= deadline)) {
                 if (sampled != next) {
+                    if (!loads.loading() && drain_to < 0)
+                        quality.sample(Clock::now());
                     auto key = sample(source, m, first + next, seat, pulse, m.sink());
                     gekko_add_local_input(g, seat, &key);
                     sampled = next;
@@ -329,9 +378,12 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
                 int count = 0;
                 const auto previews = driver.previews();
                 const bool synchronized = loads.loading() || drain_to >= 0;
+                const auto period = std::chrono::nanoseconds(m.system().spg.frame_cycles() * 5);
+                const bool catching_up = Clock::now() >= deadline + period;
                 auto batch = gekko_update_session_ready(g, &count, !synchronized);
                 driver.process(batch, count);
                 notices();
+                observe(!synchronized && driver.frame() != next);
                 if (driver.frame() == next) {
                     if (synchronized) {
                         require(driver.previews() == previews && gekko_confirmed_frame(g) == next,
@@ -341,17 +393,19 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
                     }
                     if (pair.realtime) {
                         // Guest clocks never change. Bound catch-up after a stall to one VBlank.
-                        const auto period =
-                            std::chrono::nanoseconds(m.system().spg.frame_cycles() * 5);
+                        const auto extra = pacing.Tick(!synchronized && !catching_up);
                         if (extra > 0)
                             ++slowdowns;
                         deadline = std::max(
                             deadline + period +
                                 std::chrono::nanoseconds(static_cast<long long>(extra * 1000)),
                             Clock::now());
-                        extra = 0;
                     }
                     continue;
+                }
+                if (pair.realtime && Clock::now() >= deadline + period) {
+                    pacing.Tick(false);
+                    deadline = Clock::now();
                 }
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));

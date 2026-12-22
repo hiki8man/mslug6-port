@@ -11,12 +11,53 @@
 
 #include "boot/boot.h"
 #include "doctest.h"
+#include "netplay/peer_health.h"
 #include "rom/rom_setup.h"
+#include <gekko_time_sync.h>
 
 namespace dream::netplay {
 namespace {
 
 using namespace std::chrono_literals;
+
+TEST_CASE("connection expiry is independent of a confirmed resource wait") {
+    PeerHealth h;
+    auto t = PeerHealth::Time{};
+    CHECK(h.timeout(t) == 15000u);
+    CHECK_FALSE(h.waiting(t, 2999));
+    CHECK(h.waiting(t, 3000));
+    h.boundary(true, t);
+    CHECK(h.timeout(t + 20s) == 0);
+    h.boundary(false, t + 20s);
+    CHECK_FALSE(h.waiting(t + 24999ms, 20000));
+    CHECK(h.timeout(t + 25s) == 15000u);
+}
+
+TEST_CASE("failed forward attempts open one prediction wait until the first good poll") {
+    InputQuality q;
+    auto t = PeerHealth::Time{};
+    q.observe(t, {8, true}, false);
+    CHECK(q.waits == 0);
+    q.observe(t + 1ms, {7, true}, true);
+    q.observe(t + 2ms, {8, true}, true);
+    q.observe(t + 6ms, {1, false}, false);
+    q.observe(t + 8ms, {1, false}, true);
+    CHECK(q.waits == 1);
+    CHECK(q.longest_ms == 5);
+    CHECK(q.total_ms == 5);
+    CHECK(q.unacked == 8);
+    Gekko::TimeSyncClock pace;
+    pace.Reset();
+    for (int i = 0; i < 29; ++i) {
+        pace.Publish(100);
+        CHECK(pace.Tick(true) == 0);
+    }
+    pace.Publish(100);
+    CHECK(pace.Tick(false) == 0);
+    CHECK(pace.Tick(true) == 0);
+    pace.Publish(200);
+    CHECK(pace.Tick(true) == 200);
+}
 
 constexpr Compatibility test_id{2, 1, 1, 1, 0x12345678, 1, 456, 789};
 
