@@ -1,3 +1,4 @@
+#include "dream/runtime/checkpoint.h"
 #include "dream/runtime/sh4/abi.h"
 #include "dream/runtime/sh4/dispatch.h"
 #include "dream/runtime/system.h"
@@ -73,31 +74,27 @@ TEST_CASE("dispatch: only a unique continuation overrides an overlapping range")
 }
 
 #ifdef DREAM_NETPLAY
-TEST_CASE("dispatch: a late poll yields once at a verified back-edge outside exception delivery") {
+TEST_CASE("dispatch: VBlank Out waits for MMIO and yields once at the next poll") {
     constexpr std::uint32_t entry = 0x8C0F4000u;
     constexpr std::uint32_t loop = entry + 2;
     const auto run = [](sh4::Ctx& c, Memory& m) {
-        sh4::request_dispatch(c, 100, [](std::uint32_t pc, std::uint32_t pr) noexcept {
-            return pc == loop && pr == 0;
-        });
-        c.pc = loop;
-        c.cycles = 99;
-        sh4::deliver_irq(c, m);  // too soon
-        c.cycles = 100;
-        c.pr = entry;
-        sh4::deliver_irq(c, m);  // another caller
-        c.pr = 0;
         auto& sys = static_cast<System&>(*sh4::hooks());
-        ++sys.nesting;
-        sh4::deliver_irq(c, m);  // inside an interrupt handler
-        --sys.nesting;
-        c.cycles = 101;
+        c.pc = loop;
+        c.cycles = 7;
+        sys.advancing_for_device = true;
+        sys.request_vblank_dispatch();
+        sh4::deliver_irq(c, m);
+        sys.advancing_for_device = false;
+        sh4::run_guest(c, m, [](sh4::Ctx& nested, Memory& ram) {
+            sh4::deliver_irq(nested, ram);
+            ++nested.r[1];
+        });
         sh4::deliver_irq(c, m);
         FAIL("expected a dispatch before further guest execution");
     };
     const auto resume = [](sh4::Ctx& c, Memory& m, std::uint32_t) {
         ++c.r[0];
-        sh4::deliver_irq(c, m);  // same PC, request has expired
+        sh4::deliver_irq(c, m);
     };
     const sh4::FunctionEntry fn{entry, run, nullptr, 0, loop + 2, resume};
     sh4::register_functions(&fn, 1);
@@ -105,13 +102,66 @@ TEST_CASE("dispatch: a late poll yields once at a verified back-edge outside exc
     sys.install();
     unsigned dispatches = 0;
     sh4::run_with_dispatch(sys.ctx, sys.memory, entry, [&](std::uint32_t& pc) {
-        ++dispatches;
-        REQUIRE(dispatches == 1);
+        REQUIRE(sys.take_vblank_dispatch());
+        CHECK_FALSE(sys.take_vblank_dispatch());
         CHECK(pc == loop);
-        CHECK(sys.sched.now() == 101);
-        CHECK_FALSE(sys.in_exception_frame());
+        CHECK(sys.sched.now() == 7);
+        ++dispatches;
     });
     CHECK(dispatches == 1);
     CHECK(sys.ctx.r[0] == 1);
+    CHECK(sys.ctx.r[1] == 1);
+}
+
+TEST_CASE("dispatch: a saved trap resumes through RTE without a live host frame") {
+    constexpr std::uint32_t entry = 0x8C0F6000u;
+    constexpr std::uint32_t handler = entry + 0x100;
+    const auto run = [](sh4::Ctx& c, Memory& m) {
+        auto& sys = static_cast<System&>(*sh4::hooks());
+        c.pc = entry + 2;
+        sys.request_vblank_dispatch();
+        sys.on_trapa(c, m, 3);
+        FAIL("handler must enter through the dispatcher");
+    };
+    const auto resume = [](sh4::Ctx& c, Memory&, std::uint32_t) { ++c.r[2]; };
+    const auto trap = [](sh4::Ctx& c, Memory& m) { sh4::rte(c, m); };
+    const sh4::FunctionEntry table[] = {{entry, run, nullptr, 0, entry + 4, resume},
+                                        {handler, trap, nullptr, 0, handler + 2}};
+    sh4::register_functions(table, 2);
+    System sys;
+    sys.install();
+    sys.ctx.vbr = entry;
+    sys.ctx.r[15] = 0x8C100000u;
+    Checkpoint saved({}, 0, Checkpoint::Scope::Devices);
+    unsigned calls = 0;
+    sh4::run_with_dispatch(sys.ctx, sys.memory, entry, [&](std::uint32_t& pc) {
+        if (++calls == 1) {
+            REQUIRE(pc == handler);
+            REQUIRE(sys.take_vblank_dispatch());
+            REQUIRE(sys.nesting == 1);
+            sys.capture(saved);
+            saved.finish();
+        } else {
+            REQUIRE(calls == 2);
+            CHECK(pc == entry + 2);
+            CHECK(sys.nesting == 0);
+        }
+    });
+    CHECK(calls == 2);
+    CHECK(sys.ctx.r[2] == 1);
+    Checkpoint empty({}, 0, Checkpoint::Scope::Devices);
+    sys.capture(empty);
+    Checkpoint restore(saved.image(), 0, Checkpoint::Scope::Devices);
+    sys.capture(restore);
+    restore.restore();
+    REQUIRE(sys.nesting == 1);
+    CHECK(sys.frame_pcs.at(0) == entry + 2);
+    CHECK(sys.frame_sps.at(0) == 0x8C100000u);
+    Checkpoint clear(empty.image(), 0, Checkpoint::Scope::Devices);
+    sys.capture(clear);
+    clear.restore();
+    CHECK(sys.nesting == 0);
+    CHECK(sys.frame_pcs.empty());
+    CHECK(sys.frame_sps.empty());
 }
 #endif

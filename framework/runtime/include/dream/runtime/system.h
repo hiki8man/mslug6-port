@@ -42,7 +42,13 @@ public:
     void reset();
     // Installs this system as the ABI hook target (one system at a time).
     void install();
-    // Called on the emulation thread at a guest dispatch boundary outside exception delivery.
+#ifdef DREAM_NETPLAY
+    // Request at input latch, consume only after unwinding to the outer dispatcher.
+    void request_vblank_dispatch() noexcept { boundary_ = Boundary::Pending; }
+    bool vblank_pending() const noexcept { return boundary_ == Boundary::Pending; }
+    bool take_vblank_dispatch();
+#endif
+    // Called on the emulation thread at a guest dispatch boundary.
     void capture(Checkpoint& slot);
 
     void on_poll(sh4::Ctx& c, ::dream::Memory& m) override;
@@ -86,6 +92,13 @@ public:
     std::uint64_t interpreter_runs = 0, interpreted_instructions = 0, interpreter_native_calls = 0;
 
 private:
+#ifdef DREAM_NETPLAY
+    enum class Boundary { Disabled, Running, Pending };
+    Boundary boundary_ = Boundary::Disabled;
+    // Only this prefix of the exception stack can outlive a host stack unwind.
+    unsigned dispatched_depth_ = 0;
+    bool can_dispatch(const sh4::Ctx& c) const noexcept;
+#endif
     void enter_exception(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t vector_offset);
     void arm_next_poll(sh4::Ctx& c) noexcept;
 };

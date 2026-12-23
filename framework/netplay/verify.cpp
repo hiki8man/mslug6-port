@@ -575,8 +575,6 @@ boot::LobbyExit open_lobby(boot::Live& live, const std::string& config, boot::St
 static int run_driver(int argc, char** argv, const boot::GameProfile& game,
                       const std::function<UploadProbe(System&)>& make_probe, Adapter adapter) try {
     Boot boot;
-    // Use the same CPU boundaries for local replay and network sessions.
-    boot.adapter.safe_pause = adapter.safe_pause;
     Parameters params;
     unsigned steps = 12;
     bool check = false, pulse = false;

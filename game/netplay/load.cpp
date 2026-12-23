@@ -48,12 +48,6 @@ Load take_load() {
     return mark;
 }
 
-bool safe_pause(std::uint32_t pc, std::uint32_t pr) noexcept {
-    // The wait loop can span a second VBlank during heavy draws. Its back-edge is a
-    // translated resume label, and this caller has no live host state to reconstruct.
-    return pc == 0x8c05b3a4u && pr == 0x8c05b68eu;
-}
-
 }  // namespace
 
 namespace dream::gen {
@@ -130,7 +124,6 @@ dream::netplay::Adapter netplay_adapter() {
     adapter.take_load = take_load;
     adapter.rules = kRoomRules;
     adapter.set_rules = set_rules;
-    adapter.safe_pause = safe_pause;
     adapter.enabled_patches = kSessionPatches;
     adapter.compatibility = id;
     adapter.first_step = 1600;

@@ -7,6 +7,7 @@
 #include "dream/runtime/checkpoint.h"
 #include "dream/runtime/fenv.h"
 #include "dream/runtime/hle/bios.h"
+#include "dream/runtime/sh4/dispatch.h"
 #include "dream/runtime/sh4/ops.h"
 #ifdef DREAM_DEV_INTERPRETER
 #include "dream/runtime/devinterp/interpreter.h"
@@ -28,8 +29,43 @@ System::~System() {
         sh4::set_hooks(nullptr);
 }
 
+#ifdef DREAM_NETPLAY
+bool System::can_dispatch(const sh4::Ctx& c) const noexcept {
+    return !advancing_for_device && nesting == dispatched_depth_ && sh4::owns_dispatch_loop(c);
+}
+
+bool System::take_vblank_dispatch() {
+    if (!vblank_pending())
+        return false;
+    if (!can_dispatch(ctx))
+        throw std::runtime_error("nested rollback dispatch");
+    boundary_ = Boundary::Running;
+    return true;
+}
+#endif
+
 void System::capture(Checkpoint& slot) {
     slot.keep(ctx);
+#ifdef DREAM_NETPLAY
+    // Local saves retain their original layout. A rollback can land inside an
+    // interrupt, including one suspended by another handler. Preserve the guest
+    // return pairs only, and replace even a nonempty stack with an empty one.
+    if (boundary_ != Boundary::Disabled) {
+        slot.require(boundary_ == Boundary::Running && !advancing_for_device &&
+                     nesting == dispatched_depth_ && frame_pcs.size() == nesting &&
+                     frame_sps.size() == nesting);
+        auto pcs = slot.sequence(frame_pcs);
+        auto sps = slot.sequence(frame_sps);
+        if (slot.reading()) {
+            slot.require(pcs.size() == sps.size());
+            slot.on_restore([this, pcs = std::move(pcs), sps = std::move(sps)] {
+                frame_pcs = pcs;
+                frame_sps = sps;
+                nesting = dispatched_depth_ = static_cast<unsigned>(pcs.size());
+            });
+        }
+    }
+#endif
     memory.capture(slot);
     sched.capture(slot);
     intc.capture(slot);
@@ -50,6 +86,12 @@ void System::reset() {
     spg.reset();
     interrupts_delivered = traps_taken = 0;
     nesting = max_nesting = 0;
+    frame_pcs.clear();
+    frame_sps.clear();
+#ifdef DREAM_NETPLAY
+    boundary_ = Boundary::Disabled;
+    dispatched_depth_ = 0;
+#endif
 }
 
 void System::install() {
@@ -77,7 +119,7 @@ void System::arm_next_poll(sh4::Ctx& c) noexcept {
 }
 
 // SH-4 exception entry (SH7750 manual 5.x; Flycast Do_Interrupt): SSR/SPC/SGR saved, BL, MD and
-// RB set (bank swap), then the handler at VBR + offset runs as a nested guest call until its RTE.
+// RB set (bank swap), then enter the handler at VBR + offset.
 void System::enter_exception(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t vector_offset) {
     c.ssr = sh4::read_sr(c);
     c.spc = c.pc;
@@ -89,14 +131,29 @@ void System::enter_exception(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t vect
         m.observer->transfer(c.spc, handler, 'x');
 #endif
     c.pc = handler;
+#ifdef DREAM_NETPLAY
+    const bool dispatch = boundary_ != Boundary::Disabled && can_dispatch(c);
+#endif
     ++nesting;
     max_nesting = std::max(max_nesting, nesting);
     frame_pcs.push_back(c.spc);
     frame_sps.push_back(c.sgr);
+#ifdef DREAM_NETPLAY
+    // Hand off to run_guest before calling any handler code. Keep the original
+    // poll deadline until the handler polls or returns via RTE.
+    if (dispatch) {
+        ++dispatched_depth_;
+        sh4::nonlocal_return(c, m, handler);
+    }
+#endif
     // A non-local return inside the handler unwinds through here: keep the frame books straight.
     struct Frame {
         System& s;
         ~Frame() {
+#ifdef DREAM_NETPLAY
+            if (!s.nesting)  // a task switch already discarded the entire stack
+                return;
+#endif
             s.frame_pcs.pop_back();
             s.frame_sps.pop_back();
             --s.nesting;
@@ -143,11 +200,20 @@ unsigned System::deliver_pending(sh4::Ctx& c, ::dream::Memory& m) {
 }
 
 void System::on_poll(sh4::Ctx& c, ::dream::Memory& m) {
+#ifdef DREAM_NETPLAY
+    const auto pc = c.pc;
+#endif
     if (c.cycles > sched.now())
         sched.advance_to(c.cycles);  // devices raise their interrupts here
 
     deliver_pending(c, m);
     arm_next_poll(c);
+#ifdef DREAM_NETPLAY
+    // A masked IRQ, or a VBlank raised during MMIO, may leave us in the same
+    // translated block. Finish device work before unwinding at this poll.
+    if (vblank_pending() && c.pc == pc && can_dispatch(c))
+        sh4::nonlocal_return(c, m, pc);
+#endif
 }
 
 void System::on_trapa(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t imm) {
@@ -175,8 +241,27 @@ void System::on_rte(sh4::Ctx& c, ::dream::Memory& m) {
                          c.spc, c.r[15], c.pc, frame_pcs.back(), frame_sps.back());
         if (first_switches.size() < 8)
             first_switches.push_back({frame_pcs.back(), frame_sps.back(), c.spc, c.r[15]});
+#ifdef DREAM_NETPLAY
+        if (dispatched_depth_) {
+            frame_pcs.clear();
+            frame_sps.clear();
+            nesting = dispatched_depth_ = 0;
+        }
+#endif
         sh4::nonlocal_return(c, m, c.spc);
     }
+#ifdef DREAM_NETPLAY
+    if (dispatched_depth_ && nesting == dispatched_depth_) {
+        frame_pcs.pop_back();
+        frame_sps.pop_back();
+        --nesting;
+        --dispatched_depth_;
+        const auto target = c.pc;
+        deliver_pending(c, m);
+        arm_next_poll(c);
+        sh4::nonlocal_return(c, m, target);
+    }
+#endif
     // The emitted `return` after rte() unwinds to enter_exception's call site.
 }
 

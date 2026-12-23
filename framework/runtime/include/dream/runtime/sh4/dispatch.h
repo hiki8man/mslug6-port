@@ -17,11 +17,8 @@ void run_with_dispatch(Ctx& c, Memory& memory, std::uint32_t entry, const Dispat
 void capture_dispatch(Checkpoint& slot);
 
 #ifdef DREAM_NETPLAY
-// A pending VBlank normally reaches the dispatcher through a guest context switch.
-// If it runs late, the adapter may also authorize a known resumable loop back-edge.
-// The request expires at the next dispatch, including a natural one.
-using DispatchGuard = bool (*)(std::uint32_t pc, std::uint32_t pr) noexcept;
-void request_dispatch(Ctx& c, std::uint64_t earliest, DispatchGuard guard) noexcept;
+// A nested run_guest must never unwind the outer session's guest stack.
+bool owns_dispatch_loop(const Ctx& c) noexcept;
 #endif
 
 }  // namespace sh4

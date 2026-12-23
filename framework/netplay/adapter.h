@@ -25,8 +25,6 @@ using RuleList = std::span<const RoomRule>;
 
 struct Adapter {
     Load (*take_load)() = nullptr;
-    // The game must verify both the translated resume label and the calling context.
-    bool (*safe_pause)(std::uint32_t pc, std::uint32_t pr) noexcept = nullptr;
     std::span<const std::string_view> enabled_patches{};
     Compatibility compatibility{};
     // SPG latches VBlankOut 0 before the first wrap. The driver needs that

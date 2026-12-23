@@ -7,7 +7,6 @@
 #include <utility>
 
 #include "dream/runtime/fenv.h"
-#include "dream/runtime/sh4/dispatch.h"
 
 #include "boot/boot.h"
 #include "boot/boot_debug.h"
@@ -84,7 +83,7 @@ struct Machine::Impl {
     void* fiber = nullptr;
     std::uint32_t entry = 0;
     std::uint32_t* resume_pc = nullptr;
-    bool pending = false, stopping = false, finished = false;
+    bool stopping = false, finished = false;
     unsigned first = 0;
     std::size_t boot_count = 0;
     std::uint64_t latched = 0;
@@ -132,7 +131,7 @@ struct Machine::Impl {
         auto& m = machine;
         m.sys.spg.on_vblank_out = [this, &m] {
             const auto vf = m.sys.spg.frames();
-            if (pending)
+            if (m.sys.vblank_pending())
                 throw std::runtime_error("no safe dispatch between VBlanks");
             patches.on_guest_vblank(m.sys);
             if (sink && vf < first)
@@ -157,20 +156,14 @@ struct Machine::Impl {
             latched = vf;
             if (sink && vf >= first)
                 sink->vblank(vf, m.sys.ctx.cycles);
-            pending = vf >= first - 1;
-            if (pending && adapter.safe_pause)
-                sh4::request_dispatch(m.sys.ctx,
-                                      m.sys.ctx.cycles + m.sys.spg.frame_cycles() * 3 / 4,
-                                      adapter.safe_pause);
+            if (vf >= first - 1)
+                m.sys.request_vblank_dispatch();
         };
         // Capture only at the outer dispatcher, after the VBlank callbacks
         // have unwound. Never serialize a host stack or a fiber address.
         guest.on_dispatch = [this](std::uint32_t& pc) {
-            if (!pending)
+            if (!machine.sys.take_vblank_dispatch())
                 return;
-            if (machine.sys.in_exception_frame() || machine.sys.advancing_for_device)
-                throw std::runtime_error("nested rollback dispatch");
-            pending = false;
             resume_pc = &pc;
             switch_fiber(host);
             // A restore ran on the host stack while this fiber was suspended.
