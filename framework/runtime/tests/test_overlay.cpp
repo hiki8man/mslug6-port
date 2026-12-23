@@ -50,6 +50,28 @@ TEST_CASE("overlay: one address dispatches to the translation whose code is in R
     CHECK(sys.untranslated.total() == 1);
 }
 
+TEST_CASE("dispatch: only a unique continuation overrides an overlapping range") {
+    constexpr std::uint32_t entry = 0x8C0F5000u;
+    const auto outer = [](sh4::Ctx& c, Memory&, std::uint32_t) { c.r[0] = 1; };
+    const auto inner = [](sh4::Ctx& c, Memory&, std::uint32_t) { c.r[0] = 2; };
+    const sh4::FunctionEntry table[] = {{entry, fa, nullptr, 0, entry + 32, outer},
+                                        {entry + 4, fb, nullptr, 0, entry + 24, inner}};
+    sh4::register_functions(table, 2);
+    const sh4::ResumeRoute routes[] = {
+        {entry + 8, entry}, {entry + 10, entry}, {entry + 10, entry + 4}};
+    sh4::register_resume_routes(routes, 3);
+    System sys;
+    sys.install();
+    sh4::resume_at(sys.ctx, sys.memory, entry + 8);
+    CHECK(sys.ctx.r[0] == 1);
+    sh4::resume_at(sys.ctx, sys.memory, entry + 10);
+    CHECK(sys.ctx.r[0] == 2);
+    sh4::set_interpret_range(entry, entry + 4);
+    sh4::resume_at(sys.ctx, sys.memory, entry + 8);
+    sh4::set_interpret_range(0, 0);
+    CHECK(sys.ctx.r[0] == 2);
+}
+
 #ifdef DREAM_NETPLAY
 TEST_CASE("dispatch: a late poll yields once at a verified back-edge outside exception delivery") {
     constexpr std::uint32_t entry = 0x8C0F4000u;

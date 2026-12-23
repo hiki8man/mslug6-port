@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -25,6 +26,11 @@ namespace {
 std::vector<FunctionEntry>& table() {
     static std::vector<FunctionEntry> t;
     return t;
+}
+
+std::map<std::uint32_t, std::uint32_t>& resume_routes() {
+    static std::map<std::uint32_t, std::uint32_t> routes;
+    return routes;
 }
 
 std::string hex(std::uint32_t v) {
@@ -69,6 +75,16 @@ void register_functions(const FunctionEntry* entries, std::size_t count) noexcep
             return a.address < b.address;
         return (a.signature != nullptr) > (b.signature != nullptr);
     });
+}
+
+void register_resume_routes(const ResumeRoute* routes, std::size_t count) {
+    auto& index = resume_routes();
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto [pc, owner] = routes[i];
+        auto [it, inserted] = index.emplace(pc, owner);
+        if (!inserted && it->second != owner)
+            it->second = pc;  // conflicting registrations must not depend on link order
+    }
 }
 
 namespace {
@@ -199,6 +215,25 @@ const FunctionEntry* find_containing(std::uint32_t address, ::dream::Memory* m) 
     }
     return nullptr;
 }
+
+// Use the same address space as the emitted switch. Never redirect an exact
+// entry, a signature-selected overlay or a function hidden for interpretation.
+const FunctionEntry* find_resume(std::uint32_t pc, ::dream::Memory& m) noexcept {
+    const auto* entry = find_containing(pc, &m);
+    if (entry && (entry->signature || entry->address == (pc & 0x1FFFFFFFu)))
+        return entry;
+    const auto& index = resume_routes();
+    const auto it = index.find(pc);
+    if (it == index.end() || it->second == pc)
+        return entry;
+    const auto owner = it->second & 0x1FFFFFFFu;
+    if (!interpreted(owner)) {
+        const auto* target = find_containing(it->second, &m);
+        if (target && target->address == owner && !target->signature && target->resume)
+            return target;
+    }
+    return entry;
+}
 }  // namespace
 
 namespace {
@@ -258,7 +293,7 @@ void resume_at(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
         }
     }
     if (trace_nonlocal()) {
-        const FunctionEntry* e = find_containing(pc, &m);
+        const FunctionEntry* e = find_resume(pc, m);
         std::fprintf(stderr, "resume: 0x%08x -> %s 0x%08x (pr 0x%08x r15 0x%08x)\n", pc,
                      e ? (e->address == (pc & 0x1FFFFFFFu) ? "entry" : "inside") : "untranslated",
                      e ? e->address : 0u, c.pr, c.r[15]);
@@ -266,7 +301,7 @@ void resume_at(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
     c.pc = pc;
     const std::uint32_t phys = pc & 0x1FFFFFFFu;
     if (!interpreted(phys)) {
-        if (const FunctionEntry* e = find_containing(pc, &m)) {
+        if (const FunctionEntry* e = find_resume(pc, m)) {
             if (e->address == phys) {
                 e->fn(c, m);
                 return;
@@ -440,7 +475,7 @@ void call_indirect_slow(Ctx& c, ::dream::Memory& m, std::uint32_t target) {
     // config's.
     const std::uint32_t phys = target & 0x1FFFFFFFu;
     if (!interpreted(phys)) {
-        if (const FunctionEntry* e = find_containing(target, &m); e && e->resume) {
+        if (const FunctionEntry* e = find_resume(target, m); e && e->resume) {
             c.pc = target;
             // resume() dispatches on its own block starts and calls resume_miss for anything else,
             // so a target that is inside the range but not a block start still faults honestly

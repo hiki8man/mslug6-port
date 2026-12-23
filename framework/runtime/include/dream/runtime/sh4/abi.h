@@ -40,6 +40,13 @@ struct NonLocalReturn {
 // generates. Tables from several units are merged.
 void register_functions(const FunctionEntry* entries, std::size_t count) noexcept;
 
+// Sparse index for overlapping functions. The address is a translated resume
+// label, the owner is the only entry whose resume switch contains that label.
+struct ResumeRoute {
+    std::uint32_t pc, owner;
+};
+void register_resume_routes(const ResumeRoute* routes, std::size_t count);
+
 // Looks the guest address up in the merged table. Returns nullptr when untranslated. Entries with
 // a signature are only returned when `m` is given and the words match memory at `address`.
 GuestFn find_function(std::uint32_t address, ::dream::Memory* m = nullptr) noexcept;

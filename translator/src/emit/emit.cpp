@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -353,6 +354,18 @@ public:
         // mistaken for code that went missing.
         report_coverage();
         return out.str();
+    }
+
+    // Both sets feed the resume switch above. An overlapping function with a
+    // later entry can hide a valid block or call return from the range lookup.
+    void collect_resume_owners(std::map<std::uint32_t, std::uint32_t>& owners) const {
+        const auto add = [&](std::uint32_t pc) {
+            auto [it, inserted] = owners.emplace(pc, spec_.entry);
+            if (!inserted && it->second != spec_.entry)
+                it->second = pc;  // ambiguous, leave normal dispatch in charge
+        };
+        for (auto pc : blocks_) add(pc);
+        for (auto pc : call_returns_) add(pc);
     }
 
 private:
@@ -2088,12 +2101,36 @@ EmitResult emit_unit(const Image& image, const std::vector<FunctionSpec>& functi
         }
     }
     mark("entry modes", static_cast<int>(specs.size()));
+    std::map<std::uint32_t, std::uint32_t> owners;
     for (const auto& f : specs) {
         FunctionEmitter fe(image, f, options, known, summaries, result);
         fe.set_written(&written);
         src << fe.run() << "\n";
+        if (!options.overlay)
+            fe.collect_resume_owners(owners);
     }
     mark("emit bodies", static_cast<int>(specs.size()));
+    // Keep this with the last body so the unit splitter emits it just once.
+    // Exact entries, normal ranges and signature-selected overlays take priority.
+    bool has_routes = false;
+    for (const auto& [pc, owner] : owners) {
+        const auto next = known.upper_bound(pc);
+        if (pc == owner || next == known.begin())
+            continue;
+        const auto nearest = std::prev(next)->first;
+        if (nearest == pc || nearest == owner)
+            continue;
+        if (!has_routes)
+            src << "namespace {\nconstexpr ResumeRoute kResumeRoutes[] = {\n";
+        has_routes = true;
+        src << "    {" << hexu(pc) << ", " << hexu(owner) << "},\n";
+    }
+    if (has_routes)
+        src << "};\nstruct RouteRegistrar {\n"
+               "    RouteRegistrar() { register_resume_routes(kResumeRoutes, "
+               "sizeof kResumeRoutes / sizeof kResumeRoutes[0]); }\n"
+               "} route_registrar;\n}  // namespace\n";
+
     src << "namespace {\n";
     if (options.overlay) {
         // Up to 32 instruction words from the function's own extent (never its literal pool,

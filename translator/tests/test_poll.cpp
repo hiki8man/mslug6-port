@@ -62,4 +62,25 @@ TEST_CASE("folded self-comparisons leave the probe and IRQ check intact") {
         CHECK(code.source.substr(begin, end - begin).find("//") == std::string::npos);
     }
 }
+
+TEST_CASE("the resume index only redirects unique interior labels hidden by a later entry") {
+    Image image{{}, 0x8C010000u};
+    // bt +8 / rts / nop / nop / rts / nop
+    for (unsigned word : {0x8902, 11, 9, 9, 11, 9}) {
+        image.bytes.push_back(static_cast<std::uint8_t>(word));
+        image.bytes.push_back(static_cast<std::uint8_t>(word >> 8));
+    }
+    const FunctionSpec outer{image.base, image.base + 12, "outer"};
+    const FunctionSpec inner{image.base + 2, image.base + 6, "inner"};
+    const FunctionSpec exact{image.base + 8, image.base + 12, "exact"};
+    const auto index = [](const auto& result) {
+        return result.source.find("kResumeRoutes[]") != std::string::npos;
+    };
+    CHECK_FALSE(index(emit_unit(image, {outer}, {})));
+    CHECK(index(emit_unit(image, {outer, inner}, {})));
+    CHECK_FALSE(index(emit_unit(image, {inner, outer, exact}, {})));
+    EmitOptions overlay;
+    overlay.overlay = true;
+    CHECK_FALSE(index(emit_unit(image, {outer, inner}, overlay)));
+}
 }  // namespace
