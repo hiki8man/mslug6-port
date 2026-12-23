@@ -80,14 +80,19 @@ The history tests need no cartridge. The executable target appears after
 preparation and configuration. The headless driver cold boots the board with
 a fixed RTC seed, no personal flash or SRAM path, and the built-in patch
 defaults. It runs locally until the dispatch following VBlank `--start - 1`
-(default start 2400). Select a point after boot where the guest returns to
-the dispatcher every VBlank. The driver stops if a boundary is missed.
+(default start 2400).
 
-If a translated loop delays the next dispatch, the game adapter can opt in
-to a safe pause. After three quarters of a VBlank period the SH-4 may yield
-at a verified PC and return address with a translated resume label. Pending
-device events and interrupts run first. The guard lives in the game adapter
-and never advances the guest clock. Snapshots still use the outer dispatcher.
+At VBlank Out, the input latch requests a return to the outer SH-4 dispatcher.
+The CPU finishes any active device callback, then yields at an interrupt
+transfer or the next translated poll. It never advances the guest clock to
+reach a pause point. A second latch before dispatch still stops the session.
+
+During rollback play, the dispatcher enters exception handlers directly.
+Snapshots include the interrupted PCs and stack pointers so a restored RTE
+can distinguish a normal return from a guest task switch. Local save files
+keep their existing layout. The translator builds a sparse index for unique
+resume labels hidden by overlapping functions. Exact entries and matching
+overlays keep priority. Games do not register pause addresses.
 
 - `--verify` checks groups of up to six VBlanks. It injects incorrect 2P
   inputs, undoes those steps and compares the complete initial snapshot.

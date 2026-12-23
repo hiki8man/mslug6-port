@@ -77,7 +77,8 @@ Inspect the skip counter and compare the traces before timing a run.
 ## Verify rollback under packet loss
 
 Use a build with netplay and a registered game. Both peers need compatible
-simulation revisions. AICA internal DMA changes the core revision to 2.
+simulation revisions. Core revision 3 uses VBlank Out dispatch and resumable
+exception frames. Rebuild both peers and regenerate translated units.
 To disable polling optimisation on both peers for a baseline, set
 `DREAM_SPIN_SKIP=0` in the launching process. Leave it unset or set it
 to `1` for normal play.
