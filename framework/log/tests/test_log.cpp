@@ -62,6 +62,68 @@ TEST_CASE("disabled logging and unavailable output never evaluate log arguments"
     CHECK(fs::file_size(temp.dir / "file") == 8);
 }
 
+TEST_CASE("host logging caches thresholds and survives inner sessions without a local writer") {
+    Sandbox temp;
+    static unsigned checks, events, module, level;
+    static std::string message;
+    checks = events = 0;
+    auto emit = [](unsigned category, unsigned severity, const char* text) {
+        ++events;
+        module = category;
+        level = severity;
+        message = text;
+    };
+    attach_host(
+        [](unsigned category, unsigned severity) {
+            ++checks;
+            return category == static_cast<unsigned>(Module::Core) ||
+                   (category == static_cast<unsigned>(Module::Audio) &&
+                    severity >= static_cast<unsigned>(Level::Warn));
+        },
+        emit);
+    const auto initial_checks = checks;
+    CHECK(initial_checks > 0);
+    int calls = 0;
+    {
+        Session inner;
+        start(temp.dir, Settings{}, "ignored");
+        DREAM_LOG_INFO(Audio, "Unexpected %d", ++calls);
+        DREAM_LOG_ERROR(Video, "Unexpected %d", ++calls);
+        std::thread worker([] { DREAM_LOG_WARN(Audio, "queue\n%d%%", 75); });
+        worker.join();
+    }
+    CHECK(started());
+    CHECK(enabled(Module::Core, Level::Info));
+    CHECK(checks == initial_checks);
+    CHECK(calls == 0);
+    CHECK(events == 1);
+    CHECK(module == static_cast<unsigned>(Module::Audio));
+    CHECK(level == static_cast<unsigned>(Level::Warn));
+    CHECK(message == "queue 75%");
+    detach_host();
+    CHECK_FALSE(started());
+    CHECK_FALSE(enabled(Module::Core, Level::Info));
+
+    attach_host([](unsigned, unsigned) { return false; }, emit);
+    {
+        Session inner;
+        CHECK(started());
+        start(temp.dir, Settings{}, "disabled host");
+        DREAM_LOG_ERROR(Core, "Unexpected %d", ++calls);
+    }
+    detach_host();
+    CHECK(calls == 0);
+    CHECK(events == 1);
+    CHECK(fs::is_empty(temp.dir));
+    {
+        Session standalone;
+        start(temp.dir, Settings{}, "standalone");
+        detach_host();
+        CHECK(enabled(Module::Core, Level::Info));
+    }
+    CHECK(temp.log_text().find("Session ended") != std::string::npos);
+}
+
 TEST_CASE("module thresholds, warning suppression and orderly shutdown survive multiple workers") {
     Sandbox temp;
     int calls = 0;

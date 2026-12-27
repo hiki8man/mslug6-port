@@ -124,6 +124,7 @@ struct Writer {
 
 // The owner outlives all logging call sites, including audio and rendering teardown.
 std::unique_ptr<Writer> writer;
+void (*host_emit)(unsigned, unsigned, const char*) = nullptr;
 bool attempted = false;
 std::array<std::atomic<Level>, modules.size()> thresholds{};
 
@@ -156,6 +157,32 @@ Level parse_level(std::string_view text) noexcept {
 
 bool started() noexcept {
     return attempted;
+}
+
+void attach_host(bool (*host_enabled)(unsigned, unsigned),
+                 void (*emit)(unsigned, unsigned, const char*)) noexcept {
+    if (attempted || !host_enabled || !emit)
+        return;
+    attempted = true;
+    host_emit = emit;
+    // Settings are fixed for a session. Disabled events stay entirely local.
+    for (unsigned i = 0; i < thresholds.size(); ++i) {
+        for (unsigned level = static_cast<unsigned>(Level::Trace);
+             level <= static_cast<unsigned>(Level::Error); ++level) {
+            if (host_enabled(i, level)) {
+                thresholds[i].store(static_cast<Level>(level), std::memory_order_relaxed);
+                break;
+            }
+        }
+    }
+}
+
+void detach_host() noexcept {
+    if (!host_emit)
+        return;
+    disable();
+    host_emit = nullptr;
+    attempted = false;
 }
 
 void start(const std::filesystem::path& directory, const Settings& settings,
@@ -201,6 +228,8 @@ void start(const std::filesystem::path& directory, const Settings& settings,
 }
 
 Session::~Session() {
+    if (host_emit)
+        return;
     DREAM_LOG_INFO(Core, "Session ended");
     disable();
     writer.reset();
@@ -218,7 +247,7 @@ bool enabled(Module module, Level level) noexcept {
 void write(Module module, Level level, const char* format, ...) noexcept {
     if (!enabled(module, level))
         return;
-    Record item{system_clock::now(), level, module, {}};
+    Record item{{}, level, module, {}};
     std::va_list args;
     va_start(args, format);
     std::vsnprintf(item.message, sizeof item.message, format, args);
@@ -227,6 +256,11 @@ void write(Module module, Level level, const char* format, ...) noexcept {
         if (*c == '\n' || *c == '\r')
             *c = ' ';
     try {
+        if (host_emit) {
+            host_emit(static_cast<unsigned>(module), static_cast<unsigned>(level), item.message);
+            return;
+        }
+        item.time = system_clock::now();
         std::lock_guard guard(writer->mutex);
         auto& batch = *writer->pending;
         // Reserve the last few entries for faults even under heavy tracing.

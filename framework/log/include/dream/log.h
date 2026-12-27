@@ -44,6 +44,12 @@ public:
 bool started() noexcept;
 void start(const std::filesystem::path& directory, const Settings& settings,
            const char* title) noexcept;
+// The DLL borrows the launcher's logger for the entire run. Bind before
+// starting any workers and detach after joining them. Callbacks must not
+// throw. The formatted message is valid only during the emit call.
+void attach_host(bool (*host_enabled)(unsigned, unsigned),
+                 void (*emit)(unsigned, unsigned, const char*)) noexcept;
+void detach_host() noexcept;
 bool enabled(Module module, Level level) noexcept;
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((format(printf, 3, 4)))
