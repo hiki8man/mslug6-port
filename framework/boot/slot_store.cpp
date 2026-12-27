@@ -10,6 +10,8 @@
 
 #include <miniz.h>
 
+#include "boot/writer_lock.h"
+
 namespace dream::boot {
 namespace {
 namespace fs = std::filesystem;
@@ -69,15 +71,17 @@ bool preserve_original(const fs::path& path, std::uint32_t expected) {
     std::error_code ec;
     if (!fs::is_regular_file(fs::symlink_status(path, ec)))
         return false;
+    std::ifstream original(path, std::ios::binary);
+    Header header{}, copy{};
+    if (!original.read(reinterpret_cast<char*>(header.data()), header.size()) ||
+        get(header, 36) != expected)
+        return false;
     fs::copy_file(path, backup, fs::copy_options::skip_existing, ec);
     if (ec || !fs::is_regular_file(fs::symlink_status(backup, ec)))
         return false;
 
-    std::ifstream original(path, std::ios::binary), saved(backup, std::ios::binary);
-    Header header{}, copy{};
-    if (!original.read(reinterpret_cast<char*>(header.data()), header.size()) ||
-        !saved.read(reinterpret_cast<char*>(copy.data()), copy.size()) || header != copy ||
-        get(header, 36) != expected)
+    std::ifstream saved(backup, std::ios::binary);
+    if (!saved.read(reinterpret_cast<char*>(copy.data()), copy.size()) || header != copy)
         return false;
     auto crc = mz_crc32(MZ_CRC32_INIT, header.data(), 36);
     std::array<char, 16384> a{}, b{};
@@ -96,8 +100,15 @@ bool preserve_original(const fs::path& path, std::uint32_t expected) {
 
 template <class Write>
 bool write_atomic(const fs::path& path, Write write,
-                  std::optional<std::uint32_t> backup = std::nullopt) {
-    fs::create_directories(path.parent_path());
+                  std::optional<SlotUpgrade> protection = std::nullopt) {
+    const auto directory = path.parent_path();
+    fs::create_directories(directory);
+    // Compression runs before the lock. Serialize the source check, backup and
+    // publication against F7 from another instance using the same slot.
+    const auto name = L"Local\\AW.SlotStore.v1." + path.filename().wstring();
+    WriterLock writer(directory, name.c_str(), true);
+    if (!writer.locked)
+        return false;
     auto temporary = path;
     temporary += ".";
     temporary += std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
@@ -108,7 +119,20 @@ bool write_atomic(const fs::path& path, Write write,
     write(out);
     out.close();
     std::error_code ec;
-    if (out && (!backup || preserve_original(path, *backup))) {
+    if (out && protection && protection->from_legacy_directory) {
+        // The old directory is read-only. Do not clobber a newer primary
+        // created by another process between the load and publication.
+#ifdef _WIN32
+        if (MoveFileW(temporary.c_str(), path.c_str()))
+            return true;
+#else
+        fs::create_hard_link(temporary, path, ec);
+        if (!ec) {
+            fs::remove(temporary, ec);
+            return true;
+        }
+#endif
+    } else if (out && (!protection || preserve_original(path, protection->checksum))) {
         fs::rename(temporary, path, ec);
         if (!ec)
             return true;
@@ -118,7 +142,7 @@ bool write_atomic(const fs::path& path, Write write,
 }
 
 bool write_image(const fs::path& path, std::uint64_t identity, const SlotImage& image,
-                 std::optional<std::uint32_t> backup) {
+                 std::optional<SlotUpgrade> protection) {
     SlotBytes machine, video;
     if (!pack(*image.machine, machine) || !pack(*image.video, video))
         return false;
@@ -133,34 +157,33 @@ bool write_image(const fs::path& path, std::uint64_t identity, const SlotImage& 
     put(header, 32, static_cast<std::uint32_t>(video.size()));
     put(header, 36, checksum(header, machine, video));
 
-    const auto write = [&](std::ofstream& out) {
+    return write_atomic(path, [&](std::ofstream& out) {
         out.write(reinterpret_cast<const char*>(header.data()), header.size());
         out.write(reinterpret_cast<const char*>(machine.data()),
                   static_cast<std::streamsize>(machine.size()));
         out.write(reinterpret_cast<const char*>(video.data()),
                   static_cast<std::streamsize>(video.size()));
-    };
-    return write_atomic(path, write, backup);
+    }, protection);
 }
 
 bool valid_sizes(std::uint32_t raw, std::uint32_t packed, std::uint32_t limit) {
     return raw && raw <= limit && packed && packed <= mz_compressBound(raw);
 }
 
-SlotResult read_image(const fs::path& path, std::uint64_t identity, SlotImage& image, bool prefetch,
-                      SlotCompatibility accepts) {
+SlotResult read_image(const fs::path& path, std::uint64_t identity, SlotImage& image,
+                      bool prefetch, SlotCompatibility accepts, bool legacy_directory) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in)
         return !fs::exists(path) ? SlotResult::Empty : SlotResult::Failed;
     const auto length = in.tellg();
     in.seekg(0);
     Header header{};
-    if (!in.read(reinterpret_cast<char*>(header.data()), header.size()) ||
-        !std::equal(kMagic.begin(), kMagic.end(), header.begin()))
-        return SlotResult::Failed;
+    if (!in.read(reinterpret_cast<char*>(header.data()), header.size()))
+        return in.eof() ? SlotResult::Corrupt : SlotResult::Failed;
+    if (!std::equal(kMagic.begin(), kMagic.end(), header.begin()) || get(header, 8) != kVersion)
+        return SlotResult::UnsupportedFormat;
     const auto stored = get(header, 12) | (static_cast<std::uint64_t>(get(header, 16)) << 32);
-    if (get(header, 8) != kVersion ||
-        (stored != identity && (!accepts || !accepts(stored, identity))))
+    if (stored != identity && (!accepts || !accepts(stored, identity)))
         return SlotResult::Incompatible;
 
     const auto machine_size = get(header, 20), machine_packed = get(header, 24);
@@ -168,30 +191,33 @@ SlotResult read_image(const fs::path& path, std::uint64_t identity, SlotImage& i
     if (!valid_sizes(machine_size, machine_packed, kMachineLimit) ||
         !valid_sizes(video_size, video_packed, kVideoLimit) ||
         length != static_cast<std::streamoff>(header.size() + machine_packed + video_packed))
-        return SlotResult::Failed;
+        return SlotResult::Corrupt;
     // A valid but very large frame can still be loaded on demand. Don't
     // allocate and inflate it twice when it cannot fit in the cache.
     if (prefetch && machine_size + video_size > kCacheBudget)
         return SlotResult::None;
     SlotBytes machine(machine_packed), video(video_packed);
     if (!in.read(reinterpret_cast<char*>(machine.data()), machine_packed) ||
-        !in.read(reinterpret_cast<char*>(video.data()), video_packed) ||
-        checksum(header, machine, video) != get(header, 36))
+        !in.read(reinterpret_cast<char*>(video.data()), video_packed))
         return SlotResult::Failed;
+    if (checksum(header, machine, video) != get(header, 36))
+        return SlotResult::Corrupt;
     SlotImage next{unpack(machine, machine_size), unpack(video, video_size)};
     if (!next.machine || !next.video)
-        return SlotResult::Failed;
+        return SlotResult::Corrupt;
     if (stored != identity)
-        next.legacy_checksum = get(header, 36);
+        next.upgrade = SlotUpgrade{get(header, 36), legacy_directory};
     image = std::move(next);
     return SlotResult::Saved;
 }
 
 }  // namespace
 
-SlotStore::SlotStore(fs::path directory, std::uint64_t identity, SlotCompatibility accepts)
-    : directory_(std::move(directory)), identity_(identity), accepts_(accepts) {
-    std::ifstream in(directory_ / "current", std::ios::binary);
+SlotStore::SlotStore(fs::path directory, std::uint64_t identity, fs::path legacy,
+                     SlotCompatibility accepts)
+    : directory_(std::move(directory)), legacy_(std::move(legacy)), identity_(identity),
+      accepts_(accepts) {
+    std::ifstream in(read_path(directory_ / "current"), std::ios::binary);
     char digit = 0;
     if (in.get(digit) && digit >= '1' && digit <= '9' &&
         in.peek() == std::ifstream::traits_type::eof())
@@ -204,6 +230,15 @@ SlotStore::~SlotStore() {
 
 fs::path SlotStore::path(unsigned number) const {
     return directory_ / ("slot" + std::to_string(number) + ".state");
+}
+
+fs::path SlotStore::read_path(const fs::path& primary) const {
+    // An unreadable, damaged or incompatible primary must never resurrect an
+    // older snapshot. Check each filename independently, including "current".
+    std::error_code ec;
+    if (!legacy_.empty() && fs::symlink_status(primary, ec).type() == fs::file_type::not_found)
+        return legacy_ / primary.filename();
+    return primary;
 }
 
 bool SlotStore::start_writer() {
@@ -255,7 +290,7 @@ SlotInfo SlotStore::info(unsigned number) {
             return {entry.failed ? SlotInfo::Memory : SlotInfo::Saving};
     }
     std::error_code ec;
-    const auto modified = fs::last_write_time(path(number), ec);
+    const auto modified = fs::last_write_time(read_path(path(number)), ec);
     if (ec)
         return {ec == std::errc::no_such_file_or_directory ? SlotInfo::Empty
                                                            : SlotInfo::Unavailable};
@@ -296,7 +331,7 @@ bool SlotStore::enqueue(unsigned number, SlotImage image, bool upgrading) {
     }
     // A manual save may replace a queued upgrade. It must still back up the old slot.
     if (upgrading)
-        entry.backup_checksum = std::exchange(image.legacy_checksum, std::nullopt);
+        entry.protection = std::exchange(image.upgrade, std::nullopt);
     entry.upgrading = upgrading;
     entry.image = std::move(image);
     entry.failed = false;
@@ -322,7 +357,7 @@ void SlotStore::run() {
         SlotImage image;
         unsigned number;
         bool selecting;
-        std::optional<std::uint32_t> backup;
+        std::optional<SlotUpgrade> protection;
         {
             std::unique_lock lock(mutex_);
             ready_.wait(lock, [&] {
@@ -337,7 +372,7 @@ void SlotStore::run() {
                 auto& entry = slots_[number - 1];
                 entry.queued = false;
                 image = entry.image;
-                backup = entry.backup_checksum;
+                protection = entry.protection;
             } else {
                 // Never delay a queued save or start a speculative read at exit.
                 if (closing_)
@@ -360,7 +395,7 @@ void SlotStore::run() {
                 });
             } else {
                 const auto file = path(number);
-                saved = write_image(file, identity_, image, backup);
+                saved = write_image(file, identity_, image, protection);
                 if (saved)
                     written = stamp(file);
             }
@@ -372,8 +407,9 @@ void SlotStore::run() {
             selection_failed_ = !saved && !selection_pending_;
         } else {
             auto& entry = slots_[number - 1];
-            if (saved)
-                entry.backup_checksum.reset();
+            // Protection follows a coalesced manual save only through this write batch.
+            if (saved || !entry.queued)
+                entry.protection.reset();
             // A newer snapshot may have arrived while this one was being compressed.
             if (!entry.queued) {
                 if (saved) {
@@ -383,7 +419,6 @@ void SlotStore::run() {
                 if (entry.upgrading) {
                     // A failed import leaves the original disk image authoritative.
                     entry.image = {};
-                    entry.backup_checksum.reset();
                     entry.result = saved ? SlotResult::Upgraded : SlotResult::UpgradeFailed;
                 } else {
                     entry.failed = !saved;
@@ -394,13 +429,13 @@ void SlotStore::run() {
     }
 }
 
-SlotStore::Stamp SlotStore::stamp(const fs::path& file) {
+SlotStore::Stamp SlotStore::stamp(const fs::path& file) const {
     std::error_code ec;
     const auto modified = fs::last_write_time(file, ec);
     if (ec)
         return {};
     const auto size = fs::file_size(file, ec);
-    return ec ? Stamp{} : Stamp{modified, size};
+    return ec ? Stamp{} : Stamp{modified, size, !legacy_.empty() && file == legacy_ / file.filename()};
 }
 
 // Called under mutex_. The active slot often shares both buffers with the cache.
@@ -419,7 +454,6 @@ void SlotStore::remember(unsigned number, Stamp version, const SlotImage& image)
 
 SlotResult SlotStore::read(unsigned number, SlotImage& image, bool prefetch) {
     try {
-        const auto file = path(number);
         auto& entry = slots_[number - 1];
         std::uint64_t generation;
         {
@@ -437,6 +471,8 @@ SlotResult SlotStore::read(unsigned number, SlotImage& image, bool prefetch) {
             generation = entry.generation;
         }
 
+        const auto primary = path(number);
+        const auto file = read_path(primary);
         const auto before = stamp(file);
         {
             std::lock_guard lock(mutex_);
@@ -454,8 +490,9 @@ SlotResult SlotStore::read(unsigned number, SlotImage& image, bool prefetch) {
             }
         }
         SlotImage decoded;
-        const auto result = read_image(file, identity_, decoded, prefetch, accepts_);
-        const auto after = stamp(file);
+        const auto result = read_image(file, identity_, decoded, prefetch, accepts_,
+                                       file != primary);
+        const auto after = stamp(read_path(primary));
         std::lock_guard lock(mutex_);
         if (generation != entry.generation) {
             // A save overtook the disk read. Never republish the old bytes.

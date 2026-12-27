@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <stdexcept>
 
 #include "dream/runtime/checkpoint.h"
 
@@ -20,6 +21,11 @@ class Patches;
 class MemorySlot {
 public:
     enum class Layout { Local, Netplay };
+    struct InvalidResume : std::runtime_error {
+        explicit InvalidResume(std::uint32_t address)
+            : std::runtime_error("unavailable slot continuation"), pc(address) {}
+        std::uint32_t pc;
+    };
 
     MemorySlot(BootMachine& machine, aw::Machine& board, Patches& patches, const GameProfile& game,
                std::uint32_t next_pc, Checkpoint::Image source = {},

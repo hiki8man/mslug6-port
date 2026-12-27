@@ -142,10 +142,23 @@ SlotNotice WindowRun::load_slot(unsigned number, std::uint32_t& next_pc) {
             return SlotNotice::Empty;
         if (result == SlotResult::Incompatible)
             return SlotNotice::Incompatible;
+        if (result == SlotResult::UnsupportedFormat)
+            return SlotNotice::UnsupportedFormat;
+        if (result == SlotResult::Corrupt)
+            return SlotNotice::Corrupt;
         if (result != SlotResult::Saved)
             return SlotNotice::Failed;
-        candidate = std::make_unique<MemorySlot>(machine, *session.atomiswave, patches, game,
-                                                 next_pc, image.machine);
+        try {
+            candidate = std::make_unique<MemorySlot>(machine, *session.atomiswave, patches, game,
+                                                     next_pc, image.machine);
+        } catch (const MemorySlot::InvalidResume& e) {
+            DREAM_LOG_WARN(State, "Cannot resume slot %u at 0x%08x", number, e.pc);
+            return SlotNotice::InvalidResume;
+        } catch (const Checkpoint::Incompatible&) {
+            return SlotNotice::InvalidLayout;
+        }
+        if (!SlotFrame{}.decode(*image.video))
+            return SlotNotice::InvalidPreview;
     }
     // No live state is replaced until both the machine and frame have been checked.
     if (!video.reset_for_load(image.video))
@@ -159,8 +172,7 @@ SlotNotice WindowRun::load_slot(unsigned number, std::uint32_t& next_pc) {
     slot->restore(next_pc);
     update_audio_levels();
     snapshots = {};
-    // The full machine and frame are valid. Reuse those immutable bytes so migration
-    // doesn't depend on a second GPU readback or a later emulation tick.
+    // Preserve the exact decoded image, including the original AICA layout.
     if (image.needs_upgrade() && !store->upgrade(number, std::move(image)))
         return SlotNotice::UpgradeFailed;
     return SlotNotice::Loaded;

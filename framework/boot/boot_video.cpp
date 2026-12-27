@@ -270,17 +270,32 @@ void Live::show_slot_notice(SlotNotice notice, unsigned number) {
         case SlotNotice::DiskFailed:
             notice_key_ = "state.disk_failed";
             break;
+        case SlotNotice::Incompatible:
+            notice_key_ = "state.incompatible";
+            break;
+        case SlotNotice::UnsupportedFormat:
+            notice_key_ = "state.format_failed";
+            break;
+        case SlotNotice::Corrupt:
+            notice_key_ = "state.integrity_failed";
+            break;
+        case SlotNotice::InvalidLayout:
+            notice_key_ = "state.layout_failed";
+            break;
+        case SlotNotice::InvalidResume:
+            notice_key_ = "state.resume_failed";
+            break;
+        case SlotNotice::InvalidPreview:
+            notice_key_ = "state.preview_failed";
+            break;
+        case SlotNotice::Loaded:
+            notice_key_ = "state.loaded";
+            break;
         case SlotNotice::Upgraded:
             notice_key_ = "state.upgraded";
             break;
         case SlotNotice::UpgradeFailed:
             notice_key_ = "state.upgrade_failed";
-            break;
-        case SlotNotice::Incompatible:
-            notice_key_ = "state.incompatible";
-            break;
-        case SlotNotice::Loaded:
-            notice_key_ = "state.loaded";
             break;
         case SlotNotice::Empty:
             notice_key_ = "state.empty";
@@ -292,12 +307,13 @@ void Live::show_slot_notice(SlotNotice notice, unsigned number) {
             return;
     }
     const std::string_view key = notice_key_;
-    if (key.ends_with("failed") || notice == SlotNotice::Incompatible)
+    const bool failed = key.ends_with("failed") || notice == SlotNotice::Incompatible;
+    if (failed)
         DREAM_LOG_WARN(State, "%s slot=%u", notice_key_, number);
     else
         DREAM_LOG_INFO(State, "%s slot=%u", notice_key_, number);
     notice_slot_ = number;
-    notice_until_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+    notice_until_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(failed ? 3500 : 1500);
 }
 
 void Live::invalidate_textures(std::uint32_t begin, std::uint32_t end) {

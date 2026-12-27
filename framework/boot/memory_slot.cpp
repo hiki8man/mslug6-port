@@ -1,12 +1,38 @@
 #include "boot/memory_slot.h"
 
 #include "dream/runtime/sh4/dispatch.h"
+#include "dream/runtime/sh4/translation_plan.h"
 
 #include "boot/boot.h"
 #include "boot/boot_machine.h"
 #include "rom/rom_setup.h"
 
 namespace dream::boot {
+namespace {
+
+// Reject addresses with no possible translation before applying the image.
+// The live RAM belongs to the OLD board here. The dispatcher alone can select
+// the correct overlay and confirm an interior label against the restored RAM.
+bool has_resume_candidate(std::uint32_t pc) {
+#ifdef DREAM_RUNTIME_INTERPRETER
+    (void)pc;
+    return true;  // A missing translation may legitimately resume in the interpreter.
+#else
+    const auto plan = sh4::translation_plan();
+    if (const auto it = plan.routes.find(pc); it != plan.routes.end() && it->second != pc)
+        return true;
+    const auto phys = pc & 0x1fffffffu;
+    for (const auto& entry : plan.entries) {
+        if (entry.address > phys)
+            break;
+        if (entry.end > phys && ((entry.address == phys && entry.fn) || entry.resume))
+            return true;
+    }
+    return false;
+#endif
+}
+
+}  // namespace
 
 std::uint64_t MemorySlot::identity(const GameProfile& game) {
     // Bump the machine schema on any change to field layout or device semantics.
@@ -43,7 +69,11 @@ MemorySlot::MemorySlot(BootMachine& m, aw::Machine& board, Patches& patches,
                        Checkpoint::Scope scope, Layout layout)
     : state_(std::move(source), scope == Checkpoint::Scope::Full ? 36u << 20 : 3u << 20, scope),
       next_pc_(state_.value(next_pc)) {
-    state_.require((next_pc_ & 1u) == 0 && Memory::is_fast_ram(next_pc_));
+    const bool valid_pc = (next_pc_ & 1u) == 0 && Memory::is_fast_ram(next_pc_);
+    if (layout == Layout::Local && state_.reading() &&
+        (!valid_pc || !has_resume_candidate(next_pc_)))
+        throw InvalidResume(next_pc_);
+    state_.require(valid_pc);
     m.sys.capture(state_);
     sh4::capture_dispatch(state_);
     m.bios.capture(state_);

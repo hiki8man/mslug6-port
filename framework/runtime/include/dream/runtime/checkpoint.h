@@ -139,11 +139,13 @@ public:
         for (const auto& apply : steps_) apply();
     }
 
-private:
+    // Let the slot loader report a layout mismatch without mistaking unrelated
+    // exceptions (e.g. allocation failure) for an incompatible checkpoint.
     struct Incompatible : std::runtime_error {
         Incompatible() : std::runtime_error("incompatible checkpoint data") {}
     };
 
+private:
     // Reading a generated field only advances the input cursor. It has no
     // source buffer to pass to the writer's vector insertion.
     std::size_t consume(std::size_t n) {

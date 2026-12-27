@@ -15,14 +15,19 @@ them to a keyboard or gamepad under **Input Settings → System Input**.
 
 | Launch mode | File |
 | --- | --- |
-| Portable package | `data/states/slotN.state` |
+| Portable package | `states/slotN.state` beside the executable |
 | Source build with `--config game/game.toml` | `local/states/slotN.state` |
 
 The game creates the folder on the first successful write. A custom profile uses
 the directory containing its settings file as the parent of `states/`.
 `N` is a digit from 1 through 9. The file `states/current` remembers the digit
-between runs. A missing or invalid selection defaults to 1. Existing
-`slot1.state` files remain in place and use the same format.
+between runs. A missing or invalid selection defaults to 1.
+
+When upgrading a portable package, keep `data/states/`. The loader checks
+`states/` first for **each** slot and for `current`. Only a missing file falls
+back to `data/states/`. A damaged or incompatible primary takes precedence.
+All new writes go to `states/`. A compatible slot with the same identity
+can be loaded from the old directory without moving it.
 
 ## What happens when saving
 
@@ -104,21 +109,30 @@ separate copies for x86 and x64. The identity includes the machine schema,
 compiler family/version, pointer width, linked game profile, cartridge manifest
 and presence of sprite state. Native register layouts make this a build-dependent
 format. Bump the machine schema when their layout, serialized order or meaning
-changes. File compatibility across releases is not guaranteed.
+changes. Keep the old build and its slots when switching compilers. Matching
+CPU architecture alone does not make MSVC and MinGW saves interchangeable.
+
+Offline saves use the compact AICA envelope layout. The loader also accepts
+the interim layout with four extra bytes per channel when the rest of the
+snapshot matches. It rebuilds cached attack rates from restored state.
+Netplay uses its own checkpoint layout and never imports a local slot.
 
 ### Upgrading a compatible x64 save
 
-The x64 build recognizes the earlier MSVC save profile from before the
+The x64 MSVC build recognizes the earlier save profile from before the
 Mission 5-06 translation entry was added. The game registers that specific
 source and destination pair. Unknown profiles and cross-architecture saves
 still fail the compatibility check.
 
 Loading an approved old slot restores the game first. After the machine and
-video both pass validation, the worker backs up the original file beside it
+video both pass validation, the worker backs up a primary slot in place
 as `slotN.state.bak`, verifies the copy byte for byte and replaces the same
 slot with the current format. The slot number stays selected. A matching
 backup can be reused after an interrupted upgrade. A different backup or a
 write failure leaves the old slot intact and displays an upgrade warning.
+A changed primary file also cancels the upgrade. For a slot read from
+`data/states/` the original file serves as the backup. The upgraded copy
+goes into `states/` only if no primary has appeared in the meantime.
 Opening the menu or prefetching a slot never starts an upgrade.
 
 To recover the original, close the game, keep a copy of the current slot

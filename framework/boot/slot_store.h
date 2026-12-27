@@ -19,15 +19,22 @@ using SlotData = std::shared_ptr<const SlotBytes>;
 
 using SlotCompatibility = bool (*)(std::uint64_t stored, std::uint64_t current);
 
+struct SlotUpgrade {
+    std::uint32_t checksum;
+    bool from_legacy_directory;
+};
+
 struct SlotImage {
     SlotData machine;
     SlotData video;
-    // Present only on an approved legacy read. Keep it through prefetch and cache hits.
-    std::optional<std::uint32_t> legacy_checksum{};
-    bool needs_upgrade() const { return legacy_checksum.has_value(); }
+    // Only an explicitly approved identity pair can request an upgrade.
+    std::optional<SlotUpgrade> upgrade{};
+    bool needs_upgrade() const { return upgrade.has_value(); }
 };
 
-enum class SlotResult { None, Saved, Empty, Incompatible, Failed, Upgraded, UpgradeFailed };
+enum class SlotResult {
+    None, Saved, Empty, Incompatible, Failed, UnsupportedFormat, Corrupt, Upgraded, UpgradeFailed
+};
 
 inline constexpr unsigned kSlotCount = 9;
 constexpr bool valid_slot(unsigned number) {
@@ -52,8 +59,9 @@ struct SlotInfo {
 // changes before the guest or the compression worker gets to them.
 class SlotStore {
 public:
+    // Missing files may be read from legacy. All writes target directory.
     SlotStore(std::filesystem::path directory, std::uint64_t identity,
-              SlotCompatibility accepts = nullptr);
+              std::filesystem::path legacy = {}, SlotCompatibility accepts = nullptr);
     ~SlotStore();
 
     unsigned current() const { return current_.load(); }
@@ -63,7 +71,7 @@ public:
     void prefetch_current();
     SlotInfo info(unsigned number);
     bool save(unsigned number, SlotImage image);
-    // Only the guest can confirm that the machine and video both restored successfully.
+    // Call only after both the game and video have been restored successfully.
     bool upgrade(unsigned number, SlotImage image);
     SlotCompletion poll();
     SlotResult load(unsigned number, SlotImage& image);
@@ -71,6 +79,7 @@ public:
 
 private:
     std::filesystem::path path(unsigned number) const;
+    std::filesystem::path read_path(const std::filesystem::path& primary) const;
     bool start_writer();
     bool enqueue(unsigned number, SlotImage image, bool upgrading);
     void run();
@@ -79,6 +88,7 @@ private:
     struct Stamp {
         std::filesystem::file_time_type modified{};
         std::uintmax_t size = 0;
+        bool legacy = false;
         bool operator==(const Stamp&) const = default;
     };
     struct Cached {
@@ -86,7 +96,7 @@ private:
         Stamp stamp;
         SlotImage image;
     };
-    static Stamp stamp(const std::filesystem::path& file);
+    Stamp stamp(const std::filesystem::path& file) const;
     void remember(unsigned number, Stamp stamp, const SlotImage& image);
     // Only validated immutable bytes are shared. Restore actions and GPU
     // resources stay on their respective threads.
@@ -99,13 +109,14 @@ private:
         // it reaches disk, including when the drive cannot accept a write.
         SlotImage image;
         std::uint64_t generation = 0;
-        std::optional<std::uint32_t> backup_checksum;
+        std::optional<SlotUpgrade> protection;
         bool upgrading = false;
         bool queued = false;
         bool failed = false;
         SlotResult result = SlotResult::None;
     };
     const std::filesystem::path directory_;
+    const std::filesystem::path legacy_;
     const std::uint64_t identity_;
     const SlotCompatibility accepts_;
     std::atomic<unsigned> current_{1};

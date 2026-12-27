@@ -81,9 +81,14 @@ enum class SlotNotice : std::uint8_t {
     Empty,
     Failed,
     DiskFailed,
+    Incompatible,
+    UnsupportedFormat,
+    Corrupt,
+    InvalidLayout,
+    InvalidResume,
+    InvalidPreview,
     Upgraded,
-    UpgradeFailed,
-    Incompatible
+    UpgradeFailed
 };
 
 // Publish the operation and its slot as one unit across the event, guest and render threads.

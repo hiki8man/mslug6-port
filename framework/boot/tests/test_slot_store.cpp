@@ -6,6 +6,7 @@
 #include <thread>
 
 #include "boot/slot_store.h"
+#include "boot/writer_lock.h"
 #include "doctest.h"
 
 namespace {
@@ -153,6 +154,86 @@ TEST_CASE("state slots: two recently read pairs are reused and a third evicts th
     CHECK(*loaded.video == *two.video);
 }
 
+TEST_CASE("state slots: legacy files are a read-only fallback per slot and selection") {
+    TestSlot old, portable;
+    const auto legacy = old.path.parent_path();
+    const auto primary = portable.path.parent_path();
+    {
+        SlotStore writer(legacy, kIdentity);
+        REQUIRE(writer.select(3));
+        REQUIRE(writer.save(1, make_image(12)));
+        REQUIRE(writer.save(3, make_image(32)));
+    }
+    const auto original_time = fs::last_write_time(old.path);
+    SlotImage loaded;
+    {
+        SlotStore reader(primary, kIdentity, legacy);
+        REQUIRE(reader.current() == 3);
+        reader.prefetch_current();
+        REQUIRE(reader.info(3).kind == SlotInfo::Disk);
+        REQUIRE(reader.load(3, loaded) == SlotResult::Saved);
+        CHECK(loaded.machine->front() == 32);
+        CHECK(reader.info(2).kind == SlotInfo::Empty);
+        REQUIRE_FALSE(fs::exists(primary));
+        REQUIRE(reader.select(1));
+        REQUIRE(reader.save(1, make_image(77)));
+        reader.finish();
+        REQUIRE(reader.poll().result == SlotResult::Saved);
+    }
+    SlotStore reader(primary, kIdentity, legacy);
+    CHECK(reader.current() == 1);
+    REQUIRE(reader.load(1, loaded) == SlotResult::Saved);
+    CHECK(loaded.machine->front() == 77);
+    REQUIRE(reader.load(3, loaded) == SlotResult::Saved);
+    CHECK(loaded.machine->front() == 32);
+    CHECK_FALSE(fs::exists(primary / "slot3.state"));
+    SlotStore untouched(legacy, kIdentity);
+    CHECK(untouched.current() == 3);
+    REQUIRE(untouched.load(1, loaded) == SlotResult::Saved);
+    CHECK(loaded.machine->front() == 12);
+    CHECK(fs::last_write_time(old.path) == original_time);
+}
+
+TEST_CASE("state slots: a present primary never falls back, even with an identical stamp") {
+    TestSlot old, portable;
+    const auto legacy = old.path.parent_path();
+    const auto primary = portable.path.parent_path();
+    {
+        SlotStore writer(legacy, kIdentity);
+        REQUIRE(writer.select(7));
+        REQUIRE(writer.save(1, make_image(23)));
+    }
+    SlotStore reader(primary, kIdentity, legacy);
+    SlotImage loaded;
+    REQUIRE(reader.load(1, loaded) == SlotResult::Saved);
+    const auto snapshot = loaded.machine;
+    REQUIRE(fs::create_directory(primary));
+    std::ofstream(primary / "current", std::ios::binary) << "bad";
+    CHECK(SlotStore(primary, kIdentity, legacy).current() == 1);
+    REQUIRE(fs::copy_file(old.path, portable.path));
+    {
+        std::fstream file(portable.path, std::ios::in | std::ios::out | std::ios::binary);
+        file.seekp(8);
+        file.put(2);
+        REQUIRE(file.good());
+    }
+    fs::last_write_time(portable.path, fs::last_write_time(old.path));
+    REQUIRE(reader.load(1, loaded) == SlotResult::UnsupportedFormat);
+    CHECK(loaded.machine == snapshot);
+    fs::resize_file(portable.path, 4);
+    REQUIRE(reader.load(1, loaded) == SlotResult::Corrupt);
+    CHECK(loaded.machine == snapshot);
+    {
+        SlotStore writer(primary, kIdentity + 1);
+        REQUIRE(writer.save(1, make_image(55)));
+    }
+    REQUIRE(reader.load(1, loaded) == SlotResult::Incompatible);
+    CHECK(loaded.machine == snapshot);
+    REQUIRE(fs::remove(portable.path));
+    REQUIRE(reader.load(1, loaded) == SlotResult::Saved);
+    CHECK(loaded.machine->front() == 23);
+}
+
 TEST_CASE("state slots: a new save wins over prefetch and a changed disk file is rechecked") {
     TestSlot file;
     const auto dir = file.path.parent_path();
@@ -183,7 +264,7 @@ TEST_CASE("state slots: a new save wins over prefetch and a changed disk file is
     REQUIRE(store.load(1, image) == SlotResult::Saved);
     CHECK(image.machine->front() == 12);
     fs::resize_file(file.path, 32);
-    CHECK(store.load(1, image) == SlotResult::Failed);
+    CHECK(store.load(1, image) == SlotResult::Corrupt);
     CHECK(image.machine->front() == 12);
     REQUIRE(fs::remove(file.path));
     CHECK(store.load(1, image) == SlotResult::Empty);
@@ -217,23 +298,26 @@ TEST_CASE("state file: wrong version, wrong game and invalid lengths never repla
         CHECK(output.video == original.video);
     };
     auto bad = bytes;
+    bad[0] ^= 1;
+    check_bad(bad, SlotResult::UnsupportedFormat);
+    bad = bytes;
     bad[8] = 2;
-    check_bad(bad, SlotResult::Incompatible);
+    check_bad(bad, SlotResult::UnsupportedFormat);
     bad = bytes;
     bad[23] = 0xff;  // oversized raw length
-    check_bad(bad, SlotResult::Failed);
+    check_bad(bad, SlotResult::Corrupt);
     bad = bytes;
     bad[40] ^= 1;
-    check_bad(bad, SlotResult::Failed);
+    check_bad(bad, SlotResult::Corrupt);
     bad = bytes;
     bad.back() ^= 1;
-    check_bad(bad, SlotResult::Failed);
+    check_bad(bad, SlotResult::Corrupt);
     bad = bytes;
     bad.push_back(0);
-    check_bad(bad, SlotResult::Failed);
+    check_bad(bad, SlotResult::Corrupt);
     const std::span original_bytes{bytes};
-    check_bad(original_bytes.first(bytes.size() - 1), SlotResult::Failed);
-    check_bad(original_bytes.first(8), SlotResult::Failed);
+    check_bad(original_bytes.first(bytes.size() - 1), SlotResult::Corrupt);
+    check_bad(original_bytes.first(8), SlotResult::Corrupt);
 }
 
 TEST_CASE(
@@ -294,7 +378,7 @@ TEST_CASE("state upgrade: a legacy identity is accepted only for the registered 
     SlotImage loaded = prior;
     SlotStore unregistered(dir, kIdentity);
     CHECK(unregistered.load(1, loaded) == SlotResult::Incompatible);
-    SlotStore wrong_target(dir, kIdentity ^ 1u, accepts_legacy_slot);
+    SlotStore wrong_target(dir, kIdentity ^ 1u, {}, accepts_legacy_slot);
     CHECK(wrong_target.load(1, loaded) == SlotResult::Incompatible);
     CHECK(loaded.machine == prior.machine);
     CHECK(loaded.video == prior.video);
@@ -306,7 +390,7 @@ TEST_CASE("state upgrade: a legacy identity is accepted only for the registered 
 TEST_CASE("state upgrade: prefetch and load alone never rewrite a legacy file") {
     LegacySlot file;
     const auto original = slot_file_bytes(file.path);
-    SlotStore store(file.path.parent_path(), kIdentity, accepts_legacy_slot);
+    SlotStore store(file.path.parent_path(), kIdentity, {}, accepts_legacy_slot);
     store.prefetch_current();
     SlotImage loaded, cached;
     REQUIRE(store.load(1, loaded) == SlotResult::Saved);
@@ -327,7 +411,7 @@ TEST_CASE("state upgrade: explicit conversion keeps the original and reopens wit
     const auto dir = file.path.parent_path();
     const auto original = slot_file_bytes(file.path);
     {
-        SlotStore store(dir, kIdentity, accepts_legacy_slot);
+        SlotStore store(dir, kIdentity, {}, accepts_legacy_slot);
         SlotImage loaded;
         REQUIRE(store.load(1, loaded) == SlotResult::Saved);
         REQUIRE(loaded.needs_upgrade());
@@ -345,7 +429,7 @@ TEST_CASE("state upgrade: explicit conversion keeps the original and reopens wit
         CHECK(*loaded.machine == *file.image.machine);
         CHECK(*loaded.video == *file.image.video);
     }
-    SlotStore again(dir, kIdentity, accepts_legacy_slot);
+    SlotStore again(dir, kIdentity, {}, accepts_legacy_slot);
     SlotImage loaded;
     REQUIRE(again.load(1, loaded) == SlotResult::Saved);
     CHECK_FALSE(loaded.needs_upgrade());
@@ -366,10 +450,10 @@ TEST_CASE("state upgrade: legacy file checksums still protect valid compressed s
         out.close();
         REQUIRE(out.good());
     }
-    SlotStore store(file.path.parent_path(), kIdentity, accepts_legacy_slot);
+    SlotStore store(file.path.parent_path(), kIdentity, {}, accepts_legacy_slot);
     const auto prior = make_image(17);
     SlotImage loaded = prior;
-    CHECK(store.load(1, loaded) == SlotResult::Failed);
+    CHECK(store.load(1, loaded) == SlotResult::Corrupt);
     CHECK(loaded.machine == prior.machine);
     CHECK(loaded.video == prior.video);
     CHECK_FALSE(loaded.needs_upgrade());
@@ -382,7 +466,7 @@ TEST_CASE("state upgrade: a matching backup can be reused after an interrupted c
     LegacySlot file;
     const auto original = slot_file_bytes(file.path);
     REQUIRE(fs::copy_file(file.path, file.backup));
-    SlotStore store(file.path.parent_path(), kIdentity, accepts_legacy_slot);
+    SlotStore store(file.path.parent_path(), kIdentity, {}, accepts_legacy_slot);
     SlotImage loaded;
     REQUIRE(store.load(1, loaded) == SlotResult::Saved);
     REQUIRE(store.upgrade(1, loaded));
@@ -396,7 +480,7 @@ TEST_CASE("state upgrade: an immediate manual save still preserves the pre-upgra
     LegacySlot file;
     const auto dir = file.path.parent_path();
     const auto original = slot_file_bytes(file.path);
-    SlotStore store(dir, kIdentity, accepts_legacy_slot);
+    SlotStore store(dir, kIdentity, {}, accepts_legacy_slot);
     SlotImage loaded;
     REQUIRE(store.load(1, loaded) == SlotResult::Saved);
     REQUIRE(store.upgrade(1, loaded));
@@ -408,6 +492,39 @@ TEST_CASE("state upgrade: an immediate manual save still preserves the pre-upgra
     REQUIRE(reader.load(1, loaded) == SlotResult::Saved);
     CHECK(loaded.machine->front() == 37);
     CHECK_FALSE(loaded.needs_upgrade());
+}
+
+TEST_CASE("state upgrade: a failed coalesced save does not block a later explicit save") {
+    LegacySlot file;
+    const auto dir = file.path.parent_path();
+    const auto original = slot_file_bytes(file.path);
+    REQUIRE(fs::create_directory(file.backup));
+    SlotStore store(dir, kIdentity, {}, accepts_legacy_slot);
+    SlotImage loaded;
+    REQUIRE(store.load(1, loaded) == SlotResult::Saved);
+    {
+        // Hold publication so both requests belong to the same batch.
+        WriterLock guard(dir, L"Local\\AW.SlotStore.v1.slot1.state", true);
+        REQUIRE(guard.locked);
+        REQUIRE(store.upgrade(1, loaded));
+        REQUIRE(store.save(1, make_image(73)));
+    }
+    SlotCompletion done;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    do {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        done = store.poll();
+    } while (done.result == SlotResult::None && std::chrono::steady_clock::now() < until);
+    REQUIRE(done.result == SlotResult::Failed);
+    CHECK(slot_file_bytes(file.path) == original);
+    REQUIRE(store.load(1, loaded) == SlotResult::Saved);
+    CHECK(loaded.machine->front() == 73);
+    REQUIRE(store.save(1, make_image(88)));
+    store.finish();
+    CHECK(store.poll().result == SlotResult::Saved);
+    SlotStore reader(dir, kIdentity);
+    REQUIRE(reader.load(1, loaded) == SlotResult::Saved);
+    CHECK(loaded.machine->front() == 88);
 }
 
 TEST_CASE("state upgrade: conflicting backups leave both paths untouched") {
@@ -425,7 +542,7 @@ TEST_CASE("state upgrade: conflicting backups leave both paths untouched") {
         REQUIRE(fs::create_directory(file.backup));
     }
     const auto backup = directory ? SlotBytes{} : slot_file_bytes(file.backup);
-    SlotStore store(file.path.parent_path(), kIdentity, accepts_legacy_slot);
+    SlotStore store(file.path.parent_path(), kIdentity, {}, accepts_legacy_slot);
     SlotImage loaded;
     REQUIRE(store.load(1, loaded) == SlotResult::Saved);
     REQUIRE(loaded.needs_upgrade());
@@ -439,5 +556,70 @@ TEST_CASE("state upgrade: conflicting backups leave both paths untouched") {
     } else {
         CHECK(slot_file_bytes(file.backup) == backup);
     }
+}
+
+TEST_CASE("state upgrade: old directory keeps the original and only the primary receives a copy") {
+    LegacySlot file;
+    TestSlot target;
+    const auto original = slot_file_bytes(file.path);
+    const auto dir = target.path.parent_path();
+    SlotStore store(dir, kIdentity, file.path.parent_path(), accepts_legacy_slot);
+    store.prefetch_current();
+    SlotImage loaded;
+    REQUIRE(store.load(1, loaded) == SlotResult::Saved);
+    REQUIRE(loaded.needs_upgrade());
+    CHECK_FALSE(fs::exists(target.path));
+    CHECK_FALSE(store.save(1, loaded));
+    REQUIRE(store.upgrade(1, loaded));
+    store.finish();
+    CHECK(store.poll().result == SlotResult::Upgraded);
+    CHECK(slot_file_bytes(file.path) == original);
+    CHECK_FALSE(fs::exists(file.backup));
+    CHECK_FALSE(fs::exists(dir / "slot1.state.bak"));
+    SlotStore current(dir, kIdentity);
+    REQUIRE(current.load(1, loaded) == SlotResult::Saved);
+    CHECK_FALSE(loaded.needs_upgrade());
+    CHECK(*loaded.machine == *file.image.machine);
+    CHECK(*loaded.video == *file.image.video);
+}
+
+TEST_CASE("state upgrade: a manual save from a second instance wins before backup") {
+    LegacySlot file;
+    const auto dir = file.path.parent_path();
+    SlotStore store(dir, kIdentity, {}, accepts_legacy_slot);
+    SlotImage loaded;
+    REQUIRE(store.load(1, loaded) == SlotResult::Saved);
+    REQUIRE(loaded.needs_upgrade());
+    SlotStore other(dir, kIdentity);
+    REQUIRE(other.save(1, make_image(96)));
+    other.finish();
+    const auto newer = slot_file_bytes(file.path);
+    REQUIRE(store.upgrade(1, loaded));
+    store.finish();
+    CHECK(store.poll().result == SlotResult::UpgradeFailed);
+    CHECK(slot_file_bytes(file.path) == newer);
+    CHECK_FALSE(fs::exists(file.backup));
+}
+
+TEST_CASE("state upgrade: a new primary wins over a pending old-directory import") {
+    LegacySlot file;
+    TestSlot target;
+    const auto original = slot_file_bytes(file.path);
+    const auto dir = target.path.parent_path();
+    SlotStore store(dir, kIdentity, file.path.parent_path(), accepts_legacy_slot);
+    SlotImage loaded;
+    REQUIRE(store.load(1, loaded) == SlotResult::Saved);
+    REQUIRE(loaded.needs_upgrade());
+    SlotStore other(dir, kIdentity);
+    REQUIRE(other.save(1, make_image(96)));
+    other.finish();
+    const auto newer = slot_file_bytes(target.path);
+    REQUIRE(store.upgrade(1, loaded));
+    store.finish();
+    CHECK(store.poll().result == SlotResult::UpgradeFailed);
+    CHECK(slot_file_bytes(target.path) == newer);
+    CHECK(slot_file_bytes(file.path) == original);
+    CHECK_FALSE(fs::exists(file.backup));
+    CHECK_FALSE(fs::exists(dir / "slot1.state.bak"));
 }
 }  // namespace
