@@ -1,0 +1,13 @@
+add_library(dream_host STATIC startup.cpp)
+target_include_directories(dream_host PUBLIC "${DREAM_ROOT}/framework")
+target_link_libraries(dream_host PUBLIC dream::log PRIVATE dream::toml)
+dream_target_defaults(dream_host)
+add_library(dream::host ALIAS dream_host)
+
+if(DREAM_BUILD_TESTS)
+  add_executable(dream_host_tests tests/test_startup.cpp "${DREAM_ROOT}/framework/runtime/tests/test_main.cpp")
+  target_include_directories(dream_host_tests SYSTEM PRIVATE "${DREAM_ROOT}/third_party/doctest")
+  target_link_libraries(dream_host_tests PRIVATE dream::host)
+  dream_target_defaults(dream_host_tests)
+  add_test(NAME host.startup COMMAND dream_host_tests)
+endif()
