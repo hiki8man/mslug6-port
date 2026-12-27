@@ -23,6 +23,9 @@
 #ifdef DREAM_DEV_INTERPRETER
 #include "boot/discovery_log.h"
 #endif
+#ifdef DREAM_RUNTIME_INTERPRETER
+#include "boot/fallback_report.h"
+#endif
 #include "boot/session.h"
 #ifdef DREAM_WITH_RENDERER
 #include "boot/window_run.h"
@@ -111,11 +114,13 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
                        session.rtc_seconds.has_value()))
         return 2;
 
-    if (!dream::sh4::find_function(cfg.entry)) {
+#ifndef DREAM_RUNTIME_INTERPRETER
+    if (!dream::sh4::find_function(cfg.entry, &machine.sys.memory)) {
         DREAM_LOG_ERROR(CPU, "No translated entry at 0x%08x", cfg.entry);
         std::fprintf(stderr, "no translated function at entry 0x%08x\n", cfg.entry);
         return 2;
     }
+#endif
 
 #ifdef DREAM_DEV_INTERPRETER
     DiscoveryLog discovery;
@@ -126,6 +131,10 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
         discovery.attach(machine.sys, game, profile, machine.bytes.size(), session.prior_frames,
                          location);
     }
+#endif
+#ifdef DREAM_RUNTIME_INTERPRETER
+    FallbackReport fallback;
+    fallback.attach(machine.sys, profile, machine.bytes);
 #endif
     GuestRun guest;
 #ifdef DREAM_WITH_RENDERER

@@ -407,10 +407,10 @@ TEST_CASE("system: TRAPA enters the general exception vector with TRA and EXPEVT
     CHECK(sys.traps_taken == 1);
     CHECK(sh4::read_sr(c) == 0x40000000u);
     CHECK(c.pc == 0x8C010100u);  // SPC restored by RTE
-    // An untranslated target is logged; with the dev interpreter it is executed from memory, in
-    // the release configuration it is fatal (ADR 2).
+    // An untranslated target is logged; runtime fallback executes from RAM when enabled.
+    // Strict builds raise an error instead.
     c.pr = 0x8C010200u;
-#ifdef DREAM_DEV_INTERPRETER
+#ifdef DREAM_RUNTIME_INTERPRETER
     sys.memory.write16(0x8C123456u, 0x000Bu);  // rts
     sys.memory.write16(0x8C123458u, 0x0009u);  // nop
     sh4::call_indirect(c, sys.memory, 0x8C123456u);

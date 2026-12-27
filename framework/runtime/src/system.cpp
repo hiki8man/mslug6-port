@@ -9,7 +9,7 @@
 #include "dream/runtime/hle/bios.h"
 #include "dream/runtime/sh4/dispatch.h"
 #include "dream/runtime/sh4/ops.h"
-#ifdef DREAM_DEV_INTERPRETER
+#ifdef DREAM_RUNTIME_INTERPRETER
 #include "dream/runtime/devinterp/interpreter.h"
 #endif
 
@@ -267,31 +267,41 @@ void System::on_rte(sh4::Ctx& c, ::dream::Memory& m) {
 
 namespace {
 
-void record_miss(System& sys, std::uint32_t target, std::uint32_t from,
-                 [[maybe_unused]] bool resume) {
-    sys.untranslated.record(target, 4, false);
+void record_miss(System& sys, std::uint32_t target, std::uint32_t from, bool resume) {
+    sys.untranslated.record(target, resume ? System::kMissingResume : System::kMissingCall, false);
     if (sys.untranslated_sites.size() < 32)
         sys.untranslated_sites.emplace_back(target, from);
-#ifdef DREAM_DEV_INTERPRETER
+#ifdef DREAM_RUNTIME_INTERPRETER
     if (sys.on_translation_miss)
         sys.on_translation_miss(target, from, resume);
 #endif
 }
 
-#ifdef DREAM_DEV_INTERPRETER
-void run_fallback(System& sys, sh4::Ctx& c, Memory& m, std::uint32_t return_to) {
+#ifdef DREAM_RUNTIME_INTERPRETER
+void run_fallback(System& sys, sh4::Ctx& c, Memory& m, std::uint32_t return_to, bool resume) {
     // A scheduler switch can unwind this call before the interpreted function returns.
     // Keep diagnostics for the work already done even in that case.
     struct Counters {
         System& system;
+        std::uint32_t entry;
+        bool resume;
         devinterp::Stats stats{};
         ~Counters() {
             system.interpreter_runs += stats.runs;
             system.interpreted_instructions += stats.instructions;
             system.interpreter_native_calls += stats.native_calls;
+            if (system.on_fallback_complete) {
+                try {
+                    system.on_fallback_complete(entry, resume, stats.instructions);
+                } catch (...) {
+                    // A diagnostic sink must not mask a guest fault or a scheduler unwind.
+                }
+            }
         }
-    } counters{sys};
+    } counters{sys, c.pc, resume};
     devinterp::Options opt;
+    opt.main_ram_only = true;
+    opt.resume_dispatch = resume;
     opt.missing_call = [&sys](std::uint32_t target, std::uint32_t from) {
         record_miss(sys, target, from, false);
     };
@@ -303,9 +313,9 @@ void run_fallback(System& sys, sh4::Ctx& c, Memory& m, std::uint32_t return_to) 
 
 void System::on_untranslated(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t target) {
     record_miss(*this, target, c.pc, false);
-#ifdef DREAM_DEV_INTERPRETER
+#ifdef DREAM_RUNTIME_INTERPRETER
     c.pc = target;
-    run_fallback(*this, c, m, c.pr);
+    run_fallback(*this, c, m, c.pr, false);
 #else
     (void)m;
     char buf[96];
@@ -316,10 +326,10 @@ void System::on_untranslated(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t targ
 
 void System::on_resume(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
     record_miss(*this, pc, c.pc, true);
-#ifdef DREAM_DEV_INTERPRETER
+#ifdef DREAM_RUNTIME_INTERPRETER
     // There is no caller to return to after a non-local resume.
     c.pc = pc;
-    run_fallback(*this, c, m, 0xFFFFFFFFu);
+    run_fallback(*this, c, m, 0xFFFFFFFFu, true);
 #else
     (void)m;
     char buf[96];

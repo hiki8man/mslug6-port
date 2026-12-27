@@ -41,7 +41,7 @@ TEST_CASE("overlay: one address dispatches to the translation whose code is in R
     m.write16(0x8C0F0000u, 0x000B);  // rts
     m.write16(0x8C0F0002u, 0x0009);  // nop
     sys.ctx.pr = 0x8C0F0100u;
-#ifdef DREAM_DEV_INTERPRETER
+#ifdef DREAM_RUNTIME_INTERPRETER
     sh4::call_indirect(sys.ctx, m, 0x8C0F0000u);
 #else
     CHECK_THROWS_AS(sh4::call_indirect(sys.ctx, m, 0x8C0F0000u), UntranslatedCall);

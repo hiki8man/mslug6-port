@@ -102,12 +102,14 @@ void print_usage(const char* argv0, std::FILE* out) {
         "  --write-log-range F:N  which window: N stores from the Fth\n"
         "  --mask-segment         ignore pointer segment bits when hashing and logging\n"
         "\n"
+#ifdef DREAM_DEV_INTERPRETER
         "Development build only:\n"
         "  --coverage FILE        record SH-4 block and transfer coverage\n"
         "  --interpret            run everything through the interpreter\n"
         "  --replay               check each translated call against the interpreter\n"
         "  --replay-self-check    check the replay harness against itself\n"
         "  --replay-only ADDR     restrict the replay check to one function\n"
+#endif
         "  --validation           enable graphics API validation\n"
         "  --framebuffer-writeback  write rendered frames back into video memory\n",
         argv0, drivers.c_str());
@@ -136,8 +138,10 @@ ParseResult parse_boot_args(int argc, char** argv, BootOptions& opt) {
             opt.sample_file = argv[++i];
         else if (!std::strcmp(argv[i], "--sample") && i + 1 < argc)
             opt.sample_every = std::strtoull(argv[++i], nullptr, 0);
+#ifdef DREAM_DEV_INTERPRETER
         else if (!std::strcmp(argv[i], "--interpret"))
             opt.interpret_all = true;
+#endif
         else if (!std::strcmp(argv[i], "--wav") && i + 1 < argc)
             opt.wav = argv[++i];
         else if (!std::strcmp(argv[i], "--dump-aram") && i + 1 < argc)
@@ -254,12 +258,14 @@ ParseResult parse_boot_args(int argc, char** argv, BootOptions& opt) {
             opt.audio = true;
         else if (!std::strcmp(argv[i], "--no-audio"))
             opt.no_audio = true;
+#ifdef DREAM_DEV_INTERPRETER
         else if (!std::strcmp(argv[i], "--replay"))
             opt.replay_all = true;
         else if (!std::strcmp(argv[i], "--replay-self-check"))
             opt.replay_self_check = true;
         else if (!std::strcmp(argv[i], "--replay-only") && i + 1 < argc)
             opt.replay_only = argv[++i];
+#endif
         else if (!std::strcmp(argv[i], "--write-log-range") && i + 1 < argc) {
             const char* spec = argv[++i];
             opt.log_from = std::strtoull(spec, nullptr, 0);

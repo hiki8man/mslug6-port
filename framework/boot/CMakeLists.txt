@@ -11,6 +11,9 @@ add_library(dream_boot STATIC
   boot_profile.cpp
 )
 target_link_libraries(dream_boot PUBLIC dream::aw dream::patches PRIVATE dream::translator dream::rom)
+if(DREAM_RUNTIME_INTERPRETER)
+  target_sources(dream_boot PRIVATE fallback_report.cpp)
+endif()
 find_package(Threads REQUIRED)
 add_library(dream_slot_store STATIC slot_store.cpp)
 target_include_directories(dream_slot_store PUBLIC ${DREAM_ROOT}/framework)
@@ -65,6 +68,17 @@ if(DREAM_BUILD_TESTS)
   target_link_libraries(dream_video_queue_tests PRIVATE dream_video_queue dream_slot_store dream_sequence)
   dream_target_defaults(dream_video_queue_tests)
   add_test(NAME boot.video_queue COMMAND dream_video_queue_tests)
+
+  if(DREAM_RUNTIME_INTERPRETER)
+    add_executable(dream_fallback_tests tests/test_fallback_report.cpp fallback_report.cpp
+      boot_diagnostics.cpp
+      ${DREAM_ROOT}/framework/runtime/tests/test_main.cpp)
+    target_include_directories(dream_fallback_tests PRIVATE ${DREAM_ROOT}/framework)
+    target_include_directories(dream_fallback_tests SYSTEM PRIVATE ${DREAM_ROOT}/third_party/doctest)
+    target_link_libraries(dream_fallback_tests PRIVATE dream::runtime dream::translator)
+    dream_target_defaults(dream_fallback_tests)
+    add_test(NAME boot.fallback COMMAND dream_fallback_tests)
+  endif()
 
   if(DREAM_DEV_INTERPRETER)
     add_executable(dream_discovery_tests tests/test_discovery_log.cpp

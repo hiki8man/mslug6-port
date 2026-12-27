@@ -1,6 +1,7 @@
 #include <cstring>
 
 #include "dream/runtime/fenv.h"
+#include "dream/runtime/sh4/ops.h"
 
 #include "doctest.h"
 
@@ -62,4 +63,24 @@ TEST_CASE("current() reads back what apply() set") {
     apply(Mode{Rounding::Nearest, false});
     CHECK(current() == Mode{Rounding::Nearest, false});
     reset_host();
+}
+
+TEST_CASE("SH4 FMAC keeps cancellation bits and rounds a near tie only once") {
+    using namespace dream::fenv;
+    using dream::sh4::fmac;
+    volatile float x = 0x1.001p0f;  // x*x = 1 + 2^-11 + 2^-24, a binary32 midpoint
+    volatile float tiny = 0x1p-70f;
+    apply(Mode{Rounding::Nearest, false});
+    const auto cancel = bits(fmac(x, x, -0x1.002p0f));
+    const auto high = bits(fmac(x, x, tiny));
+    const auto low = bits(fmac(x, x, -tiny));
+    const auto negative = bits(fmac(-x, x, -tiny));
+    apply(Mode{Rounding::TowardZero, false});
+    const auto truncate = bits(fmac(x, x, tiny));
+    reset_host();
+    CHECK(cancel == bits(0x1p-24f));
+    CHECK(high == 0x3f801001u);
+    CHECK(low == 0x3f801000u);
+    CHECK(negative == 0xbf801001u);
+    CHECK(truncate == 0x3f801000u);
 }

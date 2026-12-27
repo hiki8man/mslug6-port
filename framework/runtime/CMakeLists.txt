@@ -39,11 +39,15 @@ if(DREAM_NETPLAY)
 endif()
 add_library(dream::runtime ALIAS dream_runtime)
 
-# WP2.7 / ADR 2: the interpreter fallback exists only in the development configuration. It reuses
-# the translator's decoder; the release runtime never links it.
-if(DREAM_DEV_INTERPRETER)
-  target_sources(dream_runtime PRIVATE src/devinterp/interpreter.cpp src/devinterp/replay.cpp)
+# Runtime fallback uses the same decoder as the translator. Replay and tracing are opt-in.
+if(DREAM_RUNTIME_INTERPRETER)
+  target_compile_definitions(dream_runtime PUBLIC DREAM_RUNTIME_INTERPRETER=1)
+  target_sources(dream_runtime PRIVATE src/devinterp/interpreter.cpp)
   target_link_libraries(dream_runtime PRIVATE dream::sh4dec)
+endif()
+if(DREAM_DEV_INTERPRETER)
+  target_compile_definitions(dream_runtime PUBLIC DREAM_DEV_INTERPRETER=1)
+  target_sources(dream_runtime PRIVATE src/devinterp/replay.cpp)
 endif()
 
 if(DREAM_BUILD_TESTS)

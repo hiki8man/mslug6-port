@@ -13,7 +13,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(DREAM_DEV_INTERPRETER
-  "Build the development-only SH-4 interpreter fallback. Never enabled in release builds." OFF)
+  "Build SH-4 developer tracing and replay tools (also enables runtime fallback)." OFF)
 option(DREAM_BUILD_TESTS "Build unit tests and register them with CTest" ON)
 option(DREAM_WERROR "Treat warnings as errors in project targets" ON)
 option(DREAM_RENDERER
@@ -39,6 +39,10 @@ if(WIN32 AND MSVC AND MSVC_CXX_ARCHITECTURE_ID MATCHES "^(x64|X86)$" AND DREAM_R
   set(_netplay_default ON)
 endif()
 option(DREAM_NETPLAY "Build rollback diagnostics and P2P play for supported games" ${_netplay_default})
+option(DREAM_RUNTIME_INTERPRETER "Interpret missing SH-4 calls and resumptions" OFF)
+if(DREAM_DEV_INTERPRETER)
+  set(DREAM_RUNTIME_INTERPRETER ON)
+endif()
 if(DREAM_NETPLAY AND (NOT WIN32 OR NOT MSVC OR NOT MSVC_CXX_ARCHITECTURE_ID MATCHES "^(x64|X86)$"))
   message(FATAL_ERROR "DREAM_NETPLAY requires Windows x64 or x86 MSVC")
 endif()
@@ -88,6 +92,6 @@ if(DREAM_BUILD_TESTS)
   add_subdirectory(tests)
 endif()
 
-message(STATUS "aw-recomp ${PROJECT_VERSION}: dev interpreter ${DREAM_DEV_INTERPRETER}, "
+message(STATUS "aw-recomp ${PROJECT_VERSION}: runtime interpreter ${DREAM_RUNTIME_INTERPRETER}, dev tools ${DREAM_DEV_INTERPRETER}, "
                "tests ${DREAM_BUILD_TESTS}, renderer ${DREAM_RENDERER}, "
                "host ${CMAKE_SYSTEM_NAME}/${CMAKE_SYSTEM_PROCESSOR}")

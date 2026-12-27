@@ -8,6 +8,7 @@
 
 #include "dream/runtime/sh4/abi.h"
 #include "dream/runtime/sh4/ops.h"
+#include "dream/runtime/system.h"
 #include "dream/translator/sh4/decoder.h"
 
 // Every case below is the run-time form of the statement translator/src/emit/emit.cpp emits for the
@@ -34,6 +35,7 @@ inline std::uint32_t sx16(std::uint16_t v) noexcept {
     return u32(static_cast<std::int16_t>(v));
 }
 
+#ifdef DREAM_DEV_INTERPRETER
 // DREAM_DEVINTERP_TRACE=N prints the first N interpreted instructions (pc, word, disassembly, a
 // few registers) to stderr: the tool for seeing what run-time-generated code actually did.
 std::uint64_t trace_budget() {
@@ -43,6 +45,8 @@ std::uint64_t trace_budget() {
     }();
     return budget;
 }
+
+#endif
 
 inline bool native_ok_for(const Options& opt, std::uint32_t t) noexcept {
     return opt.call_translated || (t >= opt.native_lo && t < opt.native_hi);
@@ -55,8 +59,18 @@ struct Machine {
     Stats& st;
     const std::uint32_t return_to;
 
+    void check_pc(std::uint32_t pc) const {
+        if (opt.main_ram_only && ((pc & 1u) || !Memory::is_fast_ram(pc))) {
+            char msg[100];
+            std::snprintf(msg, sizeof msg, "invalid SH-4 fallback fetch at 0x%08x", pc);
+            throw UntranslatedCall(pc, c.pc, msg);
+        }
+    }
+
     Instr fetch(std::uint32_t pc) {
+        check_pc(pc);
         const Instr ins = sh4::decode(m.read16(pc));
+#ifdef DREAM_DEV_INTERPRETER
         if (m.observer)
             m.observer->code(pc, pc + 2, true);
         if (st.instructions < trace_budget())
@@ -65,6 +79,7 @@ struct Machine {
                          "ssr=%08x\n",
                          pc, ins.raw, sh4::format(ins, pc).c_str(), c.r[0], c.r[15], c.pr,
                          sh4::read_sr(c), c.spc, c.ssr);
+#endif
         return ins;
     }
 
@@ -860,6 +875,16 @@ Stop run(Ctx& c, ::dream::Memory& m, std::uint32_t return_to, const Options& opt
     Stats& st = stats ? *stats : local;
     ++st.runs;
     Machine mc{c, m, opt, st, return_to};
+    mc.check_pc(c.pc);
+    std::uint64_t nested = 0;
+    auto returned = [&](std::uint32_t target) {
+        if (!opt.resume_dispatch)
+            return target == return_to;
+        if (!nested)
+            return true;
+        --nested;
+        return false;
+    };
     mc.poll();  // a translated function polls at entry; so does an interpreted one
     // Calls translated code; true when it ended in a non-local return that redirected c.pc.
     auto native = [&](sh4::GuestFn fn) -> bool {
@@ -877,6 +902,7 @@ Stop run(Ctx& c, ::dream::Memory& m, std::uint32_t return_to, const Options& opt
         if (opt.max_instructions && st.instructions >= opt.max_instructions)
             return Stop::StepLimit;
         const std::uint32_t pc = c.pc;
+#ifdef DREAM_DEV_INTERPRETER
         // DREAM_TRACE_GUEST=addr[:addr...]: name every call into one of the listed guest entry
         // points with its arguments and return address. A library routine that a title spins on
         // is otherwise a black box.
@@ -908,6 +934,7 @@ Stop run(Ctx& c, ::dream::Memory& m, std::uint32_t return_to, const Options& opt
                 }
             }
         }
+#endif
         const Instr ins = mc.fetch(pc);
         ++st.instructions;
         c.cycles += 1;
@@ -921,7 +948,7 @@ Stop run(Ctx& c, ::dream::Memory& m, std::uint32_t return_to, const Options& opt
                     continue;
                 }
                 c.cycles += 1;
-                if (t == return_to)
+                if (!opt.resume_dispatch && t == return_to)
                     return Stop::Returned;
                 c.pc = t;
                 if (t <= pc)
@@ -987,6 +1014,7 @@ Stop run(Ctx& c, ::dream::Memory& m, std::uint32_t return_to, const Options& opt
         if (sh4::has_delay_slot(slot.op) || slot.op == Op::BT || slot.op == Op::BF)
             sh4::unimplemented(c, slot.raw, pc + 2);  // illegal slot instruction, as the emitter
         mc.exec(pc + 2, slot);
+#ifdef DREAM_DEV_INTERPRETER
         if (m.observer) {
             if (ins.op == Op::JSR || ins.op == Op::BSRF)
                 m.observer->transfer(pc, t, 'c');
@@ -998,6 +1026,7 @@ Stop run(Ctx& c, ::dream::Memory& m, std::uint32_t return_to, const Options& opt
                 m.observer->transfer(pc, c.spc, 'e');
         }
 
+#endif
         if (flow == Flow::Rte) {
             // rte() restores SR from SSR and sets PC = SPC through the runtime hook. Whether that
             // ends this run depends on why the code is executing: inside a delivered exception the
@@ -1020,7 +1049,7 @@ Stop run(Ctx& c, ::dream::Memory& m, std::uint32_t return_to, const Options& opt
                 // An RTE used as a jump is not a return through PR: it goes to SPC even when SPC
                 // happens to equal the caller's return address (both zero in an uninitialised
                 // context, where "returning" would hide the real fault of executing address 0).
-                if (t == return_to && ins.op != Op::RTE)
+                if (!opt.resume_dispatch && t == return_to && ins.op != Op::RTE)
                     return Stop::Returned;
                 const bool computed = ins.op == Op::JMP || ins.op == Op::BRAF || ins.op == Op::RTE;
                 if (computed && native_ok_for(opt, t)) {
@@ -1033,7 +1062,7 @@ Stop run(Ctx& c, ::dream::Memory& m, std::uint32_t return_to, const Options& opt
                             mc.poll();
                             break;
                         }
-                        if (c.pr == return_to)
+                        if (returned(c.pr))
                             return Stop::Returned;
                         c.pc = c.pr;
                         mc.poll();
@@ -1056,13 +1085,15 @@ Stop run(Ctx& c, ::dream::Memory& m, std::uint32_t return_to, const Options& opt
                         break;
                     }
                 }
+                if (opt.resume_dispatch)
+                    ++nested;
                 if (opt.missing_call)
                     opt.missing_call(t, pc);
                 c.pc = t;  // interpret the callee; its RTS comes back through PR
                 break;
             case Flow::Ret:
                 sh4::trace_return(c, m, pc);
-                if (t == return_to)
+                if (returned(t))
                     return Stop::Returned;
                 c.pc = t;
                 mc.poll();

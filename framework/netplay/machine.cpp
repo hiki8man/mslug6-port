@@ -11,6 +11,9 @@
 #include "boot/boot.h"
 #include "boot/boot_debug.h"
 #include "boot/boot_machine.h"
+#ifdef DREAM_RUNTIME_INTERPRETER
+#include "boot/fallback_report.h"
+#endif
 #include "boot/guest_run.h"
 #include "boot/memory_slot.h"
 #include "netplay/session_profile.h"
@@ -76,6 +79,9 @@ struct Machine::Impl {
     boot::Patches& patches;
     std::unique_ptr<aw::Machine> board;
     boot::BootMachine machine;
+#ifdef DREAM_RUNTIME_INTERPRETER
+    boot::FallbackReport fallback;
+#endif
     boot::GuestRun guest;
     boot::BootOptions options;
     decltype(machine.replayed) input_log;
@@ -217,6 +223,9 @@ void Machine::start(const Boot& args, std::span<const BootInput> prefix) {
         p.game.set_native(true);
     if (!p.machine.init(p.options, cfg, p.patches, p.game, p.board, std::nullopt, 0))
         throw std::runtime_error("board initialization failed");
+#ifdef DREAM_RUNTIME_INTERPRETER
+    p.fallback.attach(p.machine.sys, p.profile, p.machine.bytes, true);
+#endif
     const auto* skip = std::getenv("DREAM_SPIN_SKIP");
     p.machine.sys.memory.spin_skip = skip ? std::string_view(skip) != "0" : p.options.spin_skip;
     if (p.adapter.set_rules)

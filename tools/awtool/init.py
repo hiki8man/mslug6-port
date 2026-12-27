@@ -1,4 +1,6 @@
 """Initialize one game per checkout without placing any chip data under game/."""
+from __future__ import annotations
+
 import json
 from pathlib import Path
 

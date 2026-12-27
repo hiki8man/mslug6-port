@@ -3,11 +3,17 @@
 Keep this module independent of the NumPy-based offline cipher. Building the
 framework or checking a manifest must work without a local cartridge dump.
 """
+from __future__ import annotations
+
 from contextlib import nullcontext
 import hashlib
 from pathlib import Path
 import re
-import tomllib
+import sys
+try:
+    import tomllib
+except ImportError:  # Python 3.8–3.10 on the developer machine
+    import tomli as tomllib
 import zipfile
 import zlib
 
@@ -229,7 +235,9 @@ def read_chip(chip, item, archive):
     crc = zlib.crc32(raw)
     if "crc32" in chip and crc != chip["crc32"]:
         raise ValueError(f"{name}: expected CRC32 {chip['crc32']:08x}")
-    if "sha1" in chip and hashlib.sha1(raw, usedforsecurity=False).hexdigest() != chip["sha1"]:
+    # Python 3.8 lacks the usedforsecurity keyword. This is a catalog checksum.
+    opts = {"usedforsecurity": False} if sys.version_info >= (3, 9) else {}
+    if "sha1" in chip and hashlib.sha1(raw, **opts).hexdigest() != chip["sha1"]:
         raise ValueError(f"{name}: SHA1 mismatch")
     return dict(chip, size=size, crc32=crc), raw
 

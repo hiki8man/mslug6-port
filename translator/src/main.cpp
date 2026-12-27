@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "dream/translator/analysis/discover.h"
+#include "dream/translator/config/candidates.h"
 #include "dream/translator/config/game_config.h"
 #include "dream/translator/config/symbols.h"
 #include "dream/translator/emit.h"
@@ -40,7 +41,7 @@ int usage(int code) {
                  "  dream-translate symbols --ghidra functions.json --out symbols.tsv "
                  "[--keep-conflicts]\n"
                  "  dream-translate game --config game/game.toml --out-dir DIR [--no-fold] "
-                 "[--trace] [--no-irq]\n",
+                 "[--trace] [--no-irq] [--candidates FILE]\n",
                  dream::translator::version().data());
     return code;
 }
@@ -519,13 +520,15 @@ bool load_hle_defs(const std::string& path, std::map<std::uint32_t, std::string>
 }
 
 int cmd_game(int argc, char** argv) {
-    std::string config, out_dir, hle_defs;
+    std::string config, out_dir, hle_defs, candidates;
     dream::translator::EmitOptions opt;
     for (int i = 2; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--config") && i + 1 < argc)
             config = argv[++i];
         else if (!std::strcmp(argv[i], "--out-dir") && i + 1 < argc)
             out_dir = argv[++i];
+        else if (!std::strcmp(argv[i], "--candidates") && i + 1 < argc)
+            candidates = argv[++i];
         else if (!std::strcmp(argv[i], "--hle-defs") && i + 1 < argc)
             hle_defs = argv[++i];
         else if (!std::strcmp(argv[i], "--hle-namespace") && i + 1 < argc)
@@ -569,6 +572,11 @@ int cmd_game(int argc, char** argv) {
     std::filesystem::create_directories(out_dir);
     std::vector<std::uint32_t> seeds{to_link_space(cfg, cfg.entry)};
     for (std::uint32_t a : cfg.extra_functions) seeds.push_back(to_link_space(cfg, a));
+    if (!candidates.empty() && !dream::translator::diagnostics::append_candidates(
+                                   candidates, cfg, img.bytes, seeds, err)) {
+        std::fprintf(stderr, "cannot import fallback candidates: %s\n", err.c_str());
+        return 2;
+    }
     int rc = translate_view(cfg, img, seeds, cfg.id, out_dir, opt, cfg.symbols ? &syms : nullptr);
     // Relocated copies: the same bytes viewed at the address they execute from. A destination
     // that appears more than once (overlays) numbers its later units _2, _3, ...; the game's

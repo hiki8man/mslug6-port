@@ -81,14 +81,19 @@ public:
     bool advancing_for_device = false;  // re-entrancy guard for the device-access clock advance
     std::vector<std::uint32_t> frame_pcs, frame_sps;
     std::vector<std::array<std::uint32_t, 4>> first_switches;  // from pc, from r15, to pc, to r15
-    // (target, call site) of the first untranslated calls, for the launcher report.
+    // (target, source PC) of the first untranslated transfers, for the launcher report.
     std::vector<std::pair<std::uint32_t, std::uint32_t>> untranslated_sites;
-    mem::FaultLog untranslated;  // call targets with no translation (size field = 4, write = 0)
-#ifdef DREAM_DEV_INTERPRETER
+    // FaultLog's size field distinguishes calls from continuations at the same PC.
+    // Keep the legacy call tag. Only calls are discovery seeds.
+    static constexpr unsigned kMissingCall = 4, kMissingResume = 2;
+    mem::FaultLog untranslated;
+#ifdef DREAM_RUNTIME_INTERPRETER
     // Host diagnostics only. Called before interpreting a missing call or continuation.
     std::function<void(std::uint32_t target, std::uint32_t from, bool resume)> on_translation_miss;
+    std::function<void(std::uint32_t target, bool resume, std::uint64_t instructions)>
+        on_fallback_complete;
 #endif
-    // Dev interpreter (DREAM_DEV_INTERPRETER only; zero otherwise)
+    // Runtime fallback (DREAM_RUNTIME_INTERPRETER only; zero otherwise)
     std::uint64_t interpreter_runs = 0, interpreted_instructions = 0, interpreter_native_calls = 0;
 
 private:

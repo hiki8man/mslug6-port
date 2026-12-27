@@ -236,30 +236,20 @@ std::string report_text(dream::System& sys, dream::hle::Bios& bios, const dream:
     std::snprintf(buf, sizeof buf, "untranslated call targets: %llu\n",
                   static_cast<unsigned long long>(sys.untranslated.total()));
     s += buf;
+    if (sys.untranslated.total())
+        s += "  untranslated transfers (r4 = call, r2 = resume)\n";
     s += sys.untranslated.format();
     for (const auto& [target, from] : sys.untranslated_sites) {
-        std::snprintf(buf, sizeof buf, "  0x%08x called from 0x%08x\n", target, from);
+        std::snprintf(buf, sizeof buf, "  0x%08x from 0x%08x\n", target, from);
         s += buf;
     }
     for (const auto& rec : sys.untranslated.records()) {
-        const std::uint32_t phys = rec.addr & 0x1FFFFFFFu;
-        if ((phys & 0x1C000000u) != 0x0C000000u)
+        if (rec.size != System::kMissingCall || !Memory::is_fast_ram(rec.addr) || (rec.addr & 1u))
             continue;
-        const std::uint8_t* ram = sys.memory.ram() + (phys & (dream::mem::DcMemory::kRamSize - 1));
-        std::size_t best_len = 0, best_off = 0;
-        for (std::size_t off = 0; off + 32 <= image.size(); off += 2) {
-            if (std::memcmp(image.data() + off, ram, 32) != 0)
-                continue;
-            std::size_t len = 32;
-            while (off + len < image.size() &&
-                   ram + len < sys.memory.ram() + dream::mem::DcMemory::kRamSize &&
-                   image[off + len] == static_cast<char>(ram[len]))
-                ++len;
-            if (len > best_len) {
-                best_len = len;
-                best_off = off;
-            }
-        }
+        constexpr auto ram_size = mem::DcMemory::kRamSize;
+        const auto offset = rec.addr & (ram_size - 1u);
+        const auto [best_off, best_len] =
+            match_image(image, std::span(sys.memory.ram(), ram_size).subspan(offset));
         if (best_len) {
             const auto found_at = static_cast<std::uint32_t>(image_base + best_off);
             if (found_at == image_address(rec.addr, image_base))
@@ -286,6 +276,8 @@ std::string suggest_entries(dream::System& sys, std::uint32_t image_base, std::s
                             const std::vector<std::uint32_t>& known) {
     std::map<std::uint32_t, std::uint64_t> misses;
     for (const auto& rec : sys.untranslated.records()) {
+        if (rec.size != System::kMissingCall)
+            continue;
         if (auto link = discovery_entry(rec.addr, image_base, image_size, known))
             misses[*link] += rec.count;
     }

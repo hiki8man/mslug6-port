@@ -1,4 +1,4 @@
-// WP2.7: the dev interpreter as the function-table miss handler, and the release configuration's
+// WP2.7: the runtime interpreter as the function-table miss handler, and the strict configuration's
 // fault instead. Guest code is hand-assembled into RAM; addresses are chosen so nothing here
 // collides with the translated stand-ins other tests register.
 #include <initializer_list>
@@ -7,7 +7,7 @@
 #include "dream/runtime/system.h"
 
 #include "doctest.h"
-#ifdef DREAM_DEV_INTERPRETER
+#ifdef DREAM_RUNTIME_INTERPRETER
 #include "dream/runtime/devinterp/interpreter.h"
 #endif
 
@@ -15,7 +15,7 @@ using namespace dream;
 
 namespace {
 
-#ifdef DREAM_DEV_INTERPRETER
+#ifdef DREAM_RUNTIME_INTERPRETER
 void put(Memory& m, std::uint32_t at, std::initializer_list<std::uint16_t> words) {
     for (std::uint16_t w : words) {
         m.write16(at, w);
@@ -44,7 +44,7 @@ struct Registrar {
 
 }  // namespace
 
-#ifdef DREAM_DEV_INTERPRETER
+#ifdef DREAM_RUNTIME_INTERPRETER
 
 TEST_CASE(
     "devinterp: an untranslated callee runs from memory and returns to the translated caller") {
@@ -136,6 +136,54 @@ TEST_CASE("devinterp: an untranslated interrupt handler runs in bank 1 and its R
     CHECK(c.r[2] == 0x2222u);                        // bank 0 restored by RTE
     CHECK(sh4::read_sr(c) == 0x40000000u);
     CHECK(sys.nesting == 0);
+    sh4::set_hooks(nullptr);
+}
+
+TEST_CASE("fallback: a resumed call returns through the dispatcher after a nested miss") {
+    System sys;
+    sys.install();
+    auto& c = sys.ctx;
+    sh4::write_sr(c, 0x700000F0u);
+    c.r[15] = 0x8C00F400u;
+    c.r[2] = 0x8C020100u;
+    c.pr = 0x8C030100u;
+    put(sys.memory, 0x8C020000u, {0x4F22u, 0x420Bu, 0x0009u, 0x4F26u, 0x000Bu, 0x7001u});
+    put(sys.memory, 0x8C020100u, {0x000Bu, 0xE02Au});
+    unsigned completed = 0;
+    sys.on_fallback_complete = [&](std::uint32_t addr, bool resume, std::uint64_t count) {
+        CHECK(addr == 0x8C020000u);
+        CHECK(resume);
+        CHECK(count == 8);
+        ++completed;
+    };
+    sh4::run_guest(c, sys.memory, [](sh4::Ctx& ctx, Memory& m) {
+        sh4::nonlocal_return(ctx, m, 0x8C020000u);
+    });
+    CHECK(c.r[0] == 43);
+    CHECK(completed == 1);
+    CHECK(sys.untranslated.total() == 2);
+    sh4::set_hooks(nullptr);
+}
+
+TEST_CASE("fallback: only aligned main RAM may be fetched, including delay slots and jumps") {
+    System sys;
+    sys.install();
+    auto& c = sys.ctx;
+    c.pr = 0x8C010100u;
+    for (auto addr : {0x8C010011u, 0u, 0xA05F6900u, 0xE0000000u, 0xFFFFFFFFu})
+        CHECK_THROWS_AS(sys.on_untranslated(c, sys.memory, addr), UntranslatedCall);
+    CHECK(sys.interpreted_instructions == 0);
+    put(sys.memory, 0x8C020000u, {0x000Bu, 0xE04Du});
+    for (auto addr : {0x8C020000u, 0xAC020000u, 0x0C020000u}) {
+        c.r[0] = 0;
+        sys.on_untranslated(c, sys.memory, addr);
+        CHECK(c.r[0] == 77);
+    }
+    put(sys.memory, 0x8C020000u, {0x422Bu, 0x0009u});  // jmp @r2
+    c.r[2] = 0xA05F6900u;
+    CHECK_THROWS_AS(sys.on_untranslated(c, sys.memory, 0x8C020000u), UntranslatedCall);
+    sys.memory.write16(0x8FFFFFFEu, 0x000Bu);  // rts, delay slot outside RAM
+    CHECK_THROWS_AS(sys.on_resume(c, sys.memory, 0x8FFFFFFEu), UntranslatedCall);
     sh4::set_hooks(nullptr);
 }
 

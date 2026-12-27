@@ -1,12 +1,4 @@
-// Development-time SH-4 interpreter (WP2.7, ADR 2). Compiled only under DREAM_DEV_INTERPRETER and
-// reached from System::on_untranslated: when emitted code transfers control to an address with no
-// translation, the interpreter executes guest code from memory until control comes back to the
-// caller, calling any *translated* function it meets natively on the way. Release builds compile
-// this out and the miss becomes a fault (docs/runtime-devinterp.md).
-//
-// Semantics are the emitter's, executed at run time: the same decoder, the same ops.h helpers, the
-// same delay-slot ordering, so translated and interpreted code cannot disagree. The golden replay
-// test runs every captured case through both.
+// SH-4 runtime fallback. Developer replay and tracing are separately optional.
 #pragma once
 
 #include <cstdint>
@@ -28,6 +20,10 @@ struct Options {
     // its target (the harness); off, it propagates to sh4::run_guest (the runtime).
     bool catch_nonlocal = false;
     std::uint64_t max_instructions = 0;  // 0 = unlimited
+    // Runtime fallback only executes aligned instructions from main RAM. A resume has
+    // no native caller frame. Return control to the dispatcher at the first outer RTS.
+    bool main_ram_only = false;
+    bool resume_dispatch = false;
     // Report calls that stay inside the interpreter, without recursing into the miss handler.
     std::function<void(std::uint32_t target, std::uint32_t from)> missing_call;
 };

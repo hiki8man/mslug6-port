@@ -1,11 +1,15 @@
 #include "dream/translator/config/game_config.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
+#include <locale>
 #include <sstream>
 #include <toml.hpp>
 #include <utility>
+
+#include "dream/translator/config/candidates.h"
 
 namespace dream::translator {
 namespace {
@@ -298,5 +302,83 @@ bool load_game_config(const std::filesystem::path& path, GameConfig& out, std::s
     }
     return true;
 }
+
+namespace diagnostics {
+
+std::string candidate_header(const GameConfig& cfg, std::size_t size, std::uint64_t hash) {
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << "# aw-fallback-v1 " << cfg.id << " 0x" << std::hex << cfg.link_address << " 0x" << size
+        << " 0x" << hash;
+    return out.str();
+}
+
+bool candidate_allowed(const GameConfig& cfg, std::size_t size, std::uint32_t link) {
+    if ((link & 1u) || link < cfg.link_address || size < 2 || link - cfg.link_address > size - 2)
+        return false;
+    const auto phys = link & 0x1FFFFFFFu;
+    const auto same = [phys](std::uint32_t addr) { return (addr & 0x1FFFFFFFu) == phys; };
+    if (same(cfg.entry) ||
+        std::any_of(cfg.extra_functions.begin(), cfg.extra_functions.end(), same) ||
+        std::any_of(cfg.exclude.begin(), cfg.exclude.end(), same))
+        return false;
+    // Overlay and relocation destinations have their own views and entry lists.
+    for (const auto& rel : cfg.relocations) {
+        const auto begin = rel.dest & 0x1FFFFFFFu;
+        if (phys >= begin && phys - begin < rel.size)
+            return false;
+    }
+    return true;
+}
+
+bool append_candidates(const std::filesystem::path& path, const GameConfig& cfg,
+                       const std::vector<std::uint8_t>& image, std::vector<std::uint32_t>& seeds,
+                       std::string& error) {
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec || !size || size > 256 * 1024 || !std::filesystem::is_regular_file(path, ec)) {
+        error = "missing or oversized fallback candidate file";
+        return false;
+    }
+    // Parse the entire bounded file, including its comment header. A text-mode
+    // stream positioned after getline cannot reliably seek over CRLF on MinGW.
+    std::ifstream input(path, std::ios::binary);
+    std::string text(static_cast<std::size_t>(size), '\0');
+    if (!input.read(text.data(), static_cast<std::streamsize>(size)) ||
+        input.peek() != std::char_traits<char>::eof()) {
+        error = "could not read fallback candidate file";
+        return false;
+    }
+    const auto hash = fingerprint(image.data(), image.size());
+    if (text.substr(0, text.find_first_of("\r\n")) != candidate_header(cfg, image.size(), hash)) {
+        error = "fallback candidate header does not match the game and linked image";
+        return false;
+    }
+    auto result = toml::parse(text);
+    if (!parsed(result, error))
+        return false;
+    const auto& root = result.table();
+    const auto* functions = root["functions"].as_table();
+    const auto* extra = root["functions"]["extra"].as_array();
+    if (root.size() != 1 || !functions || functions->size() != 1 || !extra || extra->empty() ||
+        extra->size() > max_records) {
+        error = "expected only a nonempty [functions].extra candidate list";
+        return false;
+    }
+    std::vector<std::uint32_t> added;
+    for (const auto& item : *extra) {
+        const auto addr = item.value<std::uint32_t>();
+        if (!item.is_integer() || !addr || !candidate_allowed(cfg, image.size(), *addr)) {
+            error = "invalid, excluded or already configured fallback candidate";
+            return false;
+        }
+        added.push_back(*addr);
+    }
+    std::sort(added.begin(), added.end());
+    added.erase(std::unique(added.begin(), added.end()), added.end());
+    seeds.insert(seeds.end(), added.begin(), added.end());
+    return true;
+}
+}  // namespace diagnostics
 
 }  // namespace dream::translator

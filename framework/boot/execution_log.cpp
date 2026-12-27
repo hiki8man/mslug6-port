@@ -3,8 +3,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdio>
-#include <cstring>
 #include <utility>
+
+#include "dream/translator/config/candidates.h"
 
 #include "boot/boot_machine.h"
 #include "boot/boot_profile.h"
@@ -12,27 +13,9 @@
 
 namespace dream::boot {
 namespace {
-// Four independent lanes keep a full RAM scan off the serial multiply path.
-// These are diagnostic fingerprints, never part of the network protocol.
 using U64 = std::uint64_t;
-constexpr U64 mix(U64 h, U64 v) {
-    return (h ^ v) * 1099511628211ull;
-}
-
-U64 fingerprint(const void* ptr, std::size_t n) {
-    const auto* p = static_cast<const std::uint8_t*>(ptr);
-    U64 lane[4] = {n, 1, 2, 3};
-    while (n >= sizeof lane) {
-        U64 words[4];
-        std::memcpy(words, p, sizeof words);
-        for (unsigned k = 0; k < 4; ++k) lane[k] = mix(lane[k], words[k]);
-        p += sizeof lane;
-        n -= sizeof lane;
-    }
-    auto h = mix(mix(mix(lane[0], lane[1]), lane[2]), lane[3]);
-    for (std::size_t k = 0; k < n; ++k) h = mix(h, p[k]);
-    return h;
-}
+using translator::diagnostics::fingerprint;
+using translator::diagnostics::mix;
 }  // namespace
 
 bool ExecutionLog::attach(BootMachine& machine, [[maybe_unused]] const BootProfile& profile,

@@ -9,6 +9,9 @@ from tempfile import TemporaryDirectory
 import zipfile
 import zlib
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from awtool.cartridge import board_cipher, checked_header, load_cartridge, verified_chips
 from awtool.project import read_config
 

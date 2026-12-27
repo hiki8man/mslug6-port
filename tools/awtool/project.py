@@ -1,17 +1,22 @@
 """Build-time game profile. This module never reads the user's dump."""
+from __future__ import annotations
+
 
 from collections import Counter
 import json
 from pathlib import Path
 import re
-import tomllib
+try:
+    import tomllib
+except ImportError:  # Python 3.8–3.10 on the developer machine
+    import tomli as tomllib
 
 from awtool.cartridge import load_cartridge, validate_id
 
 
 def _write(path: Path, contents: str):
     if not path.exists() or path.read_bytes() != contents.encode("utf-8"):
-        path.write_text(contents, encoding="utf-8", newline="\n")
+        path.write_bytes(contents.encode("utf-8"))
 
 
 def _cpp(text: str) -> str:

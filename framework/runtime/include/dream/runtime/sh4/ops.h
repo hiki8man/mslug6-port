@@ -2,6 +2,7 @@
 // Emitted code calls these; they are also what the differential harness exercises first.
 #pragma once
 
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -313,7 +314,29 @@ inline std::uint32_t ftrc(double d) noexcept {
 // FMAC: FRn = FR0 * FRm + FRn with a single rounding (the SH-4 FMAC is a fused unit). Recorded
 // here as the one place the choice lives (ADR 16); WP1.5 checks it against the interpreter.
 inline float fmac(float fr0, float frm, float frn) noexcept {
+#if defined(__MINGW32__)
+    // The MinGW fallback fmaf can round the product to float first. A product
+    // of two binary32 values is exact in binary64. Truncating twice is safe,
+    // but nearest can round the sum onto a binary32 midpoint from either side.
+    const double product = static_cast<double>(fr0) * frm;
+    const double addend = frn;
+    double sum = product + addend;
+    const auto bits = std::bit_cast<std::uint64_t>(sum);
+    constexpr auto half = std::uint64_t{1} << 28;  // 52 - 23 - 1
+    if (((bits & (2 * half - 1)) == half || std::abs(sum) < 0x1p-126) &&
+        std::isfinite(sum) && fenv::current().rounding == fenv::Rounding::Nearest) {
+        // TwoSum recovers the lost low bits. Move one double ULP toward the
+        // exact sum before narrowing. Subnormal floats have wider tie spacing.
+        const double b = sum - product;
+        const double error = (product - (sum - b)) + (addend - b);
+        if (error != 0)
+            sum = std::bit_cast<double>(std::signbit(sum) == std::signbit(error) ? bits + 1
+                                                                                : bits - 1);
+    }
+    return static_cast<float>(sum);
+#else
     return std::fmaf(fr0, frm, frn);
+#endif
 }
 
 // FSCA: FPUL holds an angle as a 16.16 fixed fraction of a turn in its low 16 bits. The result is
