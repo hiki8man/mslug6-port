@@ -128,6 +128,18 @@ TEST_CASE("video: overload drops the oldest asynchronous draw and preserves writ
     for (std::uint32_t i = 2; i <= last; ++i) check_draw(queue, i, i);
 }
 
+TEST_CASE("video: polling an empty queue does not sleep for a timer tick") {
+    VideoQueue queue;
+    VideoWork job;
+    // Time a batch so a preemption cannot turn a microsecond check into a flaky test.
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 128; ++i) {
+        REQUIRE(queue.take_or_timeout(job, 0) == Status::Timeout);
+        REQUIRE(queue.take_or_timeout(job, -1) == Status::Timeout);
+    }
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(100));
+}
+
 TEST_CASE("video: close rejects new submissions and drains or discards pending work") {
     VideoQueue queue;
     VideoWork job;
@@ -135,7 +147,7 @@ TEST_CASE("video: close rejects new submissions and drains or discards pending w
     REQUIRE(queue.enqueue(draw(0, 1)));
     SUBCASE("drain") {
         queue.close();
-        REQUIRE(queue.take(job));
+        REQUIRE(queue.take_or_timeout(job, 0) == Status::Work);
         CHECK(std::holds_alternative<VideoRender>(job));
     }
     SUBCASE("discard") {

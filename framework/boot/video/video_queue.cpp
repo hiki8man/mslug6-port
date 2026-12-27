@@ -220,8 +220,12 @@ void VideoQueue::scan_out(VideoState display) {
 
 VideoQueue::TakeStatus VideoQueue::take_or_timeout(VideoWork& work, int timeout_ms) {
     std::unique_lock lock(mutex_);
-    ready_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                    [&] { return closed_ || !jobs_.empty(); });
+    // On winpthreads even a zero-duration timed wait can sleep for a timer tick.
+    // The window thread polls this queue between SDL event pumps.
+    if (timeout_ms > 0) {
+        ready_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                        [&] { return closed_ || !jobs_.empty(); });
+    }
     if (!jobs_.empty()) {
         work = std::move(jobs_.front());
         jobs_.pop_front();
