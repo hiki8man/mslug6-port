@@ -154,12 +154,36 @@ bool CartImage::load(const std::filesystem::path& dir, std::span<const CartChip>
             return false;
         }
         const auto length = chip.visible_size();
-        auto& rom = loaded.emplace_back(Chip{chip.offset, std::vector<std::uint8_t>(length)});
+        auto bytes = std::make_shared_for_overwrite<std::uint8_t[]>(length);
         file.seekg(0);
-        if (!file.read(reinterpret_cast<char*>(rom.bytes.data()), length)) {
+        if (!file.read(reinterpret_cast<char*>(bytes.get()), length)) {
             error = "cart: could not read " + label;
             return false;
         }
+        loaded.push_back({chip.offset, length, std::move(bytes)});
+    }
+    chips_ = std::move(loaded);
+    extent_ = extent;
+    fill_word_ = static_cast<std::uint16_t>(region.fill * 0x101u);
+    return true;
+}
+
+bool CartImage::bind(std::span<const CartChip> chips,
+                     std::span<const std::shared_ptr<const std::uint8_t[]>> storage,
+                     CartRegion region, std::string& error) {
+    const auto extent = region.checked_extent(chips);
+    if (!extent || storage.size() != chips.size()) {
+        error = "cart: invalid memory layout";
+        return false;
+    }
+    std::vector<Chip> loaded;
+    loaded.reserve(chips.size());
+    for (std::size_t i = 0; i < chips.size(); ++i) {
+        if (!storage[i]) {
+            error = "cart: missing chip buffer";
+            return false;
+        }
+        loaded.push_back({chips[i].offset, chips[i].visible_size(), storage[i]});
     }
     chips_ = std::move(loaded);
     extent_ = extent;
@@ -172,7 +196,7 @@ std::uint16_t CartImage::raw16(std::uint32_t byte_offset) const noexcept {
         if (byte_offset < chip.offset)
             break;
         const auto offset = byte_offset - chip.offset;
-        if (offset < chip.bytes.size() - 1)
+        if (offset < chip.length - 1)
             return static_cast<std::uint16_t>(chip.bytes[offset] | (chip.bytes[offset + 1] << 8));
     }
     return byte_offset < extent_ ? fill_word_ : std::uint16_t{0};

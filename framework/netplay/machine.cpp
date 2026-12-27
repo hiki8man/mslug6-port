@@ -57,7 +57,8 @@ SessionProfile::SessionProfile(const char* executable, const boot::GameProfile& 
     }
     if (result != boot::ParseResult::Ok)
         throw std::runtime_error("could not load game profile");
-    verify_session_data(game, profile.config, adapter.compatibility, adapter.enabled_patches);
+    verify_session_data(game, profile.config, adapter.compatibility, adapter.enabled_patches,
+                        profile.cartridge.get());
     // The window may read local controls and presentation preferences. The
     // simulated board never inherits personal NVRAM or local patch options.
     profile.config.atomiswave->flash_path.reset();
@@ -253,7 +254,7 @@ void Machine::start(const Boot& args, std::span<const BootInput> prefix) {
     const auto& cfg = p.profile.config;
     if (p.game.set_native)
         p.game.set_native(true);
-    if (!p.machine.init(p.options, cfg, p.patches, p.game, p.board, std::nullopt, 0))
+    if (!p.machine.init(p.options, p.profile, p.patches, p.game, p.board, std::nullopt, 0))
         throw std::runtime_error("board initialization failed");
 #ifdef DREAM_RUNTIME_INTERPRETER
     p.fallback.attach(p.machine.sys, p.profile, p.machine.bytes, true);

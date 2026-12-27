@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -48,7 +49,7 @@ struct SerialCapture final : dream::mem::MmioHandler {
 void print_guest_backtrace();
 
 std::string report_text(dream::System& sys, dream::hle::Bios& bios, const dream::pvr::Core& pvr,
-                        const char* stop, double host_seconds, const std::vector<char>& image,
+                        const char* stop, double host_seconds, std::span<const char> image,
                         std::uint32_t image_base, const dream::maple::Bus& maple,
                         const dream::aw::Pad* pad_ptr, const dream::maple::MemoryCard* card_ptr,
                         const dream::aica::Aica& aica, const dream::holly::G2Dma& g2,
@@ -57,7 +58,7 @@ std::string report_text(dream::System& sys, dream::hle::Bios& bios, const dream:
 std::string suggest_entries(dream::System& sys, std::uint32_t image_base, std::size_t image_size,
                             const std::vector<std::uint32_t>& known);
 
-std::string suggest_relocations(dream::System& sys, const std::vector<char>& image,
+std::string suggest_relocations(dream::System& sys, std::span<const char> image,
                                 std::uint32_t image_base, std::uint32_t load_address,
                                 const std::vector<std::uint8_t>& ipbin,
                                 const std::vector<dream::translator::Relocation>& known);
@@ -67,7 +68,7 @@ void write_wav_file(const std::string& path, const std::vector<std::int16_t>& pc
 void write_end_of_run_outputs(
     const char* argv0, const BootOptions& opt, const dream::translator::GameConfig& cfg,
     dream::System& sys, dream::hle::Bios& bios, const dream::pvr::Core& pvr, const char* stop,
-    double host_s, const std::vector<char>& bytes, const std::vector<std::uint8_t>& ipbin,
+    double host_s, std::span<const char> bytes, const std::vector<std::uint8_t>& ipbin,
     const dream::maple::Bus& maple, const dream::aw::Pad* pad_ptr,
     const dream::maple::MemoryCard* card_ptr, const dream::aica::Aica& aica,
     const dream::holly::G2Dma& g2, const dream::holly::SysBlock& sysblock,

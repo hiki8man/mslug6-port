@@ -7,6 +7,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -58,13 +60,6 @@ std::string_view trim_sv(std::string_view s) noexcept {
     return s;
 }
 
-std::string basename_lower(std::string_view entry_name) {
-    const auto slash = entry_name.find_last_of("/\\");
-    const std::string_view base =
-        (slash == std::string_view::npos) ? entry_name : entry_name.substr(slash + 1);
-    return to_lower_ascii(base);
-}
-
 void load_saved_language(const fs::path& exe_dir, const fs::path& data_dir) {
     auto& cat = i18n::global();
     cat.load_directory(exe_dir / "locales");
@@ -97,7 +92,7 @@ void load_saved_language(const fs::path& exe_dir, const fs::path& data_dir) {
         return false;
     };
 
-    if (!try_read_lang(data_dir / "config.toml"))
+    if (!try_read_lang(exe_dir / "config.toml") && !try_read_lang(data_dir / "config.toml"))
         try_read_lang(data_dir / "bindings.txt");
 }
 
@@ -119,22 +114,6 @@ bool compute_file_crc32(const fs::path& p, std::uint32_t& crc_out, std::uint64_t
     }
     crc_out = static_cast<std::uint32_t>(crc);
     return in.eof() && !in.bad();
-}
-
-bool is_already_prepared(const fs::path& data_dir, const Cartridge& cart) {
-    std::error_code ec;
-    const fs::path payload = data_dir / cart.payload_filename;
-    if (!fs::is_regular_file(payload, ec) || fs::file_size(payload, ec) != cart.payload_size)
-        return false;
-    const fs::path cart_dir = data_dir / "cart";
-    for (const auto& chip : cart.chips) {
-        const fs::path p = cart_dir / chip.filename;
-        if (!fs::is_regular_file(p, ec))
-            return false;
-        if (fs::file_size(p, ec) != chip.size)
-            return false;
-    }
-    return true;
 }
 
 bool verify_cart_chips(const fs::path& cart_dir, const Cartridge& cart, std::string& error) {
@@ -159,248 +138,6 @@ bool verify_cart_chips(const fs::path& cart_dir, const Cartridge& cart, std::str
         }
     }
     return true;
-}
-
-bool decrypt_payload_from_epr(const fs::path& epr_path, const fs::path& payload_path,
-                              const Cartridge& cart, std::string& error) {
-    std::ifstream in(epr_path, std::ios::binary);
-    if (!in) {
-        error = i18n::format("rom.err_read_epr", {cart.chips.front().filename});
-        return false;
-    }
-    // The caller validated this interval against the chip size. Round up to whole words.
-    const auto end = cart.payload_offset + cart.payload_size;
-    std::vector<std::uint8_t> dec(end + end % 2);
-    in.read(reinterpret_cast<char*>(dec.data()), static_cast<std::streamsize>(dec.size()));
-    if (in.gcount() != static_cast<std::streamsize>(dec.size())) {
-        error = i18n::format("rom.err_short_epr", {cart.chips.front().filename});
-        return false;
-    }
-
-    // Only the boot header and translated program need to be available at startup.
-    for (std::uint32_t byte_off = 0; byte_off < end; byte_off += 2) {
-        const std::uint16_t cipher = static_cast<std::uint16_t>(
-            dec[byte_off] | (static_cast<std::uint16_t>(dec[byte_off + 1]) << 8));
-        const std::uint16_t plain =
-            dream::aw::BoardCipher::decrypt(cipher, byte_off >> 1, cart.key);
-        dec[byte_off] = static_cast<std::uint8_t>(plain & 0xFFu);
-        dec[byte_off + 1] = static_cast<std::uint8_t>((plain >> 8) & 0xFFu);
-    }
-
-    if (std::memcmp(dec.data(), "SYSTEM_X_APP", 12) != 0) {
-        error = i18n::tr("rom.err_bad_header");
-        return false;
-    }
-    auto u32 = [&](std::size_t off) -> std::uint32_t {
-        return static_cast<std::uint32_t>(dec[off]) |
-               (static_cast<std::uint32_t>(dec[off + 1]) << 8) |
-               (static_cast<std::uint32_t>(dec[off + 2]) << 16) |
-               (static_cast<std::uint32_t>(dec[off + 3]) << 24);
-    };
-    const std::uint32_t load_offset = u32(0x60);
-    const std::uint32_t program_size = u32(0x68);
-    if (load_offset != cart.payload_offset || program_size != cart.payload_size) {
-        error = i18n::tr("rom.err_bad_prog_size");
-        return false;
-    }
-
-    std::ofstream out(payload_path, std::ios::binary | std::ios::trunc);
-    if (!out) {
-        error = i18n::format("rom.err_open_payload", {cart.payload_filename});
-        return false;
-    }
-    out.write(reinterpret_cast<const char*>(dec.data() + load_offset),
-              static_cast<std::streamsize>(program_size));
-    out.close();
-    if (!out) {
-        error = i18n::format("rom.err_write_payload", {cart.payload_filename});
-        return false;
-    }
-    return true;
-}
-
-// Validate the complete candidate in a directory we own. In particular a bad archive
-// never overwrites a usable chip or a previously extracted program.
-struct Staging {
-    const Cartridge& cart;
-    fs::path dir;
-
-    ~Staging() {
-        if (dir.empty())
-            return;
-        std::error_code ec;
-        for (const auto& chip : cart.chips) fs::remove(dir / chip.filename, ec);
-        fs::remove(dir / cart.payload_filename, ec);
-        fs::remove(dir, ec);
-    }
-
-    bool create(const fs::path& data_dir) {
-        std::error_code ec;
-        for (unsigned i = 0; i < 64; ++i) {
-            const auto candidate = data_dir / (".prepare-" + std::to_string(i));
-            if (fs::create_directory(candidate, ec)) {
-                dir = candidate;
-                return true;
-            }
-            if (ec)
-                break;
-        }
-        return false;
-    }
-};
-
-bool prepare_chips(const fs::path& source, const fs::path& data_dir, const Staging& staging,
-                   std::string& error) {
-    const auto& cart = staging.cart;
-    const auto cart_dir = data_dir / "cart";
-    const auto payload = staging.dir / cart.payload_filename;
-    if (!verify_cart_chips(source, cart, error) ||
-        !decrypt_payload_from_epr(source / cart.chips.front().filename, payload, cart, error))
-        return false;
-
-    std::error_code ec;
-    if (source != cart_dir) {
-        fs::create_directories(cart_dir, ec);
-        if (ec) {
-            error = i18n::format("rom.err_create_out", {"cart"});
-            return false;
-        }
-        for (const auto& chip : cart.chips) {
-            const auto dst = cart_dir / chip.filename;
-            const auto staged = staging.dir / chip.filename;
-            // Keep the original loose dump available until the entire preparation succeeds.
-            if (source != staging.dir)
-                fs::copy_file(source / chip.filename, staged, fs::copy_options::overwrite_existing,
-                              ec);
-            if (!ec)
-                fs::rename(staged, dst, ec);
-            if (ec) {
-                error = i18n::format("rom.err_create_out", {chip.filename});
-                return false;
-            }
-        }
-    }
-    fs::rename(payload, data_dir / cart.payload_filename, ec);
-    if (ec) {
-        error = i18n::format("rom.err_write_payload", {cart.payload_filename});
-        return false;
-    }
-    if (source == data_dir)
-        for (const auto& chip : cart.chips) fs::remove(source / chip.filename, ec);
-    return true;
-}
-
-bool extract_zip_chips(const fs::path& zip_path, const Staging& staging, std::string& error) {
-#ifdef _WIN32
-    FILE* fp = _wfopen(zip_path.c_str(), L"rb");
-#else
-    FILE* fp = std::fopen(zip_path.c_str(), "rb");
-#endif
-    const auto& cart = staging.cart;
-    const auto name = zip_path.filename().u8string();
-    const std::string fname(reinterpret_cast<const char*>(name.data()), name.size());
-    if (!fp) {
-        error = i18n::format("rom.err_open_zip", {fname});
-        return false;
-    }
-    std::error_code ec;
-    const std::uint64_t fsize = fs::file_size(zip_path, ec);
-
-    mz_zip_archive zip{};
-    if (ec || !mz_zip_reader_init_cfile(&zip, fp, static_cast<mz_uint64>(fsize), 0)) {
-        std::fclose(fp);
-        error = i18n::format("rom.err_bad_zip", {fname});
-        return false;
-    }
-
-    const mz_uint num_files = mz_zip_reader_get_num_files(&zip);
-    std::vector<mz_uint> indices(cart.chips.size(), num_files);
-    for (mz_uint i = 0; i < num_files; ++i) {
-        mz_zip_archive_file_stat st{};
-        if (!mz_zip_reader_file_stat(&zip, i, &st) || st.m_is_directory)
-            continue;
-        const std::string base = basename_lower(st.m_filename);
-        for (std::size_t c = 0; c < cart.chips.size(); ++c) {
-            const auto& chip = cart.chips[c];
-            if (base == to_lower_ascii(chip.filename) && st.m_uncomp_size == chip.size &&
-                st.m_crc32 == chip.expected_crc)
-                indices[c] = i;
-        }
-    }
-
-    for (std::size_t c = 0; c < cart.chips.size(); ++c) {
-        if (indices[c] == num_files) {
-            mz_zip_reader_end(&zip);
-            std::fclose(fp);
-            error = i18n::format("rom.err_zip_missing", {cart.chips[c].filename});
-            return false;
-        }
-    }
-
-    for (std::size_t c = 0; c < cart.chips.size(); ++c) {
-        const fs::path dst = staging.dir / cart.chips[c].filename;
-        std::ofstream out(dst, std::ios::binary | std::ios::trunc);
-        if (!out) {
-            mz_zip_reader_end(&zip);
-            std::fclose(fp);
-            error = i18n::format("rom.err_create_out", {cart.chips[c].filename});
-            return false;
-        }
-        auto write_cb = [](void* opaque, mz_uint64 /*file_ofs*/, const void* pBuf,
-                           std::size_t n) -> std::size_t {
-            auto* os = static_cast<std::ofstream*>(opaque);
-            os->write(static_cast<const char*>(pBuf), static_cast<std::streamsize>(n));
-            return (*os) ? n : 0;
-        };
-        const bool ok = mz_zip_reader_extract_to_callback(&zip, indices[c], write_cb, &out, 0) != 0;
-        out.close();
-        if (!ok || !out) {
-            mz_zip_reader_end(&zip);
-            std::fclose(fp);
-            error = i18n::format("rom.err_extract_fail", {cart.chips[c].filename});
-            return false;
-        }
-    }
-
-    mz_zip_reader_end(&zip);
-    std::fclose(fp);
-    return true;
-}
-
-bool prepare_data(const fs::path& data_dir, const Cartridge& cart, std::string& error) {
-    if (is_already_prepared(data_dir, cart))
-        return true;
-    Staging staging{cart, {}};
-    if (!staging.create(data_dir)) {
-        error = i18n::format("rom.err_create_out", {"data"});
-        return false;
-    }
-
-    std::error_code ec;
-    const auto cart_dir = data_dir / "cart";
-    for (const auto& source : {cart_dir, data_dir}) {
-        const bool complete = std::ranges::all_of(cart.chips, [&](const ChipSpec& chip) {
-            return fs::is_regular_file(source / chip.filename, ec);
-        });
-        if (complete && prepare_chips(source, data_dir, staging, error))
-            return true;
-    }
-
-    std::vector<fs::path> candidates;
-    for (fs::directory_iterator it(data_dir, ec), end; !ec && it != end; it.increment(ec)) {
-        const auto& path = it->path();
-        if (it->is_regular_file(ec) && to_lower_ascii(path.extension().string()) == ".zip")
-            candidates.push_back(path);
-    }
-    std::sort(candidates.begin(), candidates.end());
-    for (const auto& zip_path : candidates) {
-        if (extract_zip_chips(zip_path, staging, error) &&
-            prepare_chips(staging.dir, data_dir, staging, error)) {
-            fs::remove(zip_path, ec);
-            return true;
-        }
-    }
-    return false;
 }
 
 bool prompt_user_for_rom(const fs::path& data_dir, const std::string& detail) {
@@ -441,6 +178,8 @@ bool prompt_user_for_rom(const fs::path& data_dir, const std::string& detail) {
     return false;
 }
 
+}  // namespace
+
 bool valid_cartridge(const Cartridge& cart) {
     auto basename = [](std::string_view name) {
         return !name.empty() && name != "." && name != ".." &&
@@ -458,8 +197,6 @@ bool valid_cartridge(const Cartridge& cart) {
     });
 }
 
-}  // namespace
-
 bool verify_prepared(const fs::path& cart_dir, const Cartridge& cart, const fs::path& payload,
                      std::uint32_t payload_crc, std::string& error) {
     std::uint32_t crc = 0;
@@ -472,22 +209,29 @@ bool verify_prepared(const fs::path& cart_dir, const Cartridge& cart, const fs::
     return verify_cart_chips(cart_dir, cart, error);
 }
 
-bool prepare(const char* argv0, const Cartridge& cart, std::filesystem::path& data_dir) {
-    if (!valid_cartridge(cart)) {
-        std::fprintf(stderr, "invalid cartridge description\n");
-        return false;
-    }
-    const auto exe_dir = executable_dir(argv0);
-    data_dir = exe_dir / "data";
-    std::error_code ec;
-    fs::create_directories(data_dir, ec);
-    load_saved_language(exe_dir, data_dir);
+std::shared_ptr<const PreparedCartridge> prepare(const char* argv0, const Cartridge& cart,
+                                                fs::path& data_dir) {
+    // Each executable has one immutable, statically linked cartridge. Keep it
+    // alive between offline boards, the lobby, matches and renderer restarts.
+    static std::mutex mutex;
+    static std::shared_ptr<const PreparedCartridge> resident;
+    static const Cartridge* linked = nullptr;
+    const auto root = executable_dir(argv0);
+    data_dir = root / "data";
+    const std::lock_guard lock(mutex);
+    if (resident && linked == &cart)
+        return resident;
+    load_saved_language(root, data_dir);
     for (;;) {
         std::string error;
-        if (prepare_data(data_dir, cart, error))
-            return true;
+        auto loaded = load_cartridge(root, cart, error);
+        if (loaded) {
+            linked = &cart;
+            resident = std::move(loaded);
+            return resident;
+        }
         if (!prompt_user_for_rom(data_dir, error))
-            return false;
+            return {};
     }
 }
 

@@ -60,13 +60,18 @@ bool Sram::save(const std::filesystem::path& path) const {
 std::unique_ptr<Machine> Machine::create(System& sys, const std::filesystem::path& cart_dir,
                                          const std::optional<std::filesystem::path>& flash_path,
                                          std::uint8_t key, std::span<const CartChip> chips,
-                                         std::string& error, CartRegion region) {
+                                         std::string& error, CartRegion region,
+                                         std::shared_ptr<const CartImage> prepared) {
     std::unique_ptr<Machine> m(new Machine);
     m->key_ = key;
 
-    m->cart_ = std::make_unique<CartImage>();
-    if (!m->cart_->load(cart_dir, chips, error, region))
-        return nullptr;
+    if (!prepared) {
+        auto loaded = std::make_shared<CartImage>();
+        if (!loaded->load(cart_dir, chips, error, region))
+            return nullptr;
+        prepared = std::move(loaded);
+    }
+    m->cart_ = std::move(prepared);
 
     m->flash_ = std::make_unique<Flash>();
     m->sram_ = std::make_unique<Sram>();

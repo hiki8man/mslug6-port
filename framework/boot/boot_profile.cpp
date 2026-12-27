@@ -20,7 +20,9 @@ static void start_logging(const char* argv0, const GameProfile& game,
         const auto dir = rom::executable_dir(argv0);
         if (dir.empty())
             return;
-        const auto config = settings.empty() ? dir / "data" / "config.toml" : settings;
+        auto config = settings.empty() ? dir / "config.toml" : settings;
+        if (settings.empty() && !std::filesystem::exists(config))
+            config = dir / "data" / "config.toml";
         log::start(dir / "logs", log::read_settings(config), game.title);
     } catch (...) {
         // A missing or unwritable diagnostics directory is nonfatal.
@@ -30,6 +32,7 @@ static void start_logging(const char* argv0, const GameProfile& game,
 ParseResult load_boot_profile(const char* argv0, const GameProfile& game, BootOptions& opt,
                               BootProfile& profile) {
     const bool portable = opt.config.empty();
+    profile.cartridge.reset();
     if (portable)
         start_logging(argv0, game);
     if (!game.cartridge || !game.embedded_config || game.cart.empty()) {
@@ -76,7 +79,8 @@ ParseResult load_boot_profile(const char* argv0, const GameProfile& game, BootOp
     board.key = game.cartridge->key;
     if (portable) {
         auto& data = profile.profile_dir;
-        if (!rom::prepare(argv0, *game.cartridge, data)) {
+        profile.cartridge = rom::prepare(argv0, *game.cartridge, data);
+        if (!profile.cartridge) {
             DREAM_LOG_WARN(AW, "Cartridge preparation cancelled or incomplete");
 #ifdef DREAM_WITH_RENDERER
             return ParseResult::ExitOk;  // User closed the cartridge prompt.
@@ -87,9 +91,9 @@ ParseResult load_boot_profile(const char* argv0, const GameProfile& game, BootOp
 #ifdef DREAM_WITH_RENDERER
         opt.window_mode = true;
 #endif
-        cfg.binary_path = data / game.cartridge->payload_filename;
-        board.cart_dir = data / "cart";
-        board.flash_path = data / "nvram" / "aw_flash.bin";
+        cfg.binary_path.clear();  // The program lives in the same verified image as the board.
+        board.cart_dir = data;
+        board.flash_path = profile.user_dir() / "nvram" / "aw_flash.bin";
     }
 #ifndef DREAM_WITH_RENDERER
     if (opt.window_mode) {
@@ -97,10 +101,21 @@ ParseResult load_boot_profile(const char* argv0, const GameProfile& game, BootOp
         return ParseResult::Error;
     }
 #endif
-    // Source builds keep writable state under local/. Packages keep it under data/.
+    // Keep data/ read-only after discovery. Import previous settings without
+    // replacing the root config or removing a user's original.
     profile.settings_path = board.cart_dir.parent_path() / "config.toml";
-    if (!portable)
+    if (portable) {
+        const auto legacy = board.cart_dir / "config.toml";
+        std::error_code ec;
+        if (!std::filesystem::exists(profile.settings_path, ec) && !ec &&
+            std::filesystem::is_regular_file(legacy, ec)) {
+            std::filesystem::copy_file(legacy, profile.settings_path, ec);
+            if (ec && !std::filesystem::exists(profile.settings_path, ec))
+                profile.settings_path = legacy;
+        }
+    } else {
         start_logging(argv0, game, profile.settings_path);
+    }
     DREAM_LOG_INFO(AW, "Cartridge configured source=%s", portable ? "portable" : "developer");
     return ParseResult::Ok;
 }

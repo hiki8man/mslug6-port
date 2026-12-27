@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -50,11 +51,16 @@ struct CartRegion {
     }
 };
 
-// Only mapped bytes occupy memory. Empty slots inside the region return its fill word.
+// Mapped ranges may share a read-only archive block. Holes return the fill word.
 class CartImage final {
 public:
     bool load(const std::filesystem::path& dir, std::span<const CartChip> chips, std::string& error,
               CartRegion region = {});
+
+    // Each element owns the first byte of a chip (an alias is allowed).
+    bool bind(std::span<const CartChip> chips,
+              std::span<const std::shared_ptr<const std::uint8_t[]>> storage,
+              CartRegion region, std::string& error);
 
     std::uint16_t raw16(std::uint32_t byte_offset) const noexcept;
     std::uint32_t extent() const noexcept { return extent_; }
@@ -62,7 +68,8 @@ public:
 private:
     struct Chip {
         std::uint32_t offset;
-        std::vector<std::uint8_t> bytes;
+        std::uint32_t length;
+        std::shared_ptr<const std::uint8_t[]> bytes;
     };
     std::vector<Chip> chips_;
     std::uint32_t extent_ = 0;

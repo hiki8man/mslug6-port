@@ -68,12 +68,12 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
         case ParseResult::Error:
             return 2;
     }
-    const auto& [cfg, profile_dir, settings_path] = profile;
+    const auto& cfg = profile.config;
     std::string err;
     Patches patches(game.patches);
     const PatchOptions patch_options{cfg.id, cfg.atomiswave.has_value(), opt.accurate_load,
                                      opt.window_mode && !opt.writeback};
-    if (!patches.configure(settings_path, profile_dir, patch_options, err)) {
+    if (!patches.configure(profile.settings_path, profile.profile_dir, patch_options, err)) {
         DREAM_LOG_ERROR(Game, "Patch configuration failed");
         std::fprintf(stderr, "%s\n", err.c_str());
         return 2;
@@ -84,7 +84,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
     DREAM_LOG_INFO(Game, "Boot window=%d native=%d accurate_load=%d", opt.window_mode,
                    !opt.no_native, opt.accurate_load);
     BootMachine machine;
-    if (!machine.init(opt, cfg, patches, game, session.atomiswave, session.rtc_seconds,
+    if (!machine.init(opt, profile, patches, game, session.atomiswave, session.rtc_seconds,
                       session.prior_frames)) {
         DREAM_LOG_ERROR(AW, "Board initialization failed");
         return 2;

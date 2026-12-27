@@ -8,6 +8,9 @@ namespace dream {
 namespace boot {
 struct GameProfile;
 }
+namespace rom {
+struct PreparedCartridge;
+}
 namespace translator {
 struct GameConfig;
 }
@@ -29,7 +32,8 @@ Compatibility linked_compatibility(const boot::GameProfile& game, std::uint32_t 
                                    std::uint32_t rules_revision, std::uint32_t program_crc,
                                    std::span<const std::string_view> patches);
 void verify_session_data(const boot::GameProfile& game, const translator::GameConfig& config,
-                         const Compatibility& expected, std::span<const std::string_view> patches);
+                         const Compatibility& expected, std::span<const std::string_view> patches,
+                         const rom::PreparedCartridge* prepared = nullptr);
 void require_compatible(const Compatibility& local, const Compatibility& peer);
 
 }  // namespace netplay

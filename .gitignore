@@ -1,6 +1,12 @@
 # User-supplied ROMs, decrypted payloads, saves, and generated C++ shards are never committed.
 /local/
+*.aot
 /data/
+/config.toml
+/logs/
+/states/
+/*.zip
+/*.7z
 /nvram/
 /save/
 /extracted/

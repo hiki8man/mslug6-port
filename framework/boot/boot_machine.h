@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <memory>
 #include <optional>
+#include <span>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -34,6 +35,7 @@
 namespace dream::boot {
 
 struct BootOptions;
+struct BootProfile;
 struct GameProfile;
 
 // Owns and wires all emulated hardware blocks, media, audio sink, and scripted/recorded input
@@ -42,7 +44,8 @@ struct BootMachine {
     using Pad = dream::maple::ControllerState;
 
     std::unique_ptr<dream::gdrom::Disc> disc;
-    std::vector<char> bytes;
+    std::vector<char> developer_program;
+    std::span<const char> bytes;  // borrows the profile or developer_program for one boot
     std::vector<std::uint8_t> ipbin;
 
     dream::System sys;
@@ -93,7 +96,7 @@ struct BootMachine {
 
     // Loads game binary/disc/BIOS/flash/VMU, attaches Atomiswave board, wires MMIO/Maple/AICA/RTC,
     // and installs base PVR & VBlank hooks.
-    bool init(const BootOptions& opt, const dream::translator::GameConfig& cfg, Patches& patches,
+    bool init(const BootOptions& opt, const BootProfile& profile, Patches& patches,
               const GameProfile& game, std::unique_ptr<aw::Machine>& atomiswave,
               std::optional<std::uint32_t> rtc_seconds, std::uint64_t prior_frames);
 

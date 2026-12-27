@@ -2,7 +2,10 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <span>
+#include <string>
+#include <vector>
 #include <string_view>
 
 #include "aw/aw_rom_board.h"
@@ -33,8 +36,17 @@ bool verify_prepared(const std::filesystem::path& cart_dir, const Cartridge& car
                      const std::filesystem::path& payload, std::uint32_t payload_crc,
                      std::string& error);
 
-// Prepare loose chips or a ZIP in <executable>/data for the linked cartridge.
-// The caller supplies the game configuration and receives the runtime data directory.
-bool prepare(const char* argv0, const Cartridge& cart, std::filesystem::path& data_dir);
+// Program and mapped chip bytes belong to the process, never to a snapshot.
+struct PreparedCartridge {
+    std::shared_ptr<const aw::CartImage> image;
+    std::vector<char> program;
+    std::uint32_t program_crc = 0;
+};
+
+bool valid_cartridge(const Cartridge& cart);
+std::shared_ptr<const PreparedCartridge> load_cartridge(const std::filesystem::path& root,
+                                                        const Cartridge& cart, std::string& error);
+std::shared_ptr<const PreparedCartridge> prepare(const char* argv0, const Cartridge& cart,
+                                                std::filesystem::path& data_dir);
 
 }  // namespace dream::rom

@@ -14,6 +14,7 @@
 
 #include "boot/boot.h"
 #include "boot/boot_cli.h"
+#include "boot/boot_profile.h"
 #include "boot/boot_debug.h"
 #include "dream/log.h"
 #include "rom/rom_setup.h"
@@ -59,10 +60,11 @@ BootMachine::~BootMachine() {
         std::fclose(record_file);
 }
 
-bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConfig& cfg,
+bool BootMachine::init(const BootOptions& opt, const BootProfile& profile,
                        Patches& patches, const GameProfile& game,
                        std::unique_ptr<aw::Machine>& atomiswave,
                        std::optional<std::uint32_t> rtc_seconds, std::uint64_t prior_frames) {
+    const auto& cfg = profile.config;
     std::string err;
     if (cfg.disc_image) {
         disc = dream::gdrom::open_disc(*cfg.disc_image, err);
@@ -92,17 +94,24 @@ bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConf
         return false;
     }
 
-    std::ifstream in(cfg.binary_path, std::ios::binary);
-    if (!in) {
-        std::fprintf(stderr, "cannot read %s\n", cfg.binary_path.string().c_str());
-        return false;
-    }
-    bytes.resize(size);
-    if (!in.read(bytes.data(), static_cast<std::streamsize>(bytes.size())) ||
-        in.peek() != std::char_traits<char>::eof() || in.bad()) {
-        std::fprintf(stderr, "atomiswave: expected a %u-byte payload at %s\n", size,
-                     cfg.binary_path.string().c_str());
-        return false;
+    if (profile.cartridge) {
+        bytes = profile.cartridge->program;
+        if (bytes.size() != size)
+            return false;
+    } else {
+        std::ifstream in(cfg.binary_path, std::ios::binary);
+        if (!in) {
+            std::fprintf(stderr, "cannot read %s\n", cfg.binary_path.string().c_str());
+            return false;
+        }
+        developer_program.resize(size);
+        if (!in.read(developer_program.data(), static_cast<std::streamsize>(developer_program.size())) ||
+            in.peek() != std::char_traits<char>::eof() || in.bad()) {
+            std::fprintf(stderr, "atomiswave: expected a %u-byte payload at %s\n", size,
+                         cfg.binary_path.string().c_str());
+            return false;
+        }
+        bytes = developer_program;
     }
 
     bios.attach_disc(disc.get());
@@ -148,7 +157,8 @@ bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConf
             std::string aw_error;
             const auto& assets = *cfg.atomiswave;
             atomiswave = aw::Machine::create(sys, assets.cart_dir, assets.flash_path, assets.key,
-                                             game.cart, aw_error, game.cartridge->region());
+                                             game.cart, aw_error, game.cartridge->region(),
+                                             profile.cartridge ? profile.cartridge->image : nullptr);
             if (!atomiswave) {
                 std::fprintf(stderr, "%s\n", aw_error.c_str());
                 return false;

@@ -53,7 +53,7 @@ void print_usage(const char* argv0, std::FILE* out) {
         "Tab opens the menu, ~ pauses, 1 starts P1, 5 inserts a coin, F2 is Service and F3 is\n"
         "Test. F11 or Alt+Enter toggles fullscreen. Ctrl+F11 captures a frame.\n"
         "F10 toggles the frame-rate counter, F12 saves a screenshot, and Escape quits.\n"
-        "Runtime patch options use local/config.toml (portable: data/config.toml) or the "
+        "Runtime patch options use local/config.toml (portable: config.toml) or the "
         "profile directory's patches.toml.\n"
         "\n"
         "How long to run:\n"

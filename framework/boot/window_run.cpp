@@ -24,14 +24,15 @@ WindowRun::~WindowRun() {
 }
 
 bool WindowRun::open(const BootProfile& profile) {
-    const auto& [cfg, profile_dir, settings_path] = profile;
-    store = std::make_unique<SlotStore>(settings_path.parent_path() / "states",
-                                        MemorySlot::identity(game), std::filesystem::path{}, game.accept_legacy_slot);
+    const auto& cfg = profile.config;
+    const auto legacy = profile.cartridge ? profile.profile_dir / "states" : std::filesystem::path{};
+    store = std::make_unique<SlotStore>(profile.user_dir() / "states", MemorySlot::identity(game),
+                                        legacy, game.accept_legacy_slot);
     if (session.atomiswave && game.arcade_settings) {
         arcade = game.arcade_settings();
         arcade->on_machine_ready(*session.atomiswave);
     }
-    dream::i18n::global().load_directory(profile_dir / "locales");
+    dream::i18n::global().load_directory(profile.profile_dir / "locales");
     if (!session.renderer_options_loaded) {
         session.renderer_override = opt.renderer_override;
         session.renderer_options_loaded = true;
@@ -50,7 +51,7 @@ bool WindowRun::open(const BootProfile& profile) {
         candidate->imgui.set_sprite_filters_available(candidate->sprite_layout != nullptr);
         if (arcade)
             candidate->imgui.set_arcade_settings(arcade->entries());
-        candidate->imgui.set_config_path(settings_path.string());
+        candidate->imgui.set_config_path(profile.settings_path.string());
         candidate->show_fps = session.show_fps.value_or(opt.start_with_fps);
         candidate->shot_presented = opt.shot_presented;
         candidate->window.set_present_mode(opt.present_mode);
