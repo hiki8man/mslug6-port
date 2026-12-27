@@ -1,5 +1,8 @@
 #include "netplay/window_input.h"
 
+#include "boot/boot.h"
+#include "boot/boot_video.h"
+#include "boot/session.h"
 #include "doctest.h"
 #include "netplay/input.h"
 #include <SDL3/SDL.h>
@@ -10,6 +13,43 @@ namespace {
 using render::ArcadeAction;
 using render::ArcadeInputMap;
 using render::BindSource;
+
+TEST_CASE("lobby cancellation keeps the board and confirmed matches clear the offline clock") {
+    boot::BootSession session;
+    boot::Live live(session.window);
+    boot::GameProfile game{};
+    CHECK(game.audio_menu() == AudioMenu::Hidden);
+    game.show_master_volume = true;
+    CHECK(game.audio_menu() == AudioMenu::Master);
+    session.show_fps = true;
+    unsigned played = 0;
+    session.open_lobby = [&](boot::Live&, const std::string& mode, boot::StartMatch& pending) {
+        if (mode == "empty")
+            return boot::LobbyExit::Start;
+        pending = [&](render::Window&, const char*, const boot::GameProfile&) {
+            ++played;
+            return true;
+        };
+        return mode == "cancel" ? boot::LobbyExit::Resume : boot::LobbyExit::Start;
+    };
+    for (unsigned i = 1; i <= 10; ++i) {
+        session.rtc_seconds = i;
+        session.prior_frames = session.prior_cycles = i;
+        CHECK(session.visit(live, "cancel") == boot::LobbyExit::Resume);
+        CHECK_FALSE(session.start_match);
+        CHECK(session.rtc_seconds == i);
+        CHECK(session.visit(live, "empty") == boot::LobbyExit::Resume);
+        REQUIRE(session.visit(live, "start") == boot::LobbyExit::Start);
+        auto match = std::exchange(session.start_match, {});
+        session.leave_offline();
+        CHECK_FALSE(session.rtc_seconds);
+        CHECK(session.prior_frames == 0);
+        CHECK(session.prior_cycles == 0);
+        CHECK(session.show_fps.value_or(false));
+        REQUIRE(match(session.window, "test", game));
+        CHECK(played == i);
+    }
+}
 
 struct WindowInput {
     render::Window window;

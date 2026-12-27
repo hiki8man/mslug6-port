@@ -39,7 +39,7 @@ bool WindowRun::open(const BootProfile& profile) {
     }
     const auto make_live = [&] {
         auto candidate = std::make_unique<Live>(session.window);
-        candidate->imgui.set_lobby_available(game.open_lobby != nullptr);
+        candidate->imgui.set_lobby_available(static_cast<bool>(session.open_lobby));
         candidate->imgui.set_game_menu(game.title, patches.menu_entries());
         candidate->imgui.set_crop(game.crop);
         candidate->imgui.set_audio_menu(game.audio_menu());
@@ -111,10 +111,7 @@ void WindowRun::run(GuestRun& guest, std::uint32_t entry) {
             guest.execute(machine, opt, entry);
             return guest.soft_reset;
         },
-        [&] {
-            return game.open_lobby ? game.open_lobby(*live, opt.config, session.start_match)
-                                   : LobbyExit::Resume;
-        });
+        [&] { return session.visit(*live, opt.config); });
     guest.on_dispatch = {};
     store->finish();
     for (;;) {

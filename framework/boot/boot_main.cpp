@@ -51,7 +51,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
 #ifdef DREAM_WITH_RENDERER
     // A developer build can be launched directly from build*/game as well as
     // from the checkout. A portable copy still uses the cartridge prompt.
-    if (argc == 1 && game.open_lobby) {
+    if (argc == 1 && session.open_lobby) {
         const auto dir = std::filesystem::absolute(argv[0]).parent_path();
         const auto source = dir.parent_path().parent_path() / "game" / "game.toml";
         if (dir.filename() == "game" && std::filesystem::is_regular_file(source)) {
@@ -192,8 +192,17 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
 }  // namespace
 
 int dream::boot::run_game(int argc, char** argv, const GameProfile& game) {
+#ifdef DREAM_WITH_RENDERER
+    return run_game(argc, argv, game, game.open_lobby);
+}
+
+int dream::boot::run_game(int argc, char** argv, const GameProfile& game, OpenLobby lobby) {
+#endif
     log::Session logging;
     BootSession session;
+#ifdef DREAM_WITH_RENDERER
+    session.open_lobby = std::move(lobby);
+#endif
     for (;;) {
         session.restart = false;
         const int rc = run_board(argc, argv, game, session);
@@ -206,7 +215,7 @@ int dream::boot::run_game(int argc, char** argv, const GameProfile& game) {
             auto play = std::exchange(session.start_match, {});
             // The board destructor saves personal NVRAM. The room always uses
             // a fresh, non-persistent board and has no access to offline slots.
-            session.atomiswave.reset();
+            session.leave_offline();
             if (game.enable_sprite_tags)
                 game.enable_sprite_tags(false);
             try {

@@ -47,7 +47,7 @@ struct GameProfile {
     void (*capture_state)(Checkpoint&) = nullptr;
     AudioSources (*audio_sources)(Memory&) = nullptr;
 #ifdef DREAM_WITH_RENDERER
-    // Only register pairs whose full machine and video layouts are interchangeable.
+    // Authorize only identity pairs with interchangeable machine and frame layouts.
     bool (*accept_legacy_slot)(std::uint64_t stored, std::uint64_t current) = nullptr;
     bool show_master_volume = false;
     AudioMenu audio_menu() const noexcept {
@@ -64,6 +64,9 @@ struct GameProfile {
 #endif
 };
 
+#ifdef DREAM_WITH_RENDERER
+int run_game(int argc, char** argv, const GameProfile& game, OpenLobby lobby);
+#endif
 int run_game(int argc, char** argv, const GameProfile& game);
 
 }  // namespace dream::boot
