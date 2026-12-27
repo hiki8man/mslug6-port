@@ -123,7 +123,7 @@ void TranslationMissLog::flush(bool closing) noexcept {
             return;
         if (identity_.empty())
             identity_ = header(cfg, image_);
-        const auto dir = profile_.user_dir() / "logs";
+        const auto dir = profile_.logs_dir();
         fs::create_directories(dir);
         // A busy observer retries its outstanding deltas on teardown.
         WriterLock guard(dir, L"Local\\AW.TranslationMissLog.v1", closing);

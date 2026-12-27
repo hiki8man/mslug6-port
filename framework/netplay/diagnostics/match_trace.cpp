@@ -13,6 +13,7 @@
 #include "dream/runtime/system.h"
 
 #include "netplay/room.h"
+#include "host/paths.h"
 #include "rom/rom_setup.h"
 #include <windows.h>
 
@@ -136,7 +137,7 @@ void MatchTrace::write(Machine& m, Result result, std::uint64_t final_hash) {
     std::filesystem::path file;
     if (path_.empty()) {
         static std::atomic<unsigned> seq{0};
-        const auto dir = rom::executable_dir(nullptr) / "logs";
+        const auto dir = host::launcher ? host::launcher->logs : rom::executable_dir(nullptr) / "logs";
         std::filesystem::create_directories(dir);
         file = dir / ("netplay-" + std::to_string(GetCurrentProcessId()) + "-" +
                       std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) +

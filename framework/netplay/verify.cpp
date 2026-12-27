@@ -14,6 +14,7 @@
 #include "dream/runtime/system.h"
 
 #include "boot/boot.h"
+#include "host/paths.h"
 #include "netplay/diagnostics/match_trace.h"
 #include "netplay/driver.h"
 #include "netplay/headless.h"
@@ -723,11 +724,8 @@ static int run_driver(int argc, char** argv, const boot::GameProfile& game,
         if (!explicit_config && !std::filesystem::is_regular_file(boot.config)) {
             // A developer build can be run from Explorer. A standalone copy
             // uses the same local first-run setup as the offline application.
-            const auto dir = std::filesystem::absolute(argv[0]).parent_path();
-            const auto source = dir.parent_path().parent_path() / boot.config;
-            boot.config = dir.filename() == "game" && std::filesystem::is_regular_file(source)
-                              ? source.string()
-                              : "";
+            boot.config = host::development_profile(
+                host::launcher ? host::launcher->root : std::filesystem::absolute(argv[0]).parent_path()).string();
         }
     }
     adapter = bind_adapter(game, adapter);

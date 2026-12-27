@@ -37,6 +37,7 @@ using dream::boot::BootSession;
 
 int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootSession& session) {
     using namespace dream::boot;
+    namespace host = dream::host;
 
     BootOptions opt;
     switch (parse_boot_args(argc, argv, opt)) {
@@ -52,9 +53,10 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
     // A developer build can be launched directly from build*/game as well as
     // from the checkout. A portable copy still uses the cartridge prompt.
     if (argc == 1 && session.open_lobby) {
-        const auto dir = std::filesystem::absolute(argv[0]).parent_path();
-        const auto source = dir.parent_path().parent_path() / "game" / "game.toml";
-        if (dir.filename() == "game" && std::filesystem::is_regular_file(source)) {
+        const auto source = host::development_profile(
+            host::launcher ? host::launcher->root
+                           : std::filesystem::absolute(argv[0]).parent_path());
+        if (!source.empty()) {
             opt.config = source.string();
             opt.window_mode = true;
         }

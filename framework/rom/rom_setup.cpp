@@ -13,6 +13,8 @@
 #include <string_view>
 #include <vector>
 
+#include "host/paths.h"
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -31,6 +33,8 @@ namespace dream::rom {
 namespace fs = std::filesystem;
 
 fs::path executable_dir(const char* argv0) {
+    if (host::launcher)
+        return host::launcher->root;
 #ifdef _WIN32
     wchar_t buf[32768];
     const DWORD n = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
@@ -92,7 +96,8 @@ void load_saved_language(const fs::path& exe_dir, const fs::path& data_dir) {
         return false;
     };
 
-    if (!try_read_lang(exe_dir / "config.toml") && !try_read_lang(data_dir / "config.toml"))
+    const auto settings = host::launcher ? host::launcher->settings : exe_dir / "config.toml";
+    if (!try_read_lang(settings) && !try_read_lang(data_dir / "config.toml"))
         try_read_lang(data_dir / "bindings.txt");
 }
 
@@ -217,7 +222,7 @@ std::shared_ptr<const PreparedCartridge> prepare(const char* argv0, const Cartri
     static std::shared_ptr<const PreparedCartridge> resident;
     static const Cartridge* linked = nullptr;
     const auto root = executable_dir(argv0);
-    data_dir = root / "data";
+    data_dir = host::data_dir(root);
     const std::lock_guard lock(mutex);
     if (resident && linked == &cart)
         return resident;

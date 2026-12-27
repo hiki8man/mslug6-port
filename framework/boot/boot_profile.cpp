@@ -94,7 +94,8 @@ ParseResult load_boot_profile(const char* argv0, const GameProfile& game, BootOp
 #endif
         cfg.binary_path.clear();  // The program lives in the same verified image as the board.
         board.cart_dir = data;
-        board.flash_path = profile.user_dir() / "nvram" / "aw_flash.bin";
+        const auto nvram = host::launcher ? host::launcher->nvram : profile.user_dir() / "nvram";
+        board.flash_path = nvram / "aw_flash.bin";
     }
 #ifndef DREAM_WITH_RENDERER
     if (opt.window_mode) {
@@ -104,7 +105,9 @@ ParseResult load_boot_profile(const char* argv0, const GameProfile& game, BootOp
 #endif
     // Keep data/ read-only after discovery. Import previous settings without
     // replacing the root config or removing a user's original.
-    profile.settings_path = board.cart_dir.parent_path() / "config.toml";
+    profile.settings_path = portable && host::launcher
+                                ? host::launcher->settings
+                                : board.cart_dir.parent_path() / "config.toml";
     if (portable) {
         const auto legacy = board.cart_dir / "config.toml";
         std::error_code ec;

@@ -27,8 +27,8 @@ bool WindowRun::open(const BootProfile& profile) {
     const auto& cfg = profile.config;
     const auto legacy =
         profile.cartridge ? profile.profile_dir / "states" : std::filesystem::path{};
-    store = std::make_unique<SlotStore>(profile.user_dir() / "states", MemorySlot::identity(game),
-                                        legacy, game.accept_legacy_slot);
+    store = std::make_unique<SlotStore>(profile.states_dir(), MemorySlot::identity(game), legacy,
+                                        game.accept_legacy_slot);
     if (session.atomiswave && game.arcade_settings) {
         arcade = game.arcade_settings();
         arcade->on_machine_ready(*session.atomiswave);

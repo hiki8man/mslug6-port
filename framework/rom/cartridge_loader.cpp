@@ -9,6 +9,7 @@
 
 #include "dream/runtime/i18n.h"
 
+#include "host/paths.h"
 #include "rom/chip_data.h"
 #include "rom/rom_setup.h"
 #include "rom/seven_zip.h"
@@ -131,7 +132,8 @@ void organize(const fs::path& data, const std::vector<fs::path>& sources) noexce
     }
 }
 
-Result loose(const fs::path& dir, const Cartridge& cart, std::string& error, bool move) {
+Result loose(const fs::path& dir, const Cartridge& cart, std::string& error,
+             const fs::path* move_to = nullptr) {
     std::vector<fs::path> files;
     for (const auto& spec : cart.chips) {
         auto path = dir / spec.filename;
@@ -160,8 +162,8 @@ Result loose(const fs::path& dir, const Cartridge& cart, std::string& error, boo
         chips.push_back({std::move(memory), 0});
     }
     auto ready = assemble(cart, chips, error);
-    if (ready && move)
-        organize(dir / "data", files);
+    if (ready && move_to)
+        organize(*move_to, files);
     return ready;
 }
 
@@ -230,7 +232,8 @@ bool read_zip(const fs::path& path, const Cartridge& cart, std::vector<ChipData>
     return true;
 }
 
-Result archives(const fs::path& dir, const Cartridge& cart, std::string& error, bool move) {
+Result archives(const fs::path& dir, const Cartridge& cart, std::string& error,
+                const fs::path* move_to = nullptr) {
     std::array<std::vector<fs::path>, 2> candidates;
     std::error_code ec;
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
@@ -255,8 +258,8 @@ Result archives(const fs::path& dir, const Cartridge& cart, std::string& error, 
                        : read_zip(path, cart, chips, error)))
                 continue;
             if (auto ready = assemble(cart, chips, error)) {
-                if (move)
-                    organize(dir / "data", {path});
+                if (move_to)
+                    organize(*move_to, {path});
                 return ready;
             }
         }
@@ -272,25 +275,25 @@ std::shared_ptr<const PreparedCartridge> load_cartridge(const fs::path& root, co
         error = "invalid cartridge profile";
         return {};
     }
-    const auto data = root / "data";
+    const auto data = host::data_dir(root);
     try {
         std::error_code ec;
         const auto before = fs::last_write_time(data, ec);
-        Result result = loose(data, cart, error, false);
+        Result result = loose(data, cart, error);
         if (!result)
-            result = archives(data, cart, error, false);
+            result = archives(data, cart, error);
         if (!result)
-            result = loose(data / "cart", cart, error, false);
+            result = loose(data / "cart", cart, error);
         if (!result)
-            result = loose(root, cart, error, true);
+            result = loose(root, cart, error, &data);
         if (!result)
-            result = archives(root, cart, error, true);
+            result = archives(root, cart, error, &data);
         // Another instance can finish moving a verified root set after our
         // first data/ scan but before we open the last source. Retry once.
         if (!result && before != fs::last_write_time(data, ec)) {
-            result = loose(data, cart, error, false);
+            result = loose(data, cart, error);
             if (!result)
-                result = archives(data, cart, error, false);
+                result = archives(data, cart, error);
         }
         if (result)
             error.clear();
