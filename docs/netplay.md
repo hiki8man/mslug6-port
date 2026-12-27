@@ -26,10 +26,11 @@ runahead resumes at each load exit. These markers keep the protocol 2 values.
 
 ## Build the game with P2P play
 
-The [x64 Windows build](../README.md#windows), [x86 Windows build](build-windows-compat.md#build-the-x86-launcher)
-and the DX11-only configuration enable `DREAM_NETPLAY` by default in new MSVC build
-directories. Use `-DDREAM_NETPLAY=ON` for an older cache, or
-`-DDREAM_NETPLAY=OFF` for offline play. Headless tests require explicit opt-in.
+The [x64 Windows build](../README.md#windows), [x86 XP build](build-windows-compat.md#build-the-x86-launcher),
+[MinGW DLL packages](framework-aot.md#build-a-dll-package) and DX11-only builds
+enable `DREAM_NETPLAY` by default in fresh build directories. Use
+`-DDREAM_NETPLAY=ON` for an older cache or `-DDREAM_NETPLAY=OFF` for offline play.
+Headless tests require explicit opt-in.
 Use a separate build directory and matching SDL3 DLL for each architecture.
 Local F7/F8 save states remain specific to their architecture. Peers exchange
 inputs and checksums and rebuild their own state. The replay cursor uses a
@@ -46,9 +47,10 @@ The separate `mslug6_lan` diagnostic driver keeps its console.
 ```powershell
 cmake -S . -B build-netwin -G Ninja -DCMAKE_BUILD_TYPE=Release `
   -DDREAM_RENDERER=ON -DDREAM_DX11=ON -DDREAM_WIN32_GUI=ON `
+  -DDREAM_NETPLAY=ON -DDREAM_EXTRA_FILTERS=ON `
   -DCMAKE_DEPENDS_USE_COMPILER=OFF "-DSDL3_DIR=$env:SDL3_ROOT/cmake"
 cmake --build build-netwin --target mslug6_boot
-.\build-netwin\game\mslug6_boot.exe
+.\build-netwin\game\mslug6_boot.exe --config game/game.toml --window
 ```
 
 For diagnostics, `mslug6_boot.exe --lobby` opens the lobby directly.
@@ -59,7 +61,7 @@ Use `--lobby` as the first argument when supplying a custom `--port` or
 
 ```powershell
 cmake --build build-netwin --target mslug6_lan
-.\build-netwin\game\mslug6_lan.exe --lobby
+.\build-netwin\game\mslug6_lan.exe --lobby --config game/game.toml
 ```
 
 ## Build and check the headless core
@@ -145,11 +147,9 @@ to force replay for comparison. The session summary reports `reused`.
 
 ## Play from the lobby
 
-Each player prepares matching game data locally. Both players can compile
-their own copy of the same release. Install paths, TOML formatting, and
-personal controller, sound and display settings can differ. Use window
-builds on both PCs. Older builds that compare executable bytes need to
-be updated on both sides.
+Each player needs a matching release and local cartridge dump. Install paths,
+TOML formatting, renderer choices and personal controls and volume can differ.
+Use window builds on both PCs. Update both peers to [simulation core 4](#compatibility-checks).
 
 1. Open **Tab → P2P Play**. The game pauses and keeps the current
    single-player picture visible behind the lobby.
@@ -208,6 +208,13 @@ uses session identifiers, checksums and control retries over plain UDP
 without encryption or peer authentication.
 
 ## Compatibility checks
+
+This version uses **protocol 2, simulation core 4**. Core 3 peers must update
+before joining. The protocol works across x86 and x64 without exchanging
+local save states. Keep the same interpreter mode and game translation on both
+peers. With [external AOT](framework-aot.md#replace-an-external-core) use
+the corresponding core update for each CPU architecture. A successful
+handshake cannot prove that two different translations behave identically.
 
 The lobby and direct IP sessions use the same compatibility record. The
 handshake compares protocol, simulation core, game and rules revisions,
@@ -316,7 +323,14 @@ The session resolves opposing directions once and reuses the result on retries
 of the same frame. Rollback uses the recorded frame inputs. Menu navigation
 and window shortcuts still handle key events.
 
-Audio uses an independent AICA mixer. The guest records slot and mixer
+After the initial snapshot, core 4 advances guest AICA channel state but
+skips output mixing and DSP processing on the simulation thread. This applies
+to forward play, replay and runahead on headless and windowed peers.
+The guest PCM digest then covers silent samples, so compare actual playback
+separately when checking audible differences. Offline play still mixes
+the guest audio directly.
+
+Match audio uses an independent AICA mixer. The guest records slot and mixer
 writes at sample offsets and shares unchanged 16 KiB pages of wave memory
 between pending packets. The recorder checks only pages touched by the
 current step or rolled back since the last sample. Discarded previews
@@ -590,7 +604,8 @@ or filter can remain local only if it leaves guest-visible state unchanged.
    Exclude the offline board's normal save when starting the first match.
 
 Validate the project's [Windows compatibility targets](build-windows-compat.md)
-separately. The x86 runtime saves the x87 and SSE state around fiber switches
+separately. MinGW x86 resumes SH-4 dispatch on one host stack.
+MSVC x86 saves the x87 and SSE state around fiber switches
 because [Windows XP lacks the floating-point switch flag](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createfiberex).
 After restoring a checkpoint, execution resumes with the guest FPSCR mode.
 Peer checksums use integer operations and require no SSE4.2 CRC instructions.

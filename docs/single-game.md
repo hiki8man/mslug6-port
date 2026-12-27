@@ -1,7 +1,8 @@
 # One game per checkout
 
-A checkout builds one Atomiswave title. Its executable contains translated SH-4 code and
-a matching game profile. Changing the cartridge at launch cannot select a different title.
+A checkout builds one Atomiswave title. Each release pairs translated SH-4 code with
+a matching game profile. See [Windows package formats](framework-aot.md).
+Changing the cartridge at launch cannot select a different title.
 
 **Building Metal Slug 6?** This repository already contains its adapter in `game/`.
 Go straight to [cartridge preparation](../README.md#prepare-the-rom-data).
@@ -108,11 +109,12 @@ A generated adapter alone cannot establish that the game boots or plays correctl
 For windowed builds, follow the [platform instructions](../README.md#building-from-source)
 with your own target name. Launch with `--config game/game.toml --window` to use the
 source tree's `local/` files. A launch without `--config` uses the embedded profile and
-the executable's adjacent `data/` directory. The Windows packager reads the generated
-`project.json`, creates an empty `data/`, and refuses a nonempty output directory.
+`data/` beside the executable for the cartridge. The Windows packager reads the
+generated `project.json`, includes `data/core.aot` only for external AOT packages
+and refuses a nonempty output directory.
 
 The launcher accepts different data paths in `--config`. The game ID, entry point,
-load address and link address must match the profile compiled into the executable.
+load address and link address must match the profile linked into the release.
 Rebuild after changing the memory map. The loader checks the program length against
 `payload_size`, verifies that the image fits in one main RAM mirror and checks that
 the entry points to a complete instruction inside it.
@@ -188,5 +190,5 @@ Close the game and keep a backup. For the **same title and revision**, copy the 
 Copy the old `src/game/config.toml` to `local/config.toml` if you want to keep your
 menu preferences. Manually copy the flash and SRAM files from the old `src/game/nvram/`
 or older `src/game/save/` into `local/nvram/`. For a portable package, copy them into
-`data/nvram/` next to the executable. Keep a newer destination file if one already exists.
+`nvram/` next to the executable. Keep a newer destination file if one already exists.
 The tools do not search old checkouts or copy saves between source and portable builds.

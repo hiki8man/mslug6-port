@@ -1,9 +1,11 @@
 # Windows compatibility builds
 
-Build on a modern Windows development machine with MSVC, Ninja, CMake 3.24 or newer,
+For static EXE packages, build on a modern Windows development machine with MSVC, Ninja, CMake 3.24 or newer,
 Python 3.11 or newer and the Windows SDK including `fxc.exe`. Follow the
 [cartridge preparation instructions](../README.md#prepare-the-rom-data) first.
 Use separate build and package directories for each architecture.
+For [MinGW DLL packages](framework-aot.md#build-a-dll-package), both architectures
+target Windows 7 SP1 or later. Use the x86 MSVC build below for XP.
 
 | Release target | CPU | Automatic renderer order |
 | --- | --- | --- |
@@ -56,6 +58,7 @@ This configuration does not look for the Vulkan SDK or loader.
 ```powershell
 cmake -S . -B build-xp -G Ninja -DCMAKE_BUILD_TYPE=Release `
   -DCMAKE_TRY_COMPILE_CONFIGURATION=Release -DDREAM_WINDOWS_COMPAT=xp `
+  -DAW_FRAMEWORK_DLL=OFF -DDREAM_NETPLAY=ON -DDREAM_EXTRA_FILTERS=ON `
   -DDREAM_RENDERER=ON -DDREAM_WIN32_GUI=ON -DDREAM_WERROR=OFF `
   "-DSDL3_DIR=$prefix/cmake"
 cmake --build build-xp --target mslug6_boot --parallel 4

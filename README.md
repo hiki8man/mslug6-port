@@ -27,17 +27,15 @@ You can play the game from start to finish. The port remains under active develo
   - **Render Timing Optimization** (`render_timing`) lets late battle frames start drawing as soon as the back buffer is free. Display swaps remain synchronized to VBlank.
   - **Loading Optimization** (`loading_optimization`) speeds up cartridge transfers and reduces idle-thread overhead while preserving the boot warning countdown.
   - **Map Resource Preload** (`map_resource_preload`) prepares the map animation archive index in advance and reuses it at scripted transitions, including 1-1-2, 3-03 and 3-04.
-- **Automatic cartridge preparation** verifies and prepares your cartridge dump on first launch. [Running the Windows package](#running-the-windows-package)
+- **Cartridge loading** accepts a complete set of loose chips, a ZIP or a 7Z archive. [Running the Windows package](#running-the-windows-package)
 
 ## Running the Windows Package
 
-1. Extract the Windows package to a folder and find `data/` next to `MetalSlug6.exe`.
-2. Copy a `.zip` containing all chip files from your own lawful cartridge dump into `data/`.
-   Keep the chip filenames inside the ZIP. You can use any ZIP filename, and the chip files may
-   be at the root of the ZIP or inside a folder. You can also place the loose chip files directly
-   in `data/`.
-3. Start `MetalSlug6.exe`. On first launch, it extracts and verifies the chip files and prepares
-   them for play. After successful preparation, it removes the copy of the ZIP from `data/`.
+1. Extract the complete package into a writable folder. Keep its executable, DLLs and any included `data/core.aot` together.
+2. Put your own lawful cartridge dump in `data/` as loose chips or a single unencrypted ZIP or 7Z. Keep the original chip names. The archive name can vary.
+3. Start `MetalSlug6.exe`. It verifies the chips and reads archives directly in memory. No compiler is needed.
+
+If you put a complete dump beside the executable, the launcher moves it into `data/` after verification when possible. It keeps archives intact and leaves conflicting files alone. See [package layouts and archive limits](docs/framework-aot.md#player-files).
 
 In the combined Windows build, open **Tab → Video Settings**, select a renderer, then choose
 **Apply renderer and restart game**.
@@ -54,7 +52,7 @@ also pass `--dx11`, `--vulkan`, `--dx9`, or `--opengl`.
 ```text
 framework/
 ├── aw/              Atomiswave board, flash, cartridge bus and arcade controls
-├── rom/             Portable dump verification and first-launch preparation
+├── rom/             Cartridge discovery, archive reading and verification
 ├── runtime/         SH-4 execution, AICA, PVR, memory and other devices
 ├── native/          Shared native routines registered by the game adapter
 ├── netplay/         Optional UDP sessions, input prediction and rollback
@@ -66,7 +64,7 @@ framework/
 game/                Metal Slug 6 profile, hooks, patches, settings and translations
 translator/          SH-4 to C++ translator
 cmake/               Shared build rules, including aw_add_game()
-tools/               Project setup, preparation, translation and packaging
+tools/               Cartridge preparation, translation and packaging
 tests/               SH-4 translation tests
 third_party/         Vendored dependencies and notices
 docs/                Architecture and build guides
@@ -97,7 +95,8 @@ Keep any newer files at the destination. Run the preparation steps below again a
 ### Prepare the ROM data
 
 Place your own lawful cartridge dump in `local/rom/` as individual chip files or a single ZIP archive.
-Keep the original chip filenames inside the ZIP.
+Keep the original chip filenames inside the ZIP. For a 7Z, extract the chips to
+`local/rom/` first. The Python build tools accept loose chips and ZIP only.
 
 ```sh
 python -m pip install numpy
@@ -112,29 +111,32 @@ without a payload, run the configure command again to add the `mslug6_boot` targ
 ### Linux
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDREAM_RENDERER=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDREAM_RENDERER=ON -DDREAM_EXTRA_FILTERS=ON
 cmake --build build --target mslug6_boot --parallel
 ./build/game/mslug6_boot --config game/game.toml --window
 ```
 
 ### Windows
 
-The x64 package targets Windows 7 SP1 and later. For the separate x86 SSE2 build targeting
-Windows XP SP3, see [Windows compatibility builds](docs/build-windows-compat.md).
-Keep the two SDL3 DLLs in separate package folders.
+Choose a separate build directory for each compiler, architecture and package format.
+
+- **MSVC** links the game into a static EXE. The example below targets Windows 7 SP1 x64. See [Windows compatibility builds](docs/build-windows-compat.md) for Windows XP SP3 x86 with SSE2 and the required SDL3 build.
+- **MinGW with Ninja** defaults to a game-specific `framework.dll` containing compressed, ahead-of-time compiled code. Both x86 with SSE2 and x64 target Windows 7 SP1 or later. See [DLL builds](docs/framework-aot.md#build-a-dll-package) for embedded and replaceable cores.
 
 Use an x64 Developer PowerShell for Visual Studio with Ninja, the Vulkan SDK, and Windows SDK
 `fxc`. Set the `SDL3_ROOT` environment variable to the SDL3 development package directory for
 Visual C++. The `DREAM_VULKAN_DX11` option builds all four renderers. The launcher loads graphics libraries on demand. A compatible Direct3D or OpenGL
 driver can run the game without a Vulkan loader.
 
-New Windows desktop builds with `DREAM_VULKAN_DX11=ON`, `DREAM_DX11=ON` or `DREAM_WINDOWS_COMPAT=xp` include P2P play.
-For an existing build directory, pass `-DDREAM_NETPLAY=ON` to override a cached off setting.
-Use `-DDREAM_NETPLAY=OFF` for an offline build.
+New switchable Windows builds enable sprite filters and P2P play by default.
+The examples also set both options explicitly for existing CMake caches.
+Use `-DDREAM_NETPLAY=OFF` for offline builds. Both peers need a compatible
+[netplay core](docs/netplay.md#compatibility-checks).
 
 ```powershell
 cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DDREAM_RENDERER=ON `
   -DDREAM_VULKAN_DX11=ON -DDREAM_WINDOWS_COMPAT=win7 -DDREAM_WERROR=OFF `
+  -DDREAM_NETPLAY=ON -DDREAM_EXTRA_FILTERS=ON -DAW_FRAMEWORK_DLL=OFF `
   -DDREAM_WIN32_GUI=ON "-DSDL3_DIR=$env:SDL3_ROOT/cmake"
 cmake --build build-win --target mslug6_boot --parallel
 .\build-win\game\mslug6_boot.exe --config game/game.toml --window
@@ -144,24 +146,27 @@ cmake --build build-win --target mslug6_boot --parallel
 
 After building `mslug6_boot`, run the packager. It reads the game name and executable
 from the generated `build-win/game/profile/project.json`. The default output is
-`dist/MetalSlug6/` for x64 or `dist/MetalSlug6-x86/` for XP. The destination must be
+`dist/MetalSlug6/` for x64 or `dist/MetalSlug6-x86/` for x86. The destination must be
 empty or absent. To keep multiple builds, choose a fresh `-OutDir` for each one.
 
 ```powershell
 pwsh -File tools/package_release.ps1 -BuildDir build-win -OutDir dist/MetalSlug6-release
 ```
 
-The packager creates an empty `data/` directory. Follow [Package setup](#running-the-windows-package)
-to run the game. The two launch modes use separate data directories.
+The packager includes the matching runtime files and licenses. Supply the cartridge
+separately as described in [Package setup](#running-the-windows-package).
 
-| Launch mode | Cartridge files | Menu settings | BIOS flash and TEST settings |
-| --- | --- | --- | --- |
-| Source build with `--config game/game.toml` | `local/rom/` | `local/config.toml` | `local/nvram/` |
-| Portable launch without `--config` | `data/cart/` after setup | `data/config.toml` | `data/nvram/` |
+| Launch mode | Cartridge files | Menu settings | Board settings | Quick saves |
+| --- | --- | --- | --- | --- |
+| Source build with `--config game/game.toml` | `local/rom/` | `local/config.toml` | `local/nvram/` | `local/states/` |
+| Portable launch without `--config` | `data/` | `config.toml` | `nvram/` | `states/` |
 
-Quick saves use `states/slot1.state` through `states/slot9.state` beside the `nvram/` directory in each launch mode. Wait for the disk confirmation before copying a file.
+Portable paths are relative to the executable. Keep legacy `data/` folders when
+upgrading. [Quick saves](docs/save-state.md) depend on the compiler and architecture.
+Wait for disk confirmation before copying a slot.
 
-Each launch writes a separate [runtime log](docs/logging.md) under `logs/` beside the executable. Windows crash dumps are disabled by default.
+Each launch writes a separate [runtime log](docs/logging.md) under `logs/` beside
+the executable. Windows crash dumps are disabled by default.
 
 For a development build, see [finding untranslated SH-4 functions](docs/discovery.md).
 It describes the optional interpreter fallback and the automatic discovery logs.

@@ -1,6 +1,6 @@
-# Reproducible checks for a new port
+# Reproducible checks for Metal Slug 6
 
-These examples use PowerShell, Python 3 and a game target named `demo`.
+These examples use PowerShell, Python 3 and the Metal Slug 6 targets.
 Replace the executable names and paths with the ones from your build.
 Keep game data, NVRAM, captures and generated reports outside version control.
 
@@ -12,8 +12,8 @@ initialised from the same snapshot. Do not reuse the board modified by the
 first run for the second.
 
 ```powershell
-.\build\game\demo_boot.exe --config a/game.toml --rtc-seed 1700000000 --replay-input scene.rep --trace-from 2880 --max-frames 3480 --frame-trace a.csv --no-spin-skip
-.\build\game\demo_boot.exe --config b/game.toml --rtc-seed 1700000000 --replay-input scene.rep --trace-from 2880 --max-frames 3480 --frame-trace b.csv
+.\build\game\mslug6_boot.exe --config a/game.toml --rtc-seed 1700000000 --replay-input scene.rep --trace-from 2880 --max-frames 3480 --frame-trace a.csv --no-spin-skip
+.\build\game\mslug6_boot.exe --config b/game.toml --rtc-seed 1700000000 --replay-input scene.rep --trace-from 2880 --max-frames 3480 --frame-trace b.csv
 python tools/compare_frames.py a.csv b.csv
 python tools/compare_frames.py a.csv b.csv --from-frame 2900 --to-frame 3100 --columns ram,vram,ta,pcm
 ```
@@ -44,8 +44,8 @@ Build the translator and runtime with `DREAM_DEV_INTERPRETER=ON` and
 regenerate the translated units. Choose separate paths for each run.
 
 ```powershell
-.\build\game\demo_boot.exe --config a/game.toml --max-frames 300 --coverage boot.log
-.\build\game\demo_boot.exe --config b/game.toml --max-frames 600 --coverage play.log
+.\build\game\mslug6_boot.exe --config a/game.toml --max-frames 300 --coverage boot.log
+.\build\game\mslug6_boot.exe --config b/game.toml --max-frames 600 --coverage play.log
 python tools/merge_coverage.py boot.log play.log --out candidates.toml --report coverage.csv
 ```
 
@@ -77,14 +77,17 @@ Inspect the skip counter and compare the traces before timing a run.
 ## Verify rollback under packet loss
 
 Use a build with netplay and a registered game. Both peers need compatible
-simulation revisions. Core revision 3 uses VBlank Out dispatch and resumable
-exception frames. Rebuild both peers and regenerate translated units.
+simulation revisions. [Core revision 4](netplay.md#compatibility-checks)
+keeps VBlank Out dispatch and resumable exception frames. After the initial
+checkpoint the simulation skips AICA output mixing and DSP processing.
+Guest PCM hashes cannot verify the local playback mixer. Rebuild both
+peers and regenerate translated units before comparing results.
 To disable polling optimisation on both peers for a baseline, set
 `DREAM_SPIN_SKIP=0` in the launching process. Leave it unset or set it
 to `1` for normal play.
 
 ```powershell
-python framework/netplay/tests/lan.py .\build\game\demo_lan.exe --steps 240 --pulse --lag-ms 24 --jitter-ms 10 --loss-pct 3 --burst-every 67 --burst-count 2 --net-seed 42 --require-rollback
+python framework/netplay/tests/lan.py .\build\game\mslug6_lan.exe --steps 240 --pulse --lag-ms 24 --jitter-ms 10 --loss-pct 3 --burst-every 67 --burst-count 2 --net-seed 42 --require-rollback
 ```
 
 The delay is one-way. The simulator applies jitter, independent loss and

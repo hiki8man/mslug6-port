@@ -55,12 +55,13 @@ The board keeps its settings in the 29L001MC and reprograms it on first boot: th
 protection sequence (`AA`/`55` at `0xAAAA`/`0x5555` or `0x5555`/`0x2AAA`), then `0xA0` program,
 `0x80`+`0x30` sector erase, `0x90` autoselect, `0xF0` reset. The image is
 `local/nvram/aw_flash.bin` when using `--config game/game.toml`. A portable launch uses
-`data/nvram/aw_flash.bin`. The board stores battery-backed SRAM, including the game's
+`nvram/aw_flash.bin` beside the executable. The board stores battery-backed SRAM, including the game's
 TEST settings, in `aw_flash.bin.sram.bin` next to the flash file.
 
-On first use, the board starts with erased flash and zero-filled SRAM. For each missing
-image it can also read the adjacent legacy `save/` directory and persist later writes in
-`nvram/`. To keep files from an earlier checkout, [copy them manually](single-game.md#migrating-local-files).
+On first use, the board starts with erased flash and zero-filled SRAM. For each
+missing image the loader also checks `data/nvram/`, `data/save/` and `save/`
+under the user directory, in that order. Subsequent writes go to `nvram/`.
+To keep files from an earlier checkout, [copy them manually](single-game.md#migrating-local-files).
 
 ## Inputs
 
@@ -117,7 +118,9 @@ when a setting takes effect.
 ## Metal Slug 6 patches
 
 The launcher reads `[patches]` from `local/config.toml` for source runs or
-`data/config.toml` for portable runs. If the file is absent, it checks `patches.toml`
+`config.toml` beside the executable for portable runs. If the root file is
+missing, the portable launcher first tries to import `data/config.toml`.
+If no settings file exists, it checks `patches.toml`
 in the profile directory. The [source template](../game/patches.toml) lists the defaults.
 Restart the game after changing a loading patch.
 
