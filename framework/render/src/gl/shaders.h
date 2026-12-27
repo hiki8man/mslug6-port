@@ -34,6 +34,7 @@ layout(std140) uniform Fog {
     vec4 table[64];
 };
 uniform sampler2D source_texture;
+uniform sampler2D palette_texture;
 uniform vec4 clip_rect;
 // xy is the origin in texels. zw is the inverse page side and tile side for
 // ordinary tiles, or the ownership mask offset and negative scale for softening.
@@ -82,6 +83,24 @@ vec4 softened_sprite(vec2 uv) {
         return vec4(0.0);
     return floor(vec4(rgba.rgb / rgba.a, rgba.a) * 255.0 + 0.5) / 255.0;
 }
+vec4 sample_palette_entry(float raw_idx, uint pal_base) {
+    int idx = (int(clamp(floor(raw_idx * 255.0 + 0.5), 0.0, 255.0)) + int(pal_base)) & 1023;
+    return texelFetch(palette_texture, ivec2(idx, 0), 0);
+}
+vec4 sample_palette_bilinear(vec2 uv, uint pal_base) {
+    vec2 sz = vec2(textureSize(source_texture, 0));
+    vec2 p = uv * sz - 0.5;
+    vec2 f = floor(p);
+    vec2 w = p - f;
+    vec2 base_uv = (f + 0.5) / sz;
+    vec2 du = vec2(1.0 / sz.x, 0.0);
+    vec2 dv = vec2(0.0, 1.0 / sz.y);
+    vec4 c00 = sample_palette_entry(textureLod(source_texture, base_uv, 0.0).r, pal_base);
+    vec4 c10 = sample_palette_entry(textureLod(source_texture, base_uv + du, 0.0).r, pal_base);
+    vec4 c01 = sample_palette_entry(textureLod(source_texture, base_uv + dv, 0.0).r, pal_base);
+    vec4 c11 = sample_palette_entry(textureLod(source_texture, base_uv + du + dv, 0.0).r, pal_base);
+    return mix(mix(c00, c10, w.x), mix(c01, c11, w.x), w.y);
+}
 void main() {
     uint clip_mode = flags.y;
     if (clip_mode >= 2u) {
@@ -107,7 +126,17 @@ void main() {
                 local = floor(local) + 0.5;
             uv = (sprite_tile.xy + local) * sprite_tile.z;
         }
-        vec4 texel = sprite_tile.w < 0.0 ? softened_sprite(uv) : texture(source_texture, uv);
+        uint pal_mode = (mode >> 11u) & 3u;
+        uint pal_base = (mode >> 13u) & 1023u;
+        vec4 texel;
+        if (sprite_tile.w < 0.0)
+            texel = softened_sprite(uv);
+        else if (pal_mode == 1u)
+            texel = sample_palette_entry(texture(source_texture, uv).r, pal_base);
+        else if (pal_mode == 2u)
+            texel = sample_palette_bilinear(uv, pal_base);
+        else
+            texel = texture(source_texture, uv);
         if ((mode & 8u) != 0u)
             texel.a = 1.0;
         uint shading = mode & 3u;

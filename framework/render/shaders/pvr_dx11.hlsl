@@ -19,9 +19,12 @@ cbuffer Draw : register(b1) {
     float4 texture_uv_bounds;
     uint4 sprite_skip[2];
     float4 sprite_tile;  // Origin in texels, inverse atlas side, tile side.
+    uint palette_base;
+    uint3 palette_padding;
 };
 
 Texture2D<float4> source_texture : register(t0);
+Texture2D<float4> palette_texture : register(t1);
 SamplerState source_sampler : register(s0);
 
 struct Vertex {
@@ -42,7 +45,8 @@ struct Fragment {
 Fragment geometry_vertex(Vertex v) {
     Fragment out_vertex;
     const float depth = v.pos.z;
-    out_vertex.position = float4(v.pos.xy * screen_scale + screen_offset, 0.0, 1.0);
+    const float z = saturate(depth * (1.0 / 16777216.0));
+    out_vertex.position = float4(v.pos.xy * screen_scale + screen_offset, z, 1.0);
     out_vertex.guest_position = v.pos.xy;
     out_vertex.uv = float3(v.uv * depth, depth);
     out_vertex.base = v.base.bgra * depth;
@@ -60,11 +64,6 @@ float fog_factor(float depth) {
     return lerp(factors.x, factors.y, frac(mantissa));
 }
 
-struct GeometryOutput {
-    float4 colour : SV_Target;
-    float depth : SV_Depth;
-};
-
 float2 source_uv(float2 uv) {
     if (sprite_tile.w == 0.0)
         return uv;
@@ -76,12 +75,74 @@ float2 source_uv(float2 uv) {
     return (sprite_tile.xy + local) * sprite_tile.z;
 }
 
+float4 sprite_pixel(float2 p) {
+    const uint2 q = uint2(clamp(floor(p), 0.0, 255.0));
+    const float4 rgba = source_texture.Load(int3(int2(q), 0));
+    return float4(rgba.rgb * rgba.a, rgba.a);
+}
+
+// Universal pixel-shader linear softening (same math as D3D9/OpenGL),
+// used as a fallback when D3D11 compute sprite filters are unavailable.
+float4 softened_sprite(float2 uv) {
+    const float2 local = uv * 16.0;
+    if (sprite_tile.z > 0.0) {
+        const float row = floor(sprite_tile.z / 256.0);
+        const float2 origin = float2(sprite_tile.z - row * 256.0, row);
+        const float2 texel = clamp(floor(local + 0.0001), 0.0, 15.0);
+        if (sprite_pixel(origin + texel).a > 0.5)
+            discard;
+    }
+    const float scale = -sprite_tile.w;
+    const float2 dst = clamp(floor(local * scale), 0.0, 16.0 * scale - 1.0);
+    const float2 src = (dst + 0.5) / scale - 0.5;
+    const float2 p = sprite_tile.xy + floor(src);
+    const float2 weight = saturate((frac(src) - 0.5) * (scale * 0.5) + 0.5);
+    const float4 top = lerp(sprite_pixel(p), sprite_pixel(p + float2(1, 0)), weight.x);
+    const float4 bottom = lerp(sprite_pixel(p + float2(0, 1)), sprite_pixel(p + 1.0), weight.x);
+    float4 rgba = lerp(top, bottom, weight.y);
+    rgba.rgb /= max(rgba.a, 1e-7);
+    return floor(saturate(rgba) * 255.0 + 0.5) / 255.0;
+}
+
+float4 sample_palette_entry(float raw_idx) {
+    const int idx = int(clamp(floor(raw_idx * 255.0 + 0.5), 0.0, 255.0)) + int(palette_base);
+    return palette_texture.Load(int3(idx & 1023, 0, 0));
+}
+
+float4 sample_palette_bilinear(float2 uv) {
+    uint width, height;
+    source_texture.GetDimensions(width, height);
+    const float2 sz = float2(width, height);
+    const float2 p = uv * sz - 0.5;
+    const float2 f = floor(p);
+    const float2 w = p - f;
+    const float2 base_uv = (f + 0.5) / sz;
+    const float2 du = float2(1.0 / sz.x, 0.0);
+    const float2 dv = float2(0.0, 1.0 / sz.y);
+    const float4 c00 = sample_palette_entry(source_texture.SampleLevel(source_sampler, base_uv, 0).r);
+    const float4 c10 =
+        sample_palette_entry(source_texture.SampleLevel(source_sampler, base_uv + du, 0).r);
+    const float4 c01 =
+        sample_palette_entry(source_texture.SampleLevel(source_sampler, base_uv + dv, 0).r);
+    const float4 c11 =
+        sample_palette_entry(source_texture.SampleLevel(source_sampler, base_uv + du + dv, 0).r);
+    return lerp(lerp(c00, c10, w.x), lerp(c01, c11, w.x), w.y);
+}
+
 float4 sample_grid_texel(float3 uv_w, float2 fallback_uv, float2 dx, float2 dy, float4 bounds,
                          bool use_texture_alpha) {
     const float2 uv = uv_w.z > 0.0 ? uv_w.xy / uv_w.z : fallback_uv;
     const float scale = sprite_tile.w > 0.0 ? sprite_tile.w * sprite_tile.z : 1.0;
-    float4 tap = source_texture.SampleGrad(source_sampler, source_uv(clamp(uv, bounds.xy, bounds.zw)),
-                                          dx * scale, dy * scale);
+    const float2 clamped = clamp(uv, bounds.xy, bounds.zw);
+    const uint pal_mode = (mode >> 13) & 3u;
+    float4 tap;
+    if (pal_mode == 1u)
+        tap = sample_palette_entry(
+            source_texture.SampleGrad(source_sampler, clamped, dx * scale, dy * scale).r);
+    else if (pal_mode == 2u)
+        tap = sample_palette_bilinear(clamped);
+    else
+        tap = source_texture.SampleGrad(source_sampler, source_uv(clamped), dx * scale, dy * scale);
     if (use_texture_alpha)
         tap.rgb *= tap.a;
     return tap;
@@ -114,7 +175,7 @@ float4 sample_integer_texture_grid(Fragment f) {
     return filtered;
 }
 
-GeometryOutput geometry_pixel(Fragment f) {
+float4 geometry_pixel(Fragment f) : SV_Target {
     float4 grid_texel = 0.0;
     if (texture_step > 0.0)
         grid_texel = sample_integer_texture_grid(f);
@@ -131,7 +192,13 @@ GeometryOutput geometry_pixel(Fragment f) {
                              (texture_uv_bounds.zw - texture_uv_bounds.xy);
         const uint2 texel = uint2(clamp(floor(local * 16.0 + 0.0001), 0.0, 15.0));
         const uint index = texel.y * 16u + texel.x;
-        if ((sprite_skip[index / 128u][(index / 32u) % 4u] & (1u << (index % 32u))) != 0u)
+        const uint4 words = index < 128u ? sprite_skip[0] : sprite_skip[1];
+        const uint shift = (index >> 5u) & 3u;
+        const uint word = shift == 0u ? words.x
+                        : shift == 1u ? words.y
+                        : shift == 2u ? words.z
+                                      : words.w;
+        if ((word & (1u << (index & 31u))) != 0u)
             discard;
     }
     float4 base = f.base / depth;
@@ -140,8 +207,18 @@ GeometryOutput geometry_pixel(Fragment f) {
         base.a = 1.0;
     float4 colour = base;
     if ((mode & 4) != 0) {
-        float4 texel = texture_step > 0.0 ? grid_texel
-                                         : source_texture.Sample(source_sampler, source_uv(uv));
+        const uint pal_mode = (mode >> 13) & 3u;
+        float4 texel;
+        if (texture_step > 0.0)
+            texel = grid_texel;
+        else if (sprite_tile.w < 0.0)
+            texel = softened_sprite(uv);
+        else if (pal_mode == 1u)
+            texel = sample_palette_entry(source_texture.Sample(source_sampler, uv).r);
+        else if (pal_mode == 2u)
+            texel = sample_palette_bilinear(uv);
+        else
+            texel = source_texture.Sample(source_sampler, source_uv(uv));
         if ((mode & 1024) != 0)
             texel.rgb = texel.a > 0.0 ? texel.rgb / texel.a : 0.0;
         if ((mode & 8) != 0)
@@ -169,10 +246,7 @@ GeometryOutput geometry_pixel(Fragment f) {
         colour = float4(table_colour.rgb, fog_factor(depth));
     if ((mode & 32) != 0 && colour.a < alpha_ref)
         discard;
-    GeometryOutput result;
-    result.colour = saturate(colour);
-    result.depth = log2(1.0 + max(100000.0 * depth, -0.999999)) / 34.0;
-    return result;
+    return saturate(colour);
 }
 
 struct PresentVertex {

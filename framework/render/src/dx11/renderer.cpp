@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 
@@ -25,6 +26,10 @@ namespace {
 
 constexpr float kBlack[] = {0, 0, 0, 1};
 constexpr DXGI_FORMAT kColourFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+constexpr std::size_t kMaxTextures = 8192;
+constexpr std::size_t kEvictThreshold = kMaxTextures * 3 / 4;
+constexpr std::uint64_t kEvictGraceFrames = 120;
+constexpr std::size_t kMaxRoutineEvictions = 8;
 
 struct FrameConstants {
     float scale[2], offset[2];
@@ -39,6 +44,8 @@ struct DrawConstants {
     float texture_uv_bounds[4];
     SpriteMask sprite_skip;
     std::array<float, 4> sprite_tile;
+    std::uint32_t palette_base;
+    std::uint32_t palette_padding[3];
 };
 
 struct DrawItem {
@@ -104,6 +111,9 @@ bool Renderer::create(SDL_Window* window, bool vsync, bool validation) {
         !check(dxgi->GetAdapter(&adapter), "DXGI adapter") ||
         !check(adapter->GetParent(IID_PPV_ARGS(&factory)), "DXGI factory"))
         return false;
+    ComPtr<IDXGIDevice1> dxgi1;
+    if (SUCCEEDED(dxgi.As(&dxgi1)))
+        dxgi1->SetMaximumFrameLatency(1);
     DXGI_ADAPTER_DESC adapter_info{};
     if (SUCCEEDED(adapter->GetDesc(&adapter_info)))
         std::printf("window: Direct3D 11 on %ls\n", adapter_info.Description);
@@ -148,6 +158,20 @@ bool Renderer::create(SDL_Window* window, bool vsync, bool validation) {
                     static_cast<unsigned long>(flip_result));
     }
     factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+    constexpr std::array<DXGI_FORMAT, 3> kNative16Candidates{
+        DXGI_FORMAT_B5G5R5A1_UNORM,
+        DXGI_FORMAT_B5G6R5_UNORM,
+        DXGI_FORMAT_B4G4R4A4_UNORM,
+    };
+    constexpr UINT kNative16Required =
+        D3D11_FORMAT_SUPPORT_TEXTURE2D | D3D11_FORMAT_SUPPORT_SHADER_SAMPLE;
+    native16_formats_.fill(DXGI_FORMAT_UNKNOWN);
+    for (std::size_t i = 0; i < kNative16Candidates.size(); ++i) {
+        UINT support = 0;
+        if (SUCCEEDED(device_->CheckFormatSupport(kNative16Candidates[i], &support)) &&
+            (support & kNative16Required) == kNative16Required)
+            native16_formats_[i] = kNative16Candidates[i];
+    }
     return create_shaders() && create_states();
 }
 
@@ -179,25 +203,48 @@ bool Renderer::create_shaders() {
         return false;
     D3D11_BUFFER_DESC desc{};
     desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    desc.Usage = D3D11_USAGE_DYNAMIC;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     desc.ByteWidth = sizeof(FrameConstants);
     if (!check(device_->CreateBuffer(&desc, nullptr, &frame_constants_), "frame constants"))
         return false;
     desc.ByteWidth = sizeof(DrawConstants);
-    if (!check(device_->CreateBuffer(&desc, nullptr, &draw_constants_), "draw constants"))
-        return false;
+    return check(device_->CreateBuffer(&desc, nullptr, &draw_constants_), "draw constants");
+}
 
-    const auto create_filter = [&](SpriteFilter filter, const void* bytecode, std::size_t size) {
-        return check(device_->CreateComputeShader(bytecode, size, nullptr,
-                                                  &sprite_shaders_[static_cast<unsigned>(filter)]),
-                     "sprite compute shader");
-    };
-    desc.ByteWidth = 16;
-    return create_filter(SpriteFilter::LinearSoftening, dx11_sprite_linear_softening,
-                         sizeof dx11_sprite_linear_softening) &&
-           create_filter(SpriteFilter::ScaleNxPlus, dx11_sprite_scale_nx_plus,
-                         sizeof dx11_sprite_scale_nx_plus) &&
-           create_filter(SpriteFilter::Xbrz, dx11_sprite_xbrz, sizeof dx11_sprite_xbrz) &&
-           check(device_->CreateBuffer(&desc, nullptr, &sprite_constants_), "sprite constants");
+bool Renderer::ensure_sprite_pipeline(SpriteFilter filter) {
+    if (!sprite_constants_) {
+        D3D11_BUFFER_DESC desc{};
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        desc.Usage = D3D11_USAGE_DYNAMIC;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        desc.ByteWidth = 16;
+        if (!check(device_->CreateBuffer(&desc, nullptr, &sprite_constants_), "sprite constants"))
+            return false;
+    }
+    auto& shader = sprite_shaders_[static_cast<unsigned>(filter)];
+    if (!shader) {
+        const void* bytecode = nullptr;
+        std::size_t size = 0;
+        switch (filter) {
+            case SpriteFilter::LinearSoftening:
+                bytecode = dx11_sprite_linear_softening;
+                size = sizeof dx11_sprite_linear_softening;
+                break;
+            case SpriteFilter::ScaleNxPlus:
+                bytecode = dx11_sprite_scale_nx_plus;
+                size = sizeof dx11_sprite_scale_nx_plus;
+                break;
+            case SpriteFilter::Xbrz:
+                bytecode = dx11_sprite_xbrz;
+                size = sizeof dx11_sprite_xbrz;
+                break;
+        }
+        if (!bytecode || !check(device_->CreateComputeShader(bytecode, size, nullptr, &shader),
+                                "sprite compute shader"))
+            return false;
+    }
+    return true;
 }
 
 bool Renderer::create_states() {
@@ -283,6 +330,8 @@ bool Renderer::set_palette(const std::uint32_t* words, PaletteFormat format) {
     if (next == palette_)
         return false;
     for (auto& [key, entry] : textures_) {
+        if (entry.gpu_palette)
+            continue;
         const auto& info = entry.info;
         if (info.indexed()) {
             const auto count = info.format == PixelFormat::Palette4 ? 16u : 256u;
@@ -292,6 +341,7 @@ bool Renderer::set_palette(const std::uint32_t* words, PaletteFormat format) {
         }
     }
     palette_ = next;
+    palette_dirty_ = true;
     return true;
 }
 
@@ -322,35 +372,106 @@ ID3D11SamplerState* Renderer::sampler(std::uint32_t tsp, bool tiled) {
     return state.Get();
 }
 
+void Renderer::evict_textures(std::size_t target, bool force) {
+    if (textures_.empty() || target == 0)
+        return;
+    if (!force) {
+        std::vector<std::uint64_t> stale;
+        stale.reserve(target);
+        const bool over_threshold = textures_.size() > kEvictThreshold;
+        for (const auto& [key, entry] : textures_) {
+            if (frame_index_ >= entry.last_used_frame + kEvictGraceFrames &&
+                (over_threshold || entry.dirty)) {
+                stale.push_back(key);
+                if (stale.size() >= target)
+                    break;
+            }
+        }
+        for (const auto key : stale) textures_.erase(key);
+        return;
+    }
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> candidates;
+    candidates.reserve(textures_.size());
+    for (const auto& [key, entry] : textures_) {
+        if (entry.last_used_frame < frame_index_)
+            candidates.emplace_back(entry.last_used_frame, key);
+    }
+    if (candidates.size() > target) {
+        std::nth_element(candidates.begin(),
+                         candidates.begin() + static_cast<std::ptrdiff_t>(target),
+                         candidates.end());
+        candidates.resize(target);
+    }
+    for (const auto& [used, key] : candidates) {
+        (void)used;
+        textures_.erase(key);
+    }
+}
+
 Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
-    auto [it, inserted] = textures_.try_emplace(source.cache_key());
-    auto& entry = it->second;
-    if (inserted) {
-        entry.info = source.info;
+    const bool gpu_pal =
+        source.valid && is_gpu_palette_eligible(source.info, static_cast<bool>(transform_));
+    const DXGI_FORMAT native16_fmt =
+        (!gpu_pal && source.valid &&
+         is_native_16bit_eligible(source.info, static_cast<bool>(transform_)))
+            ? native16_formats_[static_cast<unsigned>(source.info.format)]
+            : DXGI_FORMAT_UNKNOWN;
+    const bool native16 = native16_fmt != DXGI_FORMAT_UNKNOWN;
+    const auto key =
+        gpu_pal ? gpu_palette_cache_key(source.tcw, source.tsp, source.info.stride)
+                : source.cache_key();
+    auto it = textures_.find(key);
+    if (it == textures_.end()) {
+        if (textures_.size() >= kMaxTextures)
+            evict_textures(256, true);
+        it = textures_.emplace(key, Texture{}).first;
+        it->second.info = source.info;
+        it->second.gpu_palette = gpu_pal;
+        it->second.native16 = native16;
         if (!source.valid) {
-            entry.dirty = false;
+            it->second.dirty = false;
             ++failed;
         }
     }
+    auto& entry = it->second;
+    entry.last_used_frame = frame_index_;
     if (entry.dirty) {
         entry.dirty = false;
         const auto& info = entry.info;
-        const auto hash = texture_content_hash(info, vram_.data(), vram_.size(), palette_.data());
+        const auto hash = entry.gpu_palette
+                              ? texture_index_hash(info, vram_.data(), vram_.size())
+                              : texture_content_hash(info, vram_.data(), vram_.size(), palette_.data());
         if (!entry.image || hash != entry.hash) {
-            if (!decode_texture(info, vram_.data(), vram_.size(), palette_.data(),
-                                decoded_pixels_)) {
+            const bool decoded_ok =
+                entry.gpu_palette
+                    ? decode_palette_indices(info, vram_.data(), vram_.size(), decoded_indices_)
+                    : (entry.native16
+                           ? decode_texture_16bit(info, vram_.data(), vram_.size(), decoded_16bit_)
+                           : decode_texture(info, vram_.data(), vram_.size(), palette_.data(),
+                                            decoded_pixels_));
+            if (!decoded_ok) {
                 ++failed;
                 return {};
             }
-            if (transform_)
+            if (!entry.gpu_palette && !entry.native16 && transform_)
                 transform_(info, hash, decoded_pixels_);
+            const void* src = entry.gpu_palette
+                                  ? static_cast<const void*>(decoded_indices_.data())
+                                  : (entry.native16
+                                         ? static_cast<const void*>(decoded_16bit_.data())
+                                         : static_cast<const void*>(decoded_pixels_.data()));
+            const UINT pitch =
+                entry.gpu_palette ? info.width : (entry.native16 ? info.width * 2u : info.width * 4u);
             if (entry.image) {
-                context_->UpdateSubresource(entry.image.Get(), 0, nullptr, decoded_pixels_.data(),
-                                            info.width * 4u, 0);
+                context_->UpdateSubresource(entry.image.Get(), 0, nullptr, src, pitch, 0);
             } else {
                 auto desc = texture_desc(info.width, info.height);
+                if (entry.gpu_palette)
+                    desc.Format = DXGI_FORMAT_R8_UNORM;
+                else if (entry.native16)
+                    desc.Format = native16_fmt;
                 desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-                const D3D11_SUBRESOURCE_DATA data{decoded_pixels_.data(), info.width * 4u, 0};
+                const D3D11_SUBRESOURCE_DATA data{src, pitch, 0};
                 if (!check(device_->CreateTexture2D(&desc, &data, &entry.image), "guest texture") ||
                     !check(
                         device_->CreateShaderResourceView(entry.image.Get(), nullptr, &entry.view),
@@ -361,35 +482,54 @@ Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
             ++decoded;
         }
     }
-    return {entry.view.Get(), source.tiled, entry.hash};
+    return {entry.view.Get(), source.tiled, entry.gpu_palette, entry.hash, key};
 }
 
 bool Renderer::prepare_textures(const Frame& frame) {
+    ++frame_index_;
     bindings_.clear();
-    if (textures_.size() >= 8192)
-        textures_.clear();
+    if (textures_.size() > kEvictThreshold || ((frame_index_ & 15u) == 0 && !textures_.empty()))
+        evict_textures(kMaxRoutineEvictions, false);
     // Filtered quads already have a GPU image. Another quad may still need
     // the same source texture for an unfiltered draw or a failed filter.
-    atlas_.prepare(frame, vram_, palette_, transform_,
-                   [&](const Polygon& p) { return frame_sprites_.contains(p.first); });
+    atlas_.prepare(frame, vram_, palette_, transform_, [&](const Polygon& p) {
+        return frame_sprites_.contains(p.first) || linear_atlas_.find(p.first) != nullptr;
+    });
     constexpr UINT side = SpriteAtlas::kSide;
-    for (std::size_t i = 0; i < atlas_.page_count(); ++i) {
-        if (i == atlas_pages_.size()) {
-            auto desc = texture_desc(side, side);
-            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-            AtlasPage page;
-            if (!check(device_->CreateTexture2D(&desc, nullptr, &page.image), "sprite atlas") ||
-                !check(device_->CreateShaderResourceView(page.image.Get(), nullptr, &page.view),
-                       "sprite atlas SRV"))
-                return false;
-            atlas_pages_.push_back(std::move(page));
+    static_assert(side == LinearSpriteAtlas::kSide && side == 256);  // pvr_dx11.hlsl
+    const auto ensure_page = [&](std::vector<AtlasPage>& pages, std::size_t i) {
+        if (i < pages.size())
+            return false;
+        auto desc = texture_desc(side, side);
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        AtlasPage page;
+        if (!check(device_->CreateTexture2D(&desc, nullptr, &page.image), "sprite atlas") ||
+            !check(device_->CreateShaderResourceView(page.image.Get(), nullptr, &page.view),
+                   "sprite atlas SRV")) {
+            error_ = error_.empty() ? "sprite atlas creation failed" : error_;
+            return false;
         }
-        context_->UpdateSubresource(atlas_pages_[i].image.Get(), 0, nullptr, atlas_.page(i).data(),
-                                    side * 4u, 0);
+        pages.push_back(std::move(page));
+        return true;
+    };
+    for (std::size_t i = 0; i < atlas_.page_count(); ++i) {
+        const bool created = i == atlas_pages_.size();
+        if (created && !ensure_page(atlas_pages_, i))
+            return false;
+        if (created || atlas_.page_dirty(i))
+            context_->UpdateSubresource(atlas_pages_[i].image.Get(), 0, nullptr,
+                                        atlas_.page(i).data(), side * 4u, 0);
+    }
+    for (std::size_t i = 0; i < linear_atlas_.page_count(); ++i) {
+        if (i == linear_pages_.size() && !ensure_page(linear_pages_, i))
+            return false;
+        context_->UpdateSubresource(linear_pages_[i].image.Get(), 0, nullptr,
+                                    linear_atlas_.page(i).data(), side * 4u, 0);
     }
     for (const auto& [key, entry] : atlas_.entries()) {
         if (entry.packed()) {
-            bindings_[key] = {atlas_pages_[entry.page].view.Get(), false, entry.hash, entry.tile};
+            bindings_[key] = {atlas_pages_[entry.page].view.Get(), false, false, entry.hash, 0,
+                              entry.tile};
             ++decoded;
         } else {
             bindings_[key] = texture(entry);
@@ -400,7 +540,25 @@ bool Renderer::prepare_textures(const Frame& frame) {
 
 std::uint64_t Renderer::texture_hash(const Polygon& polygon) const {
     const auto it = bindings_.find(SpriteAtlas::key(polygon));
-    return it != bindings_.end() && it->second.view ? it->second.hash : 0;
+    if (it == bindings_.end() || !it->second.view)
+        return 0;
+    if (!it->second.gpu_palette)
+        return it->second.hash;
+    const auto tex = textures_.find(it->second.cache_key);
+    if (tex == textures_.end())
+        return 0;
+    TextureInfo info = tex->second.info;
+    info.palette_base = palette_base_from_tcw(polygon.tcw, info.format);
+    return texture_content_hash(info, vram_.data(), vram_.size(), palette_.data());
+}
+
+bool Renderer::update_constants(ID3D11Buffer* buffer, const void* data, std::size_t bytes) {
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (!check(context_->Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "map constants"))
+        return false;
+    std::memcpy(mapped.pData, data, bytes);
+    context_->Unmap(buffer, 0);
+    return true;
 }
 
 bool Renderer::update_vertices(std::span<const Vertex> vertices) {
@@ -458,24 +616,29 @@ SpriteScaleResult Renderer::scale_sprite(std::uint64_t key, unsigned width, unsi
         return {false, SpriteFallback::CacheByteLimit, bytes};
     }
 
-    if (sprite_source_capacity_ < pixels.size_bytes()) {
-        D3D11_BUFFER_DESC desc{};
-        desc.ByteWidth =
-            static_cast<UINT>(std::max(pixels.size_bytes(), sprite_source_capacity_ * 2));
-        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-        desc.StructureByteStride = sizeof(std::uint32_t);
-        ComPtr<ID3D11Buffer> buffer;
+    if (!ensure_sprite_pipeline(sprite_filter_)) {
+        sprite_compute_available_ = false;
+        return {false, SpriteFallback::NoPipeline, bytes};
+    }
+
+    // Use a plain R8G8B8A8_UNORM Texture2D (matching regular guest textures)
+    // and unbind CS t0 before updating to avoid legacy Intel StructuredBuffer
+    // partial-UpdateSubresource and hazard bugs.
+    if (sprite_source_width_ < width || sprite_source_height_ < height) {
+        const auto next_width = std::max(width, sprite_source_width_);
+        const auto next_height = std::max(height, sprite_source_height_);
+        auto source_desc = texture_desc(next_width, next_height);
+        source_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> image;
         ComPtr<ID3D11ShaderResourceView> view;
-        D3D11_SHADER_RESOURCE_VIEW_DESC view_desc{};
-        view_desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-        view_desc.Buffer.NumElements = desc.ByteWidth / desc.StructureByteStride;
-        if (FAILED(device_->CreateBuffer(&desc, nullptr, &buffer)) ||
-            FAILED(device_->CreateShaderResourceView(buffer.Get(), &view_desc, &view)))
+        if (FAILED(device_->CreateTexture2D(&source_desc, nullptr, &image)) ||
+            FAILED(device_->CreateShaderResourceView(image.Get(), nullptr, &view)))
             return {false, SpriteFallback::StagingAllocation, bytes};
-        sprite_source_ = std::move(buffer);
+        sprite_source_ = std::move(image);
         sprite_source_view_ = std::move(view);
-        sprite_source_capacity_ = desc.ByteWidth;
+        sprite_source_width_ = next_width;
+        sprite_source_height_ = next_height;
+        sprite_source_dirty_ = true;
     }
 
     auto desc = texture_desc(width * sprite_scale_, height * sprite_scale_);
@@ -490,13 +653,28 @@ SpriteScaleResult Renderer::scale_sprite(std::uint64_t key, unsigned width, unsi
     if (FAILED(device_->CreateShaderResourceView(image.Get(), nullptr, &view)))
         return {false, SpriteFallback::SampledDescriptor, bytes};
 
-    const D3D11_BOX source_range{0, 0, 0, static_cast<UINT>(pixels.size_bytes()), 1, 1};
-    context_->UpdateSubresource(sprite_source_.Get(), 0, &source_range, pixels.data(), 0, 0);
+    if (sprite_cs_bound_ && !sprite_source_dirty_) {
+        ID3D11ShaderResourceView* empty = nullptr;
+        context_->CSSetShaderResources(0, 1, &empty);
+        sprite_source_dirty_ = true;
+    }
+    const D3D11_BOX source_box{0, 0, 0, width, height, 1};
+    const bool full_source = width == sprite_source_width_ && height == sprite_source_height_;
+    context_->UpdateSubresource(sprite_source_.Get(), 0, full_source ? nullptr : &source_box,
+                                pixels.data(), width * 4u, 0);
     const std::uint32_t constants[] = {width, height, sprite_scale_, 0};
-    context_->UpdateSubresource(sprite_constants_.Get(), 0, nullptr, constants, 0, 0);
-    context_->CSSetShader(sprite_shaders_[static_cast<unsigned>(sprite_filter_)].Get(), nullptr, 0);
-    context_->CSSetConstantBuffers(0, 1, sprite_constants_.GetAddressOf());
-    context_->CSSetShaderResources(0, 1, sprite_source_view_.GetAddressOf());
+    if (!update_constants(sprite_constants_.Get(), constants, sizeof constants))
+        return {false, SpriteFallback::StagingAllocation, bytes};
+    if (!sprite_cs_bound_) {
+        context_->CSSetShader(sprite_shaders_[static_cast<unsigned>(sprite_filter_)].Get(), nullptr,
+                              0);
+        context_->CSSetConstantBuffers(0, 1, sprite_constants_.GetAddressOf());
+        sprite_cs_bound_ = true;
+    }
+    if (sprite_source_dirty_) {
+        context_->CSSetShaderResources(0, 1, sprite_source_view_.GetAddressOf());
+        sprite_source_dirty_ = false;
+    }
     context_->CSSetUnorderedAccessViews(0, 1, uav.GetAddressOf(), nullptr);
     context_->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
     ID3D11UnorderedAccessView* empty_uav = nullptr;
@@ -509,11 +687,163 @@ SpriteScaleResult Renderer::scale_sprite(std::uint64_t key, unsigned width, unsi
     return {true};
 }
 
-void Renderer::prepare_filtered_sprites(const Frame& frame) {
+bool Renderer::probe_sprite_compute() {
+    sprite_compute_probed_ = true;
+    sprite_compute_available_ = false;
+    const auto fail = [&](const char* reason) {
+        std::printf("window: Direct3D 11 compute sprite filters disabled (%s); "
+                    "using pixel-shader fallback\n",
+                    reason);
+        error_.clear();
+        return false;
+    };
+    if (const auto* env = std::getenv("DREAM_DX11_NO_COMPUTE_FILTERS");
+        env && env[0] && env[0] != '0')
+        return fail("DREAM_DX11_NO_COMPUTE_FILTERS");
+    if (!ensure_sprite_pipeline(SpriteFilter::LinearSoftening))
+        return fail(error_.empty() ? "compute shader creation failed" : error_.c_str());
+
+    // Run two consecutive dispatches of different sizes (8x4 then 4x4) to exercise
+    // source Texture2D growth, CS t0 unbind/partial UpdateSubresource, UAV write,
+    // RGBA channel packing, and readback consistency without touching the cache.
+    constexpr unsigned kWide = 8, kSmall = 4, kHeight = 4, kScale = 2;
+    auto source_desc = texture_desc(kWide, kHeight);
+    source_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> src_tex;
+    ComPtr<ID3D11ShaderResourceView> src_srv;
+    if (FAILED(device_->CreateTexture2D(&source_desc, nullptr, &src_tex)) ||
+        FAILED(device_->CreateShaderResourceView(src_tex.Get(), nullptr, &src_srv)))
+        return fail("probe source allocation failed");
+
+    auto dst_desc = texture_desc(kSmall * kScale, kHeight * kScale);
+    dst_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    ComPtr<ID3D11Texture2D> dst_tex;
+    ComPtr<ID3D11UnorderedAccessView> dst_uav;
+    auto staging_desc = texture_desc(kSmall * kScale, kHeight * kScale);
+    staging_desc.Usage = D3D11_USAGE_STAGING;
+    staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(device_->CreateTexture2D(&dst_desc, nullptr, &dst_tex)) ||
+        FAILED(device_->CreateUnorderedAccessView(dst_tex.Get(), nullptr, &dst_uav)) ||
+        FAILED(device_->CreateTexture2D(&staging_desc, nullptr, &staging)))
+        return fail("probe target allocation failed");
+
+    std::array<std::uint32_t, kWide * kHeight> wide_pixels{};
+    wide_pixels.fill(0xff0000ffu);
+    std::array<std::uint32_t, kSmall * kHeight> small_pixels{};
+    for (unsigned y = 0; y < kHeight; ++y) {
+        for (unsigned x = 0; x < kSmall; ++x) {
+            const std::uint32_t r = 30u + x * 60u;
+            const std::uint32_t g = 20u + y * 65u;
+            const std::uint32_t b = 220u - x * 45u;
+            const std::uint32_t a = ((x + y) & 1u) ? 255u : 0u;
+            small_pixels[y * kSmall + x] = r | (g << 8) | (b << 16) | (a << 24);
+        }
+    }
+
+    ID3D11ShaderResourceView* empty_srv = nullptr;
+    ID3D11UnorderedAccessView* empty_uav = nullptr;
+    context_->CSSetShader(sprite_shaders_[static_cast<unsigned>(SpriteFilter::LinearSoftening)].Get(),
+                          nullptr, 0);
+    context_->CSSetConstantBuffers(0, 1, sprite_constants_.GetAddressOf());
+
+    context_->UpdateSubresource(src_tex.Get(), 0, nullptr, wide_pixels.data(), kWide * 4u, 0);
+    const std::uint32_t wide_const[] = {kWide, kHeight, kScale, 0};
+    if (!update_constants(sprite_constants_.Get(), wide_const, sizeof wide_const))
+        return fail("probe constant update failed");
+    context_->CSSetShaderResources(0, 1, src_srv.GetAddressOf());
+    context_->CSSetUnorderedAccessViews(0, 1, dst_uav.GetAddressOf(), nullptr);
+    context_->Dispatch(1, 1, 1);
+    context_->CSSetUnorderedAccessViews(0, 1, &empty_uav, nullptr);
+    context_->CSSetShaderResources(0, 1, &empty_srv);
+
+    const D3D11_BOX small_box{0, 0, 0, kSmall, kHeight, 1};
+    context_->UpdateSubresource(src_tex.Get(), 0, &small_box, small_pixels.data(), kSmall * 4u, 0);
+    const std::uint32_t small_const[] = {kSmall, kHeight, kScale, 0};
+    if (!update_constants(sprite_constants_.Get(), small_const, sizeof small_const))
+        return fail("probe second constant update failed");
+    context_->CSSetShaderResources(0, 1, src_srv.GetAddressOf());
+    context_->CSSetUnorderedAccessViews(0, 1, dst_uav.GetAddressOf(), nullptr);
+    context_->Dispatch(1, 1, 1);
+    context_->CSSetUnorderedAccessViews(0, 1, &empty_uav, nullptr);
+    context_->CSSetShaderResources(0, 1, &empty_srv);
+
+    context_->CopyResource(staging.Get(), dst_tex.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context_->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
+        return fail("probe readback failed");
+
+    const auto fetch_premul = [&](int x, int y) {
+        const auto cx = static_cast<unsigned>(std::clamp(x, 0, static_cast<int>(kSmall) - 1));
+        const auto cy = static_cast<unsigned>(std::clamp(y, 0, static_cast<int>(kHeight) - 1));
+        const auto px = small_pixels[cy * kSmall + cx];
+        const float a = static_cast<float>(px >> 24) / 255.0f;
+        return std::array<float, 4>{static_cast<float>(px & 255u) / 255.0f * a,
+                                    static_cast<float>((px >> 8) & 255u) / 255.0f * a,
+                                    static_cast<float>((px >> 16) & 255u) / 255.0f * a, a};
+    };
+    const auto lerp4 = [](std::array<float, 4> a, std::array<float, 4> b, float t) {
+        return std::array<float, 4>{a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t,
+                                    a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t};
+    };
+
+    bool match = true;
+    for (unsigned y = 0; y < kHeight * kScale && match; ++y) {
+        const auto* row = reinterpret_cast<const std::uint32_t*>(
+            static_cast<const std::uint8_t*>(mapped.pData) +
+            static_cast<std::size_t>(y) * mapped.RowPitch);
+        const float src_y = (static_cast<float>(y) + 0.5f) / static_cast<float>(kScale) - 0.5f;
+        const int oy = static_cast<int>(std::floor(src_y));
+        const float wy = std::clamp(src_y - std::floor(src_y), 0.0f, 1.0f);
+        for (unsigned x = 0; x < kSmall * kScale && match; ++x) {
+            const float src_x = (static_cast<float>(x) + 0.5f) / static_cast<float>(kScale) - 0.5f;
+            const int ox = static_cast<int>(std::floor(src_x));
+            const float wx = std::clamp(src_x - std::floor(src_x), 0.0f, 1.0f);
+            const auto top = lerp4(fetch_premul(ox, oy), fetch_premul(ox + 1, oy), wx);
+            const auto bot = lerp4(fetch_premul(ox, oy + 1), fetch_premul(ox + 1, oy + 1), wx);
+            auto rgba = lerp4(top, bot, wy);
+            if (rgba[3] > 0.0f) {
+                rgba[0] /= rgba[3];
+                rgba[1] /= rgba[3];
+                rgba[2] /= rgba[3];
+            } else {
+                rgba = {};
+            }
+            const auto actual = row[x];
+            for (unsigned c = 0; c < 4; ++c) {
+                const int expected = static_cast<int>(std::lround(std::clamp(rgba[c], 0.0f, 1.0f) * 255.0f));
+                const int got = static_cast<int>((actual >> (c * 8u)) & 255u);
+                if (std::abs(expected - got) > 2) {
+                    match = false;
+                    break;
+                }
+            }
+        }
+    }
+    context_->Unmap(staging.Get(), 0);
+    sprite_cs_bound_ = false;
+    sprite_source_dirty_ = true;
+    if (!match)
+        return fail("probe output mismatch");
+    sprite_compute_available_ = true;
+    return true;
+}
+
+bool Renderer::prepare_filtered_sprites(const Frame& frame) {
     frame_sprites_.clear();
     sprite_fallbacks_.clear();
     if (!sprite_scale_)
-        return;
+        return true;
+    if (!ensure_sprite_pipeline(sprite_filter_)) {
+        sprite_compute_available_ = false;
+        std::printf("window: Direct3D 11 compute shader unavailable (%s); "
+                    "using pixel-shader fallback\n",
+                    error_.c_str());
+        error_.clear();
+        return false;
+    }
+    sprite_cs_bound_ = false;
+    sprite_source_dirty_ = true;
     prepare_sprite_tiles(
         frame, vram_, palette_,
         {
@@ -527,18 +857,39 @@ void Renderer::prepare_filtered_sprites(const Frame& frame) {
             },
             [&](const SpriteFallbackDraw& draw) { sprite_fallbacks_.push_back(draw); },
         });
-    ID3D11ShaderResourceView* empty = nullptr;
-    context_->CSSetShaderResources(0, 1, &empty);
+    if (sprite_cs_bound_) {
+        ID3D11ShaderResourceView* empty = nullptr;
+        context_->CSSetShaderResources(0, 1, &empty);
+    }
+    if (!sprite_compute_available_) {
+        frame_sprites_.clear();
+        sprite_fallbacks_.clear();
+        return false;
+    }
+    return true;
 }
 
 bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSettings& fog,
                       float integer_texture_step, const std::function<void()>& textures_ready) {
     ID3D11ShaderResourceView* empty = nullptr;
     context_->PSSetShaderResources(0, 1, &empty);
-    prepare_filtered_sprites(frame);
-    const bool premultiplied = sprite_filter_ == SpriteFilter::Xbrz;
-    auto* sprite_sampler =
-        frame_sprites_.empty() ? nullptr : sampler(premultiplied ? 1u << 13 : 0u, false);
+    if (sprite_scale_ && !sprite_compute_probed_)
+        probe_sprite_compute();
+    const bool use_compute =
+        sprite_scale_ && sprite_compute_available_ && prepare_filtered_sprites(frame);
+    if (!use_compute) {
+        frame_sprites_.clear();
+        sprite_fallbacks_.clear();
+        const unsigned linear_level =
+            sprite_scale_ && !sprite_compute_available_ ? (sprite_scale_ >= 4u ? 4u : 2u) : 0u;
+        linear_atlas_.prepare(frame, vram_, palette_, linear_level);
+    } else {
+        linear_atlas_.prepare(frame, vram_, palette_, 0u);
+    }
+    const bool premultiplied = !frame_sprites_.empty() && sprite_filter_ == SpriteFilter::Xbrz;
+    auto* sprite_sampler = (frame_sprites_.empty() && !linear_atlas_.size())
+                               ? nullptr
+                               : sampler(premultiplied ? 1u << 13 : 0u, false);
     if (!sprite_sampler)
         frame_sprites_.clear();
     if (!prepare_textures(frame))
@@ -562,6 +913,8 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
             }
         }
         vertices = filtered_vertices_;
+    } else if (linear_atlas_.size()) {
+        vertices = linear_atlas_.vertices(frame);
     }
     if (!update_vertices(vertices))
         return false;
@@ -591,26 +944,41 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
         constants.table[i / 2][(i & 1u) * 2] = static_cast<float>(fog.factor[i]) / 255.0f;
         constants.table[i / 2][(i & 1u) * 2 + 1] = static_cast<float>(fog.delta[i]) / 255.0f;
     }
-    context_->UpdateSubresource(frame_constants_.Get(), 0, nullptr, &constants, 0, 0);
+    update_constants(frame_constants_.Get(), &constants, sizeof constants);
+    if (!palette_texture_) {
+        auto desc = texture_desc(1024, 1);
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        const D3D11_SUBRESOURCE_DATA data{palette_.data(), 1024u * 4u, 0};
+        if (!check(device_->CreateTexture2D(&desc, &data, &palette_texture_), "palette texture") ||
+            !check(device_->CreateShaderResourceView(palette_texture_.Get(), nullptr, &palette_view_),
+                   "palette SRV"))
+            return false;
+        palette_dirty_ = false;
+    } else if (palette_dirty_) {
+        context_->UpdateSubresource(palette_texture_.Get(), 0, nullptr, palette_.data(), 1024u * 4u,
+                                    0);
+        palette_dirty_ = false;
+    }
+    context_->PSSetShaderResources(1, 1, palette_view_.GetAddressOf());
     ID3D11Buffer* buffers[] = {frame_constants_.Get(), draw_constants_.Get()};
     context_->VSSetConstantBuffers(0, 2, buffers);
     context_->PSSetConstantBuffers(0, 2, buffers);
 
-    std::vector<DrawItem> items;
-    items.reserve(frame.polygon_count());
+    items_.clear();
+    items_.reserve(frame.polygon_count());
     for (const auto list : {ListType::Opaque, ListType::PunchThrough, ListType::Translucent}) {
-        const auto first = items.size();
+        const auto first = items_.size();
         for (const auto& p : frame.lists[static_cast<unsigned>(list)]) {
             float depth = 0;
             if (list == ListType::Translucent)
                 for (const auto& v : std::span(frame.vertices).subspan(p.first, p.count))
                     depth = std::max(depth, v.z);
-            items.push_back(
+            items_.push_back(
                 {&p, depth, list == ListType::Translucent, list == ListType::PunchThrough});
         }
         if (list == ListType::Translucent)
             std::stable_sort(
-                items.begin() + static_cast<std::ptrdiff_t>(first), items.end(),
+                items_.begin() + static_cast<std::ptrdiff_t>(first), items_.end(),
                 [](const DrawItem& a, const DrawItem& b) { return a.depth < b.depth; });
     }
     ID3D11DepthStencilState* bound_depth = nullptr;
@@ -620,7 +988,7 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
     ID3D11SamplerState* bound_sampler = nullptr;
     DrawConstants last_draw{};
     bool first_draw = true;
-    for (const auto& item : items) {
+    for (const auto& item : items_) {
         const auto& p = *item.polygon;
         const bool write_depth = !item.translucent && (p.isp & (1u << 26)) == 0;
         auto* depth = depth_states_[(p.isp >> 29) | (write_depth ? 8u : 0u)].Get();
@@ -645,10 +1013,15 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
         if (sprite != frame_sprites_.end()) {
             binding.view = sprite->second.view;
             draw_sampler = sprite_sampler;
+        } else if (const auto* linear = sprite_sampler ? linear_atlas_.find(p.first) : nullptr) {
+            binding.view = linear_pages_[linear->page].view.Get();
+            binding.tile = linear->tile;
+            draw_sampler = sprite_sampler;
         } else if (p.pcw & 8u) {
             if (const auto it = bindings_.find(SpriteAtlas::key(p)); it != bindings_.end()) {
                 binding = it->second;
-                draw_sampler = sampler(p.tsp, binding.tiled);
+                const auto sampler_tsp = binding.gpu_palette ? (p.tsp & ~(3u << 13)) : p.tsp;
+                draw_sampler = sampler(sampler_tsp, binding.tiled);
             }
         }
         if (binding.view != bound_texture) {
@@ -674,6 +1047,11 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
         draw.clip[3] = p.clip_y1;
         draw.alpha_ref = alpha_ref;
         draw.sprite_tile = binding.tile;
+        if (binding.gpu_palette) {
+            const auto fmt = static_cast<PixelFormat>((p.tcw >> 27) & 7u);
+            draw.mode |= (tsp_filter_mode(p.tsp) ? 2u : 1u) << 13;
+            draw.palette_base = palette_base_from_tcw(p.tcw, fmt);
+        }
         if (binding.tile[3] > 0.0f && !tsp_filter_mode(p.tsp))
             draw.mode |= 4096u;
         if (sprite != frame_sprites_.end()) {
@@ -702,7 +1080,7 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
             }
         }
         if (first_draw || std::memcmp(&draw, &last_draw, sizeof draw) != 0) {
-            context_->UpdateSubresource(draw_constants_.Get(), 0, nullptr, &draw, 0, 0);
+            update_constants(draw_constants_.Get(), &draw, sizeof draw);
             last_draw = draw;
         }
         first_draw = false;
@@ -768,7 +1146,7 @@ void Renderer::present_image(const Target* target, const std::uint32_t* pixels, 
     FrameConstants frame{};
     frame.scale[0] = 1.0f / static_cast<float>(width);
     frame.scale[1] = 1.0f / static_cast<float>(height);
-    context_->UpdateSubresource(frame_constants_.Get(), 0, nullptr, &frame, 0, 0);
+    update_constants(frame_constants_.Get(), &frame, sizeof frame);
     const float taps_x = static_cast<float>(width) / static_cast<float>(rect.width);
     const float taps_y =
         static_cast<float>(height) * crop.uv_span() / static_cast<float>(rect.height);
@@ -780,7 +1158,7 @@ void Renderer::present_image(const Target* target, const std::uint32_t* pixels, 
         0,
         {},
         {}};
-    context_->UpdateSubresource(draw_constants_.Get(), 0, nullptr, &draw, 0, 0);
+    update_constants(draw_constants_.Get(), &draw, sizeof draw);
     ID3D11Buffer* buffers[] = {frame_constants_.Get(), draw_constants_.Get()};
     context_->VSSetConstantBuffers(0, 2, buffers);
     context_->PSSetConstantBuffers(0, 2, buffers);

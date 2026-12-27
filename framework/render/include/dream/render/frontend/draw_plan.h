@@ -66,8 +66,16 @@ constexpr DrawPlan plan_draw(std::uint32_t width, std::uint32_t height, Vertical
             plan.sprite_layout = layout;
     }
     plan.viewport = fit_presentation(width, height, kGuestWidth, crop.visible_height(kGuestHeight));
+#ifdef DREAM_NATIVE_SCALE
+    const auto steps = fixed_steps ? fixed_steps
+                       : plan.filter == VideoFilter::Original
+                           ? 2u
+                           : render_scale_steps(plan.viewport.width, kGuestWidth,
+                                                plan.filter == VideoFilter::SpriteXbrzAuto, 0);
+#else
     const auto steps = render_scale_steps(plan.viewport.width, kGuestWidth,
                                           plan.filter == VideoFilter::SpriteXbrzAuto, fixed_steps);
+#endif
     plan.width = kGuestWidth * steps / 2;
     plan.height = kGuestHeight * steps / 2;
     return plan;

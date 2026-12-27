@@ -78,8 +78,15 @@ TEST_CASE("presentation: stretch fills only the final viewport, including croppe
         for (auto filter : {VideoFilter::Original, VideoFilter::SpriteXbrzAuto}) {
             const auto plan = frontend::plan_draw(1920, 1080, stretch.crop, 0, filter, true, false,
                                                   true, &kPalette4SpriteLayout);
-            CHECK(plan.width == 1280);
-            CHECK(plan.height == 960);
+#ifdef DREAM_NATIVE_SCALE
+            const std::uint32_t expected_w = filter == VideoFilter::Original ? 640u : 1280u;
+            const std::uint32_t expected_h = filter == VideoFilter::Original ? 480u : 960u;
+#else
+            const std::uint32_t expected_w = 1280u;
+            const std::uint32_t expected_h = 960u;
+#endif
+            CHECK(plan.width == expected_w);
+            CHECK(plan.height == expected_h);
             CHECK(plan.viewport.width == native.width);
             if (filter == VideoFilter::SpriteXbrzAuto)
                 CHECK(plan.sprites(plan.width).level == 4);
@@ -149,7 +156,11 @@ TEST_CASE("draw plan: only a complete registered layout chooses sprite levels") 
                                    true, layout);
     };
     CHECK(select(nullptr).filter == VideoFilter::Original);
+#ifdef DREAM_NATIVE_SCALE
+    CHECK(select(nullptr).width == 640);
+#else
     CHECK(select(nullptr).width == 1280);
+#endif
     SpriteLayout custom{kPalette4SpriteLayout.prepare};
     CHECK(select(&custom).sprites(1600).level == 0);
     custom.scale = [](SpriteFilter, unsigned, unsigned, unsigned) noexcept { return 3u; };
@@ -165,8 +176,13 @@ TEST_CASE("draw plan: integer rendering, xBRZ half steps and resize fallback") {
     using frontend::plan_draw;
     const auto original = plan_draw(1600, 1200, {}, 0, VideoFilter::Original, true, false, true,
                                     &kPalette4SpriteLayout);
+#ifdef DREAM_NATIVE_SCALE
+    CHECK(original.width == 640);
+    CHECK(original.height == 480);
+#else
     CHECK(original.width == 1280);
     CHECK(original.height == 960);
+#endif
     CHECK(original.sprites(original.width).level == 0);
     const auto xbrz = plan_draw(1600, 1200, {}, 0, VideoFilter::SpriteXbrzAuto, true, false, true,
                                 &kPalette4SpriteLayout);

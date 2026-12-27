@@ -44,12 +44,14 @@ public:
     void wait_idle() override {
         if (swapchain_ && swapchain_->context().device())
             vkDeviceWaitIdle(swapchain_->context().device());
+        slot_targets_.fill(nullptr);
     }
 
     bool wait_pending() override {
-        if (!last_draw_ || last_draw_->wait_pending())
+        vk::Offscreen* pending = slot_targets_[renderer_.next_slot()];
+        if (!pending || pending->wait_pending())
             return true;
-        error_ = last_draw_->error();
+        error_ = pending->error();
         return false;
     }
 
@@ -113,11 +115,16 @@ public:
             error_ = image->error();
             return DrawStatus::Failed;
         }
-        last_draw_ = image;
+        slot_targets_[renderer_.frame_slot()] = image;
         if (replacement) {
             auto& previous = images_[*request.target];
-            if (previous)
+            if (previous) {
+                for (auto& target : slot_targets_) {
+                    if (target == previous.get())
+                        target = nullptr;
+                }
                 presenter_.release_external(previous->colour_view());
+            }
             previous = std::move(replacement);
         }
         result.width = image->width();
@@ -156,7 +163,7 @@ private:
     vk::Presenter presenter_;
     std::array<std::unique_ptr<vk::Offscreen>, kTargetCapacity> images_;
     vk::Offscreen scratch_;
-    vk::Offscreen* last_draw_ = nullptr;
+    std::array<vk::Offscreen*, vk::Renderer::kFramesInFlight> slot_targets_{};
     ui::OverlayDevice overlay_;
 };
 }  // namespace

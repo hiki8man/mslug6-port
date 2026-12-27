@@ -18,6 +18,10 @@ option(DREAM_BUILD_TESTS "Build unit tests and register them with CTest" ON)
 option(DREAM_WERROR "Treat warnings as errors in project targets" ON)
 option(DREAM_RENDERER
   "Build the SDL3 window and chosen graphics backend." ON)
+option(DREAM_EXTRA_FILTERS
+  "Show extra sprite filters (LinearSoftening, ScaleNx+, xBRZ) in the Video menu" ON)
+option(DREAM_NATIVE_SCALE
+  "Render Original mode at native 1x (640x480) and upscale linearly instead of integer-step internal scaling" OFF)
 option(DREAM_DX11 "Use Direct3D 11 instead of Vulkan for the Windows build" OFF)
 # Keep the original option name for existing build directories and packaging scripts.
 option(DREAM_VULKAN_DX11 "Build the switchable Vulkan, D3D11, D3D9Ex and OpenGL window on Windows" OFF)

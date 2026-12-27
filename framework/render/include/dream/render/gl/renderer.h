@@ -62,17 +62,22 @@ private:
         TextureInfo info;
         unsigned image = 0;
         std::uint64_t hash = 0;
+        std::uint64_t last_used_frame = 0;
         bool dirty = true;
+        bool gpu_palette = false;
     };
     struct Binding {
         unsigned image = 0;
         bool tiled = false;
+        bool gpu_palette = false;
         std::uint64_t hash = 0;
+        std::uint64_t cache_key = 0;
         std::array<float, 4> tile{};
     };
 
     bool create_shaders();
     void prepare_textures(const Frame& frame);
+    void evict_textures(std::size_t target, bool force);
     Binding texture(const SpriteAtlas::Entry& source);
     unsigned sampler(std::uint32_t tsp, bool tiled);
     void read_pixels(std::uint32_t width, std::uint32_t height, std::vector<std::uint32_t>& pixels);
@@ -88,12 +93,16 @@ private:
     TextureTransform transform_;
     std::array<std::uint32_t, 1024> palette_{};
     std::unordered_map<std::uint64_t, Texture> textures_;
+    std::uint64_t frame_index_ = 0;
     std::unordered_map<std::uint64_t, Binding> bindings_;
     std::unordered_map<unsigned, unsigned> samplers_;
     SpriteAtlas atlas_;
     LinearSpriteAtlas linear_atlas_;
     std::vector<unsigned> atlas_images_;
     std::vector<std::uint32_t> decoded_pixels_, presented_pixels_;
+    std::vector<std::uint8_t> decoded_indices_;
+    unsigned palette_texture_ = 0;
+    bool palette_dirty_ = true;
     unsigned uploaded_ = 0;
     std::uint32_t uploaded_width_ = 0, uploaded_height_ = 0;
     std::uint32_t width_ = 0, height_ = 0, presented_width_ = 0, presented_height_ = 0;

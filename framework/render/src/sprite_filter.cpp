@@ -373,6 +373,8 @@ void prepare_palette4_tiles(const Frame& frame, std::span<const std::uint8_t> vr
         if (first.joined)
             continue;
         for (auto next = it + 1; next != candidates.end(); ++next) {
+            if (next->bounds.left >= it->bounds.right)
+                break;
             auto& second = *next->part;
             if (second.joined || !it->bounds.overlaps(next->bounds))
                 continue;

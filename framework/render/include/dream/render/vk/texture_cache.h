@@ -26,6 +26,9 @@ public:
         VkDescriptorSet set = VK_NULL_HANDLE;
         std::uint64_t content_hash = 0;
         std::array<float, 4> tile{};
+        std::uint64_t cache_key = 0;
+        bool tiled = false;
+        bool gpu_palette = false;
     };
     using SpriteFallback = render::SpriteFallback;
     struct SpriteScaleResult {
@@ -46,9 +49,11 @@ public:
     bool create(Context& ctx, VkDescriptorSetLayout layout);
     void destroy();
 
-    // Resets the shared per-frame staging buffer cursor. Call at the start of each frame's
-    // upload pass after the previous frame's command buffer has completed on the GPU.
-    void begin_frame() noexcept;
+    static constexpr std::size_t kFramesInFlight = 2;
+
+    // Resets the shared per-frame staging buffer cursor for `slot`. Call at the start of each
+    // frame's upload pass after that slot's previous command buffer has completed on the GPU.
+    void begin_frame(std::size_t slot = 0) noexcept;
 
     // Points the cache at the guest's video and palette memory. Both are borrowed, not copied.
     void set_memory(const std::uint8_t* vram, std::size_t vram_size,
@@ -74,6 +79,16 @@ public:
     void prepare_frame(VkCommandBuffer cmd, const Frame& frame,
                        const std::function<bool(const Polygon&)>& skip,
                        std::unordered_map<std::uint64_t, Binding>& bindings);
+    // Looks up the descriptor set matching this polygon's TSP sampler bits.
+    // All variant sets are populated during prepare_frame().
+    VkDescriptorSet find_descriptor(const Binding& binding, std::uint32_t tsp) const noexcept;
+    // Returns the full content hash including the active palette slice for GPU-palette entries.
+    std::uint64_t content_hash(const Binding& binding, std::uint32_t tcw) const noexcept;
+    // Descriptor image info for the persistent 1024x1 RGBA8 GPU palette lookup table.
+    VkDescriptorImageInfo palette_descriptor_info() const noexcept {
+        return {palette_entry_.sampler, palette_entry_.view,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    }
     // Selects a 2x or 4x integer filter, or an xBRZ pipeline from 2x through 6x.
     // Call after the last draw using the sprite cache has completed.
     std::span<const std::uint8_t> sprite_vram() const noexcept { return {vram_, vram_size_}; }
@@ -86,6 +101,7 @@ public:
     VkDescriptorSet find_scaled_sprite(std::uint64_t key) const noexcept;
     SpriteScaleResult scale_sprite(VkCommandBuffer cmd, std::uint64_t key, unsigned width,
                                    unsigned height, std::span<const std::uint32_t> pixels);
+    void flush_sprite_dispatches(VkCommandBuffer cmd);
     SpriteCacheStats sprite_cache_stats() const noexcept;
     std::uint64_t sprite_dispatches = 0;
 
@@ -115,19 +131,42 @@ private:
         VkImageView view = VK_NULL_HANDLE;
         VkSampler sampler = VK_NULL_HANDLE;
         VkDescriptorSet set = VK_NULL_HANDLE;
+        std::vector<std::pair<std::uint32_t, VkDescriptorSet>> sampler_sets;
         HostBuffer staging;
         TextureInfo info;
         std::uint64_t content_hash = 0;
+        std::uint64_t last_used_frame = 0;
+        std::size_t slab_index = ~std::size_t{0};
+        std::uint64_t slab_offset = 0;
+        std::uint64_t slab_size = 0;
+        bool gpu_palette = false;
+        bool native16 = false;
+        VkFormat vk_format = VK_FORMAT_R8G8B8A8_UNORM;
+        bool image_initialized = false;
+    };
+
+    struct PendingUpload {
+        VkImage image = VK_NULL_HANDLE;
+        VkBuffer staging = VK_NULL_HANDLE;
+        VkDeviceSize staging_offset = 0;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        bool is_new = false;
     };
 
     void free_entry(Entry& e);
     void clear_guest_textures();
+    void evict_textures(std::size_t target, bool allow_wait);
     Binding get(VkCommandBuffer cmd, const SpriteAtlas::Entry& source);
+    VkDescriptorSet ensure_sampler_set(Entry& entry, std::uint32_t tsp, bool tiled);
     bool upload_page(VkCommandBuffer cmd, std::size_t index);
     VkSampler sampler_for(std::uint32_t tsp, bool tiled);
     bool decode(const TextureInfo& info, std::uint64_t content_hash);
-    bool upload(VkCommandBuffer cmd, Entry& entry, std::span<const std::uint32_t> pixels);
-    bool create_image(Entry& entry, VkImageUsageFlags usage, bool sprite);
+    bool upload(Entry& entry, std::span<const std::uint32_t> pixels);
+    bool upload_raw(Entry& entry, std::span<const std::uint8_t> data, VkFormat format);
+    void flush_uploads(VkCommandBuffer cmd);
+    bool create_image(Entry& entry, VkImageUsageFlags usage, bool sprite,
+                      VkFormat format = VK_FORMAT_R8G8B8A8_UNORM);
     bool bind_image(Entry& entry);
     void clear_scaled_sprites();
     bool create_sprite_filter_resources();
@@ -137,11 +176,23 @@ private:
     VkDescriptorSetLayout layout_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     std::unordered_map<std::uint64_t, Entry> entries_;
+    std::vector<PendingUpload> pending_uploads_;
     SpriteAtlas atlas_;
     std::vector<Entry> atlas_pages_;
+    struct PendingSpriteDispatch {
+        VkDescriptorSet compute_set = VK_NULL_HANDLE;
+        VkImage image = VK_NULL_HANDLE;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::uint32_t offset_words = 0;
+    };
+
     std::unordered_map<std::uint64_t, Entry> scaled_sprites_;
+    std::vector<PendingSpriteDispatch> pending_sprite_dispatches_;
     VkDescriptorSetLayout sprite_layout_ = VK_NULL_HANDLE;
-    VkDescriptorPool sprite_pool_ = VK_NULL_HANDLE;
+    std::array<VkDescriptorPool, kFramesInFlight> sprite_pools_{};
+    std::size_t frame_slot_ = 0;
+    std::uint64_t frame_index_ = 0;
     VkPipelineLayout sprite_pipeline_layout_ = VK_NULL_HANDLE;
     struct SpritePipeline {
         VkPipeline handle = VK_NULL_HANDLE;
@@ -159,7 +210,10 @@ private:
     bool sprite_cache_full_ = false;
     bool sprite_resources_attempted_ = false;
     std::unordered_map<std::uint32_t, VkSampler> samplers_;
+    std::array<VkFormat, 3> native16_formats_{};
     Entry fallback_{};
+    Entry palette_entry_{};
+    bool palette_dirty_ = true;
     const std::uint8_t* vram_ = nullptr;
     std::size_t vram_size_ = 0;
     TextureTransform texture_transform_;

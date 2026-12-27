@@ -33,5 +33,8 @@ void main() {
     v_offset = in_offset * inv_w;
     v_uv = vec3(in_uv * inv_w, inv_w);
     v_pos = in_pos.xy;
-    gl_Position = vec4(in_pos.xy * push.scale + push.offset, 0.0, 1.0);
+    // Write linear 1/w depth in the vertex stage for D32_SFLOAT targets (2^-24 maps [0, 16M] into
+    // [0, 1] while keeping IEEE float32 mantissa precision and removing gl_FragDepth).
+    const float depth = clamp(inv_w * (1.0 / 16777216.0), 0.0, 1.0);
+    gl_Position = vec4(in_pos.xy * push.scale + push.offset, depth, 1.0);
 }

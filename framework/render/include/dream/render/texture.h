@@ -16,8 +16,10 @@
 // Reference: Flycast's core/rend/texconv.cpp and TexCache.cpp (GPL-2.0, ADR 1).
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -70,6 +72,60 @@ bool describe_texture(std::uint32_t tcw, std::uint32_t tsp, std::uint32_t stride
 // the texture would read outside video memory or the format is not supported.
 bool decode_texture(const TextureInfo& info, const std::uint8_t* vram, std::size_t vram_size,
                     const std::uint32_t* palette, std::vector<std::uint32_t>& out);
+
+// Returns true when an indexed texture can stay as 8-bit palette indices on the GPU and resolve
+// its colour through a 1024-entry palette LUT in the fragment shader.
+inline bool is_gpu_palette_eligible(const TextureInfo& info, bool has_transform) noexcept {
+    return info.indexed() && !info.vq && !info.mipmapped && !has_transform;
+}
+
+// Extracts the palette-select base offset encoded in a TCW word for an indexed texture format.
+inline std::uint32_t palette_base_from_tcw(std::uint32_t tcw, PixelFormat format) noexcept {
+    const std::uint32_t sel = (tcw >> 21) & 0x3Fu;
+    return format == PixelFormat::Palette4 ? (sel << 4) : ((sel & 0x30u) << 4);
+}
+
+// Decodes a non-VQ, non-mipmapped Palette4 or Palette8 texture into raw 8-bit palette indices
+// (`width * height` bytes, row 0 at the top) without expanding the palette on the CPU.
+bool decode_palette_indices(const TextureInfo& info, const std::uint8_t* vram,
+                            std::size_t vram_size, std::vector<std::uint8_t>& out);
+
+// Cache key for GPU-palette textures: masks out TCW palette-select bits so palette swaps share
+// one index texture, and sets bit 6 so it never collides with RGBA cache keys.
+inline std::uint64_t gpu_palette_cache_key(std::uint32_t tcw, std::uint32_t tsp,
+                                           std::uint32_t stride) noexcept {
+    const std::uint32_t masked_tcw = tcw & ~(0x3Fu << 21);
+    return (static_cast<std::uint64_t>(masked_tcw) << 32) | (tsp & 63u) | 0x40u |
+           (static_cast<std::uint64_t>(stride) << 7);
+}
+
+// Returns true when a 16-bit texture can be uploaded in its native packed format without
+// expanding to RGBA8888 on the CPU.
+inline bool is_native_16bit_eligible(const TextureInfo& info, bool has_transform) noexcept {
+    return !has_transform && !info.vq && !info.mipmapped &&
+           (info.format == PixelFormat::Argb1555 || info.format == PixelFormat::Rgb565 ||
+            info.format == PixelFormat::Argb4444);
+}
+
+// Decodes a non-VQ, non-mipmapped Argb1555, Rgb565, or Argb4444 texture into packed 16-bit
+// texels (row 0 at the top), matching B5G5R5A1 / B5G6R5 / B4G4R4A4 bit layout.
+bool decode_texture_16bit(const TextureInfo& info, const std::uint8_t* vram,
+                          std::size_t vram_size, std::vector<std::uint16_t>& out);
+
+struct PaletteHashes {
+    std::array<std::uint64_t, 64> bank16{};
+    std::array<std::uint64_t, 4> bank256{};
+};
+
+void compute_palette_hashes(std::span<const std::uint32_t, 1024> palette,
+                            PaletteHashes& out) noexcept;
+
+std::uint64_t texture_index_hash(const TextureInfo& info, const std::uint8_t* vram,
+                                 std::size_t vram_size) noexcept;
+
+std::uint64_t texture_content_hash(const TextureInfo& info, const std::uint8_t* vram,
+                                   std::size_t vram_size,
+                                   const PaletteHashes& palette_hashes) noexcept;
 
 std::uint64_t texture_content_hash(const TextureInfo& info, const std::uint8_t* vram,
                                    std::size_t vram_size, const std::uint32_t* palette) noexcept;

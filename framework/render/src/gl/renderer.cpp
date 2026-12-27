@@ -147,6 +147,11 @@ void texture_storage(GLsizei width, GLsizei height, const void* rgba) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 }
 
+void index_texture_storage(GLsizei width, GLsizei height, const void* indices) {
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, width, height, 0, GL_RED, GL_UNSIGNED_BYTE, indices);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+}
+
 struct FogConstants {
     float table_colour[4], vertex_colour[4], clamp_min[4], clamp_max[4], params[4];
     float table[64][4];
@@ -224,6 +229,7 @@ bool Renderer::create_shaders() {
         return false;
     api.UseProgram(geometry_program_);
     api.Uniform1i(api.GetUniformLocation(geometry_program_, "source_texture"), 0);
+    api.Uniform1i(api.GetUniformLocation(geometry_program_, "palette_texture"), 1);
     api.UniformBlockBinding(geometry_program_, api.GetUniformBlockIndex(geometry_program_, "Fog"),
                             0);
     geometry_clip_ = api.GetUniformLocation(geometry_program_, "clip_rect");
@@ -275,6 +281,8 @@ bool Renderer::set_palette(const std::uint32_t* words, PaletteFormat format) {
     if (next == palette_)
         return false;
     for (auto& [key, entry] : textures_) {
+        if (entry.gpu_palette)
+            continue;
         const auto& info = entry.info;
         if (!info.indexed())
             continue;
@@ -284,6 +292,7 @@ bool Renderer::set_palette(const std::uint32_t* words, PaletteFormat format) {
             entry.dirty = true;
     }
     palette_ = next;
+    palette_dirty_ = true;
     return true;
 }
 
@@ -313,52 +322,122 @@ unsigned Renderer::sampler(std::uint32_t tsp, bool tiled) {
     return state;
 }
 
+void Renderer::evict_textures(std::size_t target, bool force) {
+    constexpr std::size_t kEvictThreshold = 8192 * 3 / 4;
+    constexpr std::uint64_t kEvictGraceFrames = 120;
+    if (textures_.empty() || target == 0)
+        return;
+    const auto erase_key = [&](std::uint64_t key) {
+        if (auto it = textures_.find(key); it != textures_.end()) {
+            if (it->second.image)
+                glDeleteTextures(1, &it->second.image);
+            textures_.erase(it);
+        }
+    };
+    if (!force) {
+        std::vector<std::uint64_t> stale;
+        stale.reserve(target);
+        const bool over_threshold = textures_.size() > kEvictThreshold;
+        for (const auto& [key, entry] : textures_) {
+            if (frame_index_ >= entry.last_used_frame + kEvictGraceFrames &&
+                (over_threshold || entry.dirty)) {
+                stale.push_back(key);
+                if (stale.size() >= target)
+                    break;
+            }
+        }
+        for (const auto key : stale) erase_key(key);
+        return;
+    }
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> candidates;
+    candidates.reserve(textures_.size());
+    for (const auto& [key, entry] : textures_) {
+        if (entry.last_used_frame < frame_index_)
+            candidates.emplace_back(entry.last_used_frame, key);
+    }
+    if (candidates.size() > target) {
+        std::nth_element(candidates.begin(),
+                         candidates.begin() + static_cast<std::ptrdiff_t>(target),
+                         candidates.end());
+        candidates.resize(target);
+    }
+    for (const auto& [used, key] : candidates) {
+        (void)used;
+        erase_key(key);
+    }
+}
+
 Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
-    auto [it, inserted] = textures_.try_emplace(source.cache_key());
-    auto& entry = it->second;
-    if (inserted) {
-        entry.info = source.info;
+    constexpr std::size_t kMaxTextures = 8192;
+    const bool gpu_pal =
+        source.valid && is_gpu_palette_eligible(source.info, static_cast<bool>(transform_));
+    const auto key =
+        gpu_pal ? gpu_palette_cache_key(source.tcw, source.tsp, source.info.stride)
+                : source.cache_key();
+    auto it = textures_.find(key);
+    if (it == textures_.end()) {
+        if (textures_.size() >= kMaxTextures)
+            evict_textures(256, true);
+        it = textures_.emplace(key, Texture{}).first;
+        it->second.info = source.info;
+        it->second.gpu_palette = gpu_pal;
         if (!source.valid) {
-            entry.dirty = false;
+            it->second.dirty = false;
             ++failed;
         }
     }
+    auto& entry = it->second;
+    entry.last_used_frame = frame_index_;
     if (entry.dirty) {
         entry.dirty = false;
         const auto& info = entry.info;
-        const auto hash = texture_content_hash(info, vram_.data(), vram_.size(), palette_.data());
+        const auto hash = entry.gpu_palette
+                              ? texture_index_hash(info, vram_.data(), vram_.size())
+                              : texture_content_hash(info, vram_.data(), vram_.size(), palette_.data());
         if (!entry.image || hash != entry.hash) {
-            if (!decode_texture(info, vram_.data(), vram_.size(), palette_.data(),
-                                decoded_pixels_)) {
+            const bool decoded_ok =
+                entry.gpu_palette
+                    ? decode_palette_indices(info, vram_.data(), vram_.size(), decoded_indices_)
+                    : decode_texture(info, vram_.data(), vram_.size(), palette_.data(),
+                                     decoded_pixels_);
+            if (!decoded_ok) {
                 ++failed;
                 return {};
             }
-            if (transform_)
+            if (!entry.gpu_palette && transform_)
                 transform_(info, hash, decoded_pixels_);
             const auto w = static_cast<GLsizei>(info.width);
             const auto h = static_cast<GLsizei>(info.height);
             if (entry.image) {
                 glBindTexture(GL_TEXTURE_2D, entry.image);
-                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE,
-                                decoded_pixels_.data());
+                if (entry.gpu_palette)
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RED, GL_UNSIGNED_BYTE,
+                                    decoded_indices_.data());
+                else
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE,
+                                    decoded_pixels_.data());
             } else {
                 glGenTextures(1, &entry.image);
                 glBindTexture(GL_TEXTURE_2D, entry.image);
-                texture_storage(w, h, decoded_pixels_.data());
+                if (entry.gpu_palette)
+                    index_texture_storage(w, h, decoded_indices_.data());
+                else
+                    texture_storage(w, h, decoded_pixels_.data());
             }
             entry.hash = hash;
             ++decoded;
         }
     }
-    return {entry.image, source.tiled, entry.hash};
+    return {entry.image, source.tiled, entry.gpu_palette, entry.hash, key};
 }
 
 void Renderer::prepare_textures(const Frame& frame) {
+    constexpr std::size_t kEvictThreshold = 8192 * 3 / 4;
+    constexpr std::size_t kMaxRoutineEvictions = 8;
+    ++frame_index_;
     bindings_.clear();
-    if (textures_.size() >= 8192) {
-        for (const auto& [key, entry] : textures_) glDeleteTextures(1, &entry.image);
-        textures_.clear();
-    }
+    if (textures_.size() > kEvictThreshold || ((frame_index_ & 15u) == 0 && !textures_.empty()))
+        evict_textures(kMaxRoutineEvictions, false);
     if (linear_atlas_.size()) {
         atlas_.prepare(frame, vram_, palette_, transform_,
                        [&](const Polygon& p) { return linear_atlas_.find(p.first) != nullptr; });
@@ -389,14 +468,23 @@ void Renderer::prepare_textures(const Frame& frame) {
             bindings_[key] = texture(entry);
             continue;
         }
-        bindings_[key] = {atlas_images_[entry.page], false, entry.hash, entry.tile};
+        bindings_[key] = {atlas_images_[entry.page], false, false, entry.hash, 0, entry.tile};
         ++decoded;
     }
 }
 
 std::uint64_t Renderer::texture_hash(const Polygon& polygon) const {
     const auto it = bindings_.find(SpriteAtlas::key(polygon));
-    return it != bindings_.end() && it->second.image ? it->second.hash : 0;
+    if (it == bindings_.end() || !it->second.image)
+        return 0;
+    if (!it->second.gpu_palette)
+        return it->second.hash;
+    const auto tex = textures_.find(it->second.cache_key);
+    if (tex == textures_.end())
+        return 0;
+    TextureInfo info = tex->second.info;
+    info.palette_base = palette_base_from_tcw(polygon.tcw, info.format);
+    return texture_content_hash(info, vram_.data(), vram_.size(), palette_.data());
 }
 
 bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSettings& fog,
@@ -467,6 +555,26 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
     api.BlendEquation(GL_FUNC_ADD);
+    api.ActiveTexture(GL_TEXTURE1);
+    if (!palette_texture_) {
+        glGenTextures(1, &palette_texture_);
+        glBindTexture(GL_TEXTURE_2D, palette_texture_);
+        texture_storage(1024, 1, palette_.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        palette_dirty_ = false;
+    } else {
+        glBindTexture(GL_TEXTURE_2D, palette_texture_);
+        if (palette_dirty_) {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1024, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                            palette_.data());
+            palette_dirty_ = false;
+        }
+    }
+    api.BindSampler(1, 0);
+    api.ActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, 0);
     api.BindSampler(0, 0);
     GLuint bound_image = 0, bound_sampler = 0;
@@ -525,8 +633,10 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
             if (const auto it = bindings_.find(SpriteAtlas::key(p)); it != bindings_.end()) {
                 binding = it->second;
                 // A texture can have both point and linear draws in one frame.
-                if (binding.image)
-                    next_sampler = sampler(p.tsp, binding.tiled);
+                if (binding.image) {
+                    const auto sampler_tsp = binding.gpu_palette ? (p.tsp & ~(3u << 13)) : p.tsp;
+                    next_sampler = sampler(sampler_tsp, binding.tiled);
+                }
             }
         }
         if (bound_image != binding.image) {
@@ -550,6 +660,11 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
         next_mode |= tsp_use_alpha(p.tsp) ? 64u : 0u;
         next_mode |= tsp_colour_clamp(p.tsp) ? 512u : 0u;
         next_mode |= tsp_filter_mode(p.tsp) ? 1024u : 0u;
+        if (binding.gpu_palette) {
+            const auto fmt = static_cast<PixelFormat>((p.tcw >> 27) & 7u);
+            next_mode |= (tsp_filter_mode(p.tsp) ? 2u : 1u) << 11;
+            next_mode |= palette_base_from_tcw(p.tcw, fmt) << 13;
+        }
         if (mode != next_mode || clip_mode != p.tile_clip) {
             mode = next_mode;
             clip_mode = p.tile_clip;

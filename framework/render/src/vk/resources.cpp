@@ -113,8 +113,16 @@ bool AttachmentImage::create(const Context& ctx, VkFormat format, VkExtent2D ext
 
     VkMemoryRequirements req{};
     vkGetImageMemoryRequirements(device_, image_, &req);
-    const std::uint32_t type = find_memory_type(ctx.physical_device(), req.memoryTypeBits,
-                                                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    std::uint32_t type = UINT32_MAX;
+    if (usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT) {
+        type = find_memory_type(ctx.physical_device(), req.memoryTypeBits,
+                                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+                                    VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT);
+    }
+    if (type == UINT32_MAX) {
+        type = find_memory_type(ctx.physical_device(), req.memoryTypeBits,
+                                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    }
     if (type == UINT32_MAX) {
         destroy();
         return false;

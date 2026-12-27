@@ -16,6 +16,12 @@ add_library(dream_render STATIC
 )
 target_include_directories(dream_render PUBLIC include)
 target_link_libraries(dream_render PUBLIC dream::runtime)
+if(DREAM_EXTRA_FILTERS)
+  target_compile_definitions(dream_render PUBLIC DREAM_EXTRA_FILTERS)
+endif()
+if(DREAM_NATIVE_SCALE)
+  target_compile_definitions(dream_render PUBLIC DREAM_NATIVE_SCALE)
+endif()
 dream_target_defaults(dream_render)
 add_library(dream::render ALIAS dream_render)
 

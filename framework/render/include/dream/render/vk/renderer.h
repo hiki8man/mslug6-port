@@ -38,6 +38,7 @@ struct FrameGeometry {
 
 class Renderer {
 public:
+    static constexpr std::size_t kFramesInFlight = TextureCache::kFramesInFlight;
     using SpriteFallbackDraw = render::SpriteFallbackDraw;
 
     Renderer() = default;
@@ -60,6 +61,8 @@ public:
               VkExtent2D target);
     // Decodes and uploads every texture the frame needs. Call outside the render pass.
     void prepare(VkCommandBuffer upload, const Frame& frame);
+    std::size_t frame_slot() const noexcept { return frame_slot_; }
+    std::size_t next_slot() const noexcept { return (frame_slot_ + 1) % kFramesInFlight; }
     // The uploaded guest texture hash from prepare(), or zero if no texture is bound.
     std::uint64_t texture_hash(const Polygon& polygon) const noexcept;
     // Bring-up aid: draw every list with blending off, to see the geometry a frame contains
@@ -114,13 +117,22 @@ private:
     std::unordered_map<std::uint32_t, SpriteBinding> frame_sprites_;
     std::vector<SpriteFallbackDraw> sprite_fallbacks_;
     VkDescriptorSet fallback_set_ = VK_NULL_HANDLE;
-    // Set 1: the frame's fog registers and table, one uniform buffer rewritten per frame like the
-    // vertices.
+    // Set 1: the frame's fog registers and table, double-buffered so two frames can stay in flight.
     VkDescriptorSetLayout fog_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool fog_pool_ = VK_NULL_HANDLE;
-    VkDescriptorSet fog_set_ = VK_NULL_HANDLE;
-    HostBuffer fog_buffer_;
-    HostBuffer vertices_;
+    std::array<VkDescriptorSet, kFramesInFlight> fog_sets_{};
+    std::array<HostBuffer, kFramesInFlight> fog_buffers_;
+    std::array<std::array<std::uint8_t, 1104>, kFramesInFlight> last_fog_bytes_{};
+    std::array<bool, kFramesInFlight> have_fog_{};
+    struct DrawItem {
+        const Polygon* poly;
+        float depth;  // 1/w: larger is nearer
+        bool blended;
+        bool alpha_test;
+    };
+    std::vector<DrawItem> items_;
+    std::array<HostBuffer, kFramesInFlight> vertices_;
+    std::size_t frame_slot_ = kFramesInFlight - 1;
     std::vector<float> staging_;  // vertex data in the shader's layout
     std::string error_;
 };

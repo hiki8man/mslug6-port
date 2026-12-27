@@ -242,6 +242,7 @@ TEST_CASE_FIXTURE(MenuTest, "Tab retains the filter row and discrete options do 
         key(ImGuiKey_DownArrow);  // Skip the read-only active renderer.
     reopen();
     REQUIRE(page() == Page::Video);
+#ifdef DREAM_EXTRA_FILTERS
     key(ImGuiKey_RightArrow, 60);
     REQUIRE(result.video_filter.has_value());
     CHECK(*result.video_filter == VideoFilter::LinearSoftening);
@@ -260,6 +261,12 @@ TEST_CASE_FIXTURE(MenuTest, "Tab retains the filter row and discrete options do 
     back();
     key(ImGuiKey_Enter);
     CHECK(page() == Page::Video);
+#else
+    CHECK(ui.video_filter() == VideoFilter::Original);
+    key(ImGuiKey_RightArrow);
+    CHECK_FALSE(result.video_filter.has_value());
+    CHECK(ui.video_filter() == VideoFilter::Original);
+#endif
 }
 
 TEST_CASE_FIXTURE(MenuTest, "LAN settings stay local and match menus have no board actions") {
@@ -670,7 +677,11 @@ TEST_CASE_FIXTURE(MenuTest, "an adapter without groups or sprites retains inacti
     restarted.set_sprite_filters_available(true);
     restarted.set_audio_menu(AudioMenu::Groups);
     restarted.set_config_path(name);
+#ifdef DREAM_EXTRA_FILTERS
     CHECK(restarted.video_filter() == VideoFilter::LinearSoftening);
+#else
+    CHECK(restarted.video_filter() == VideoFilter::Original);
+#endif
     const AudioLevels saved{85, 25, 0, 75};
     CHECK(restarted.audio_levels() == saved);
     std::filesystem::remove(name);

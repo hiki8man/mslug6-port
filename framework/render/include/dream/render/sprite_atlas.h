@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -45,6 +46,13 @@ public:
     }
     static constexpr std::uint64_t key(const Polygon& p) { return key(p.tcw, p.tsp); }
 
+    SpriteAtlas();
+    ~SpriteAtlas();
+    SpriteAtlas(SpriteAtlas&&) noexcept;
+    SpriteAtlas& operator=(SpriteAtlas&&) noexcept;
+    SpriteAtlas(const SpriteAtlas&) = delete;
+    SpriteAtlas& operator=(const SpriteAtlas&) = delete;
+
     // Skip draws already covered by a filtered sprite, never an entire texture key.
     void prepare(const Frame& frame, std::span<const std::uint8_t> vram,
                  std::span<const std::uint32_t, 1024> palette, const TextureTransform& transform,
@@ -53,10 +61,29 @@ public:
     const auto& entries() const noexcept { return entries_; }
     std::size_t page_count() const noexcept { return page_count_; }
     std::span<const std::uint32_t> page(std::size_t index) const { return pages_[index]; }
+    bool page_dirty(std::size_t index) const noexcept {
+        return index < page_dirty_.size() && page_dirty_[index] != 0;
+    }
 
 private:
+    struct SlotState {
+        std::uint64_t key = 0;
+        std::uint64_t hash = 0;
+        bool transformed = false;
+        bool occupied = false;
+        bool used_this_frame = false;
+    };
+    struct WorkerPool;
     std::unordered_map<std::uint64_t, Entry> entries_;
     std::vector<std::vector<std::uint32_t>> pages_;
+    std::vector<std::uint8_t> page_dirty_;
+    std::vector<SlotState> slots_;
+    std::unordered_map<std::uint64_t, std::size_t> key_to_slot_;
+    std::vector<std::size_t> free_slots_;  // min-heap (std::greater<>)
+    std::unique_ptr<WorkerPool> workers_;
+    std::array<std::uint32_t, 1024> last_palette_{};
+    PaletteHashes palette_hashes_{};
+    bool have_palette_ = false;
     std::size_t page_count_ = 0;
 };
 

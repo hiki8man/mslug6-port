@@ -29,6 +29,7 @@ Fragment geometry_vertex(Vertex v) {
 
 sampler2D source_texture : register(s0);
 sampler2D fog_texture : register(s1);
+sampler2D palette_texture : register(s2);
 float4 clip_rect : register(c1);
 float4 shading : register(c2);  // textured, shading instruction, ignore texture alpha, use alpha
 float4 effects : register(c3);  // offset, clamp, fog control, clip mode
@@ -38,6 +39,7 @@ float4 table_colour : register(c6);
 float4 vertex_colour : register(c7);
 float4 clamp_min : register(c8);
 float4 clamp_max : register(c9);
+float4 palette_params : register(c10);  // mode (0/1/2), palette_base, inv_width, inv_height
 
 float fog_factor(float depth) {
     float z = clamp(depth * alpha_test.z, 1.0, 255.9999);
@@ -82,6 +84,28 @@ float4 softened_sprite(float2 uv) {
     return floor(saturate(rgba) * 255.0 + 0.5) / 255.0;
 }
 
+float4 sample_palette_entry(float raw_idx) {
+    float idx = fmod(clamp(floor(raw_idx * 255.0 + 0.5), 0.0, 255.0) + palette_params.y, 1024.0);
+    return tex2Dlod(palette_texture, float4((idx + 0.5) / 1024.0, 0.5, 0.0, 0.0));
+}
+
+float4 sample_palette_bilinear(float2 uv) {
+    float2 inv_sz = palette_params.zw;
+    float2 sz = 1.0 / inv_sz;
+    float2 p = uv * sz - 0.5;
+    float2 f = floor(p);
+    float2 w = p - f;
+    float2 base_uv = (f + 0.5) * inv_sz;
+    float2 du = float2(inv_sz.x, 0.0);
+    float2 dv = float2(0.0, inv_sz.y);
+    float4 c00 = sample_palette_entry(tex2Dlod(source_texture, float4(base_uv, 0.0, 0.0)).r);
+    float4 c10 = sample_palette_entry(tex2Dlod(source_texture, float4(base_uv + du, 0.0, 0.0)).r);
+    float4 c01 = sample_palette_entry(tex2Dlod(source_texture, float4(base_uv + dv, 0.0, 0.0)).r);
+    float4 c11 =
+        sample_palette_entry(tex2Dlod(source_texture, float4(base_uv + du + dv, 0.0, 0.0)).r);
+    return lerp(lerp(c00, c10, w.x), lerp(c01, c11, w.x), w.y);
+}
+
 float4 sample_guest_texture(float2 uv) {
     if (sprite_tile.w > 0.0) {
         // Clamp after perspective division so bilinear taps stay inside this tile.
@@ -114,6 +138,10 @@ GeometryOutput geometry_pixel(Fragment f) {
         float4 texel;
         [branch] if (sprite_tile.w < 0.0)
             texel = softened_sprite(uv);
+        else if (palette_params.x == 1.0)
+            texel = sample_palette_entry(tex2Dlod(source_texture, float4(uv, 0.0, 0.0)).r);
+        else if (palette_params.x == 2.0)
+            texel = sample_palette_bilinear(uv);
         else
             texel = sample_guest_texture(uv);
         if (shading.z)

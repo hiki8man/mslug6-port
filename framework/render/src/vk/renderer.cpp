@@ -93,7 +93,7 @@ struct PushConstants {
     std::int32_t mode;
     float alpha_ref;
     float texture_step;
-    float padding;  // the shaders' vec4 starts on a 16-byte boundary
+    float palette_base;  // first palette entry for GPU-palette draws
     float clip[4];  // the user clip rectangle in guest pixels: x0, y0, x1, y1
     std::int32_t clip_mode;
     std::uint32_t clip_padding[3];
@@ -223,52 +223,66 @@ bool Renderer::create(Context& ctx, VkRenderPass render_pass) {
         return false;
     }
 
-    // Set 1: the fog uniform block, bound once per frame.
-    VkDescriptorSetLayoutBinding fog_binding{};
-    fog_binding.binding = 0;
-    fog_binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    fog_binding.descriptorCount = 1;
-    fog_binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // Set 1: the fog uniform block and the 1024x1 GPU palette lookup texture, bound once per frame.
+    const VkDescriptorSetLayoutBinding fog_bindings[2]{
+        {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+    };
     VkDescriptorSetLayoutCreateInfo fog_dslci{};
     fog_dslci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    fog_dslci.bindingCount = 1;
-    fog_dslci.pBindings = &fog_binding;
+    fog_dslci.bindingCount = 2;
+    fog_dslci.pBindings = fog_bindings;
     if (vkCreateDescriptorSetLayout(ctx.device(), &fog_dslci, nullptr, &fog_layout_) !=
         VK_SUCCESS) {
         error_ = "vkCreateDescriptorSetLayout (fog) failed";
         return false;
     }
-    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1};
+    const VkDescriptorPoolSize pool_sizes[2]{
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, static_cast<std::uint32_t>(kFramesInFlight)},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, static_cast<std::uint32_t>(kFramesInFlight)},
+    };
     VkDescriptorPoolCreateInfo dpci{};
     dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    dpci.maxSets = 1;
-    dpci.poolSizeCount = 1;
-    dpci.pPoolSizes = &pool_size;
+    dpci.maxSets = static_cast<std::uint32_t>(kFramesInFlight);
+    dpci.poolSizeCount = 2;
+    dpci.pPoolSizes = pool_sizes;
     if (vkCreateDescriptorPool(ctx.device(), &dpci, nullptr, &fog_pool_) != VK_SUCCESS) {
         error_ = "vkCreateDescriptorPool (fog) failed";
         return false;
     }
-    VkDescriptorSetAllocateInfo dsai{};
-    dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    dsai.descriptorPool = fog_pool_;
-    dsai.descriptorSetCount = 1;
-    dsai.pSetLayouts = &fog_layout_;
-    // Sized once here: the descriptor points at this buffer, so it must never be reallocated.
-    if (vkAllocateDescriptorSets(ctx.device(), &dsai, &fog_set_) != VK_SUCCESS ||
-        !fog_buffer_.ensure(ctx, sizeof(FogUniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)) {
-        error_ = "cannot set up the fog uniform buffer";
-        return false;
-    }
     const FogUniform none = fog_uniform(FogSettings{});
-    fog_buffer_.write(&none, sizeof none);
-    VkDescriptorBufferInfo dbi{fog_buffer_.handle(), 0, sizeof(FogUniform)};
-    VkWriteDescriptorSet wds{};
-    wds.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    wds.dstSet = fog_set_;
-    wds.descriptorCount = 1;
-    wds.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    wds.pBufferInfo = &dbi;
-    vkUpdateDescriptorSets(ctx.device(), 1, &wds, 0, nullptr);
+    const VkDescriptorImageInfo pal_info = textures_.palette_descriptor_info();
+    for (std::size_t i = 0; i < kFramesInFlight; ++i) {
+        VkDescriptorSetAllocateInfo dsai{};
+        dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        dsai.descriptorPool = fog_pool_;
+        dsai.descriptorSetCount = 1;
+        dsai.pSetLayouts = &fog_layout_;
+        // Sized once here: the descriptor points at this buffer, so it must never be reallocated.
+        if (vkAllocateDescriptorSets(ctx.device(), &dsai, &fog_sets_[i]) != VK_SUCCESS ||
+            !fog_buffers_[i].ensure(ctx, sizeof(FogUniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)) {
+            error_ = "cannot set up the fog uniform buffer";
+            return false;
+        }
+        fog_buffers_[i].write(&none, sizeof none);
+        std::memcpy(last_fog_bytes_[i].data(), &none, sizeof none);
+        have_fog_[i] = true;
+        VkDescriptorBufferInfo dbi{fog_buffers_[i].handle(), 0, sizeof(FogUniform)};
+        VkWriteDescriptorSet wds[2]{};
+        wds[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        wds[0].dstSet = fog_sets_[i];
+        wds[0].dstBinding = 0;
+        wds[0].descriptorCount = 1;
+        wds[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        wds[0].pBufferInfo = &dbi;
+        wds[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        wds[1].dstSet = fog_sets_[i];
+        wds[1].dstBinding = 1;
+        wds[1].descriptorCount = 1;
+        wds[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        wds[1].pImageInfo = &pal_info;
+        vkUpdateDescriptorSets(ctx.device(), 2, wds, 0, nullptr);
+    }
 
     VkPushConstantRange range{};
     range.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -402,7 +416,8 @@ void Renderer::set_memory(const std::uint8_t* vram, std::size_t vram_size,
 // Textures are decoded and uploaded before the render pass begins, because a copy cannot be
 // recorded inside one. The descriptor sets are remembered for the draw that follows.
 void Renderer::prepare(VkCommandBuffer upload, const Frame& frame) {
-    textures_.begin_frame();
+    frame_slot_ = next_slot();
+    textures_.begin_frame(frame_slot_);
     frame_textures_.clear();
     frame_sprites_.clear();
     sprite_fallbacks_.clear();
@@ -416,7 +431,9 @@ void Renderer::prepare(VkCommandBuffer upload, const Frame& frame) {
 
 std::uint64_t Renderer::texture_hash(const Polygon& polygon) const noexcept {
     const auto it = frame_textures_.find(SpriteAtlas::key(polygon));
-    return it == frame_textures_.end() || !it->second.set ? 0 : it->second.content_hash;
+    return it == frame_textures_.end() || !it->second.set
+               ? 0
+               : textures_.content_hash(it->second, polygon.tcw);
 }
 
 void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry& geometry,
@@ -450,9 +467,10 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         }
     }
     const VkDeviceSize bytes = staging_.size() * sizeof(float);
-    if (!vertices_.ensure(*ctx_, bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))
+    auto& vertex_buffer = vertices_[frame_slot_];
+    if (!vertex_buffer.ensure(*ctx_, bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))
         return;
-    vertices_.write(staging_.data(), static_cast<std::size_t>(bytes));
+    vertex_buffer.write(staging_.data(), static_cast<std::size_t>(bytes));
 
     // The guest draws to its own framebuffer size; the window may be any size, and the viewport
     // the caller set already stretches one to the other.
@@ -464,12 +482,18 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
     (void)target;
 
     const VkDeviceSize zero = 0;
-    VkBuffer buffer = vertices_.handle();
+    VkBuffer buffer = vertex_buffer.handle();
     vkCmdBindVertexBuffers(cmd, 0, 1, &buffer, &zero);
     const FogUniform fog = fog_uniform(geometry.fog);
-    fog_buffer_.write(&fog, sizeof fog);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 1, 1, &fog_set_, 0,
-                            nullptr);
+    static_assert(sizeof(FogUniform) == 1104);
+    if (!have_fog_[frame_slot_] ||
+        std::memcmp(&fog, last_fog_bytes_[frame_slot_].data(), sizeof fog) != 0) {
+        fog_buffers_[frame_slot_].write(&fog, sizeof fog);
+        std::memcpy(last_fog_bytes_[frame_slot_].data(), &fog, sizeof fog);
+        have_fog_[frame_slot_] = true;
+    }
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 1, 1,
+                            &fog_sets_[frame_slot_], 0, nullptr);
 
     // Opaque geometry only in this step. Punch-through and translucent lists need the alpha test
     // and the sorted pass, which are steps 4 and 5.
@@ -482,28 +506,23 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
     // come out right and a per-strip sort cannot. Per-pixel sorting is a later refinement
     // (docs/runtime-render.md); a per-strip sort is what most Dreamcast rendering used for years
     // and is right for all but intersecting transparency.
-    struct Item {
-        const Polygon* poly;
-        float depth;  // 1/w: larger is nearer
-        bool blended;
-        bool alpha_test;
-    };
-    std::vector<Item> items;
+    items_.clear();
+    items_.reserve(frame.polygon_count());
     const auto add_list = [&](ListType list, bool blended, bool alpha_test) {
         for (const Polygon& p : frame.lists[static_cast<unsigned>(list)]) {
             float nearest = 0.0f;
             for (std::uint32_t i = 0; i < p.count; ++i)
                 nearest = std::max(nearest, frame.vertices[p.first + i].z);
-            items.push_back({&p, nearest, blended, alpha_test});
+            items_.push_back({&p, nearest, blended, alpha_test});
         }
     };
     add_list(ListType::Opaque, false, false);
     add_list(ListType::PunchThrough, false, true);
-    const std::size_t translucent_start = items.size();
+    const std::size_t translucent_start = items_.size();
     add_list(ListType::Translucent, true, false);
     // Back to front: the farthest surface has the smallest 1/w and must be drawn first.
-    std::stable_sort(items.begin() + static_cast<std::ptrdiff_t>(translucent_start), items.end(),
-                     [](const Item& a, const Item& b) { return a.depth < b.depth; });
+    std::stable_sort(items_.begin() + static_cast<std::ptrdiff_t>(translucent_start), items_.end(),
+                     [](const DrawItem& a, const DrawItem& b) { return a.depth < b.depth; });
 
     // Reading the process environment for every strip dominates sprite-heavy frames.
     const bool trace_draw = std::getenv("DREAM_DRAW_TRACE") != nullptr;
@@ -515,7 +534,9 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
                      frame.lists[2].size(), frame.vertices.size());
     VkPipeline bound = VK_NULL_HANDLE;
     VkDescriptorSet bound_texture = VK_NULL_HANDLE;
-    for (const Item& item : items) {
+    PushConstants last_push{};
+    bool have_push = false;
+    for (const DrawItem& item : items_) {
         const Polygon& p = *item.poly;
         const auto sprite = frame_sprites_.find(p.first);
         PipelineKey key{};
@@ -545,13 +566,20 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         // a flat shape in the right place says more during bring-up than a hole.
         VkDescriptorSet set = VK_NULL_HANDLE;
         push.sprite_tile = {};
+        push.palette_base = 0.0f;
+        std::int32_t palette_mode = 0;
         if (sprite != frame_sprites_.end()) {
             set = sprite->second.set;
         } else if (pcw_texture(p.pcw)) {
             const auto it = frame_textures_.find(SpriteAtlas::key(p));
             if (it != frame_textures_.end()) {
-                set = it->second.set;
+                set = textures_.find_descriptor(it->second, p.tsp);
                 push.sprite_tile = it->second.tile;
+                if (it->second.gpu_palette) {
+                    const auto fmt = static_cast<PixelFormat>((p.tcw >> 27) & 7u);
+                    push.palette_base = static_cast<float>(palette_base_from_tcw(p.tcw, fmt));
+                    palette_mode = tsp_filter_mode(p.tsp) ? 2 : 1;
+                }
             } else if (trace_draw)
                 std::fprintf(stderr, "draw: no set for tcw=%08x tsp=%08x list-type=%u\n", p.tcw,
                              p.tsp, static_cast<unsigned>(p.pcw >> 24 & 7));
@@ -588,6 +616,7 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
             }
             if (push.sprite_tile[3] > 0.0f && !tsp_filter_mode(p.tsp))
                 push.mode |= 4096;
+            push.mode |= palette_mode << 13;
             if (tsp_ignore_texture_alpha(p.tsp))
                 push.mode |= 8;
             ++textured_polygons;
@@ -636,8 +665,13 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         push.clip[1] = p.clip_y0;
         push.clip[2] = p.clip_x1;
         push.clip[3] = p.clip_y1;
-        vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                           0, sizeof push, &push);
+        if (!have_push || std::memcmp(&push, &last_push, sizeof push) != 0) {
+            vkCmdPushConstants(cmd, layout_,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                               sizeof push, &push);
+            last_push = push;
+            have_push = true;
+        }
         vkCmdDraw(cmd, p.count, 1, p.first, 0);
         ++drawn_polygons;
         drawn_vertices += p.count;
@@ -655,12 +689,12 @@ void Renderer::destroy() {
         vkDestroyDescriptorSetLayout(ctx_->device(), set_layout_, nullptr);
         set_layout_ = VK_NULL_HANDLE;
     }
-    vertices_.destroy();
-    fog_buffer_.destroy();
+    for (auto& vb : vertices_) vb.destroy();
+    for (auto& fb : fog_buffers_) fb.destroy();
     if (fog_pool_) {
-        vkDestroyDescriptorPool(ctx_->device(), fog_pool_, nullptr);  // frees fog_set_
+        vkDestroyDescriptorPool(ctx_->device(), fog_pool_, nullptr);  // frees fog_sets_
         fog_pool_ = VK_NULL_HANDLE;
-        fog_set_ = VK_NULL_HANDLE;
+        fog_sets_.fill(VK_NULL_HANDLE);
     }
     if (fog_layout_) {
         vkDestroyDescriptorSetLayout(ctx_->device(), fog_layout_, nullptr);
@@ -679,6 +713,8 @@ void Renderer::destroy() {
         fs_ = VK_NULL_HANDLE;
     }
     ctx_ = nullptr;
+    have_fog_.fill(false);
+    frame_slot_ = kFramesInFlight - 1;
 }
 
 }  // namespace dream::render::vk

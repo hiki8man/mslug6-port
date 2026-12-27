@@ -366,40 +366,162 @@ bool decode_texture(const TextureInfo& info, const std::uint8_t* vram, std::size
     }
 }
 
-// Fast FNV-1a content hash over the texture's raw VRAM bytes and (for indexed formats) its
-// palette slice, inspired by Demul's per-texture CRC check: skips CPU decode and GPU upload
-// whenever a 4 KB dirty page touches neighbouring tiles whose bytes did not actually change.
-std::uint64_t texture_content_hash(const TextureInfo& info, const std::uint8_t* vram,
-                                   std::size_t vram_size, const std::uint32_t* palette) noexcept {
-    std::uint64_t h = 14695981039346656037ull;
-    const auto mix = [&](const void* ptr, std::size_t n) {
-        const auto* p = static_cast<const std::uint8_t*>(ptr);
-        while (n >= 8) {
-            std::uint64_t v;
-            std::memcpy(&v, p, 8);
-            h = (h ^ v) * 1099511628211ull;
-            p += 8;
-            n -= 8;
-        }
-        while (n--) {
-            h = (h ^ *p++) * 1099511628211ull;
-        }
+bool decode_palette_indices(const TextureInfo& info, const std::uint8_t* vram,
+                            std::size_t vram_size, std::vector<std::uint8_t>& out) {
+    if (!info.indexed() || info.vq || info.mipmapped)
+        return false;
+    const u32 w = info.width, h = info.height;
+    const u32 base = info.address;
+    const auto in_range = [&](u32 offset, u32 bytes) {
+        return static_cast<std::size_t>(offset) + bytes <= vram_size;
     };
+    out.resize(static_cast<std::size_t>(w) * h);
+    if (info.format == PixelFormat::Palette4) {
+        if (!in_range(base, w * h / 2))
+            return false;
+        for (u32 y = 0; y < h; ++y)
+            for (u32 x = 0; x < w; ++x) {
+                const u32 index = info.twiddled ? twiddle_index(x, y, w, h) : y * w + x;
+                const u8 byte = vram[base + index / 2];
+                out[static_cast<std::size_t>(y) * w + x] =
+                    static_cast<u8>((index & 1u) ? (byte >> 4) : (byte & 0xFu));
+            }
+        return true;
+    }
+    if (!in_range(base, w * h))
+        return false;
+    for (u32 y = 0; y < h; ++y)
+        for (u32 x = 0; x < w; ++x) {
+            const u32 index = info.twiddled ? twiddle_index(x, y, w, h) : y * w + x;
+            out[static_cast<std::size_t>(y) * w + x] = vram[base + index];
+        }
+    return true;
+}
+
+bool decode_texture_16bit(const TextureInfo& info, const std::uint8_t* vram,
+                          std::size_t vram_size, std::vector<std::uint16_t>& out) {
+    if (!is_native_16bit_eligible(info, false))
+        return false;
+    const u32 w = info.width, h = info.height, pitch = info.row_pitch();
+    const u32 base = info.address;
+    const u32 needed = info.stride ? info.size_bytes() : w * h * 2u;
+    if (static_cast<std::size_t>(base) + needed > vram_size)
+        return false;
+    out.resize(static_cast<std::size_t>(w) * h);
+    if (!info.twiddled) {
+        for (u32 y = 0; y < h; ++y)
+            std::memcpy(out.data() + static_cast<std::size_t>(y) * w,
+                        vram + base + static_cast<std::size_t>(y) * pitch * 2u,
+                        static_cast<std::size_t>(w) * 2u);
+        return true;
+    }
+    for (u32 y = 0; y < h; ++y)
+        for (u32 x = 0; x < w; ++x) {
+            const u32 index = twiddle_index(x, y, w, h);
+            out[static_cast<std::size_t>(y) * w + x] =
+                read16(vram + base + static_cast<std::size_t>(index) * 2u);
+        }
+    return true;
+}
+
+namespace {
+
+// 4-lane accumulator breaks the serial FNV-1a dependency chain on larger textures
+// without adding an external hashing dependency.
+std::uint64_t hash_bytes(std::uint64_t h, const void* ptr, std::size_t n) noexcept {
+    constexpr std::uint64_t kPrime = 1099511628211ull;
+    const auto* p = static_cast<const std::uint8_t*>(ptr);
+    if (n >= 32) {
+        std::uint64_t h0 = h, h1 = h ^ 0x9e3779b97f4a7c15ull;
+        std::uint64_t h2 = h ^ 0xbf58476d1ce4e5b9ull, h3 = h ^ 0x94d049bb133111ebull;
+        while (n >= 32) {
+            std::uint64_t v0, v1, v2, v3;
+            std::memcpy(&v0, p, 8);
+            std::memcpy(&v1, p + 8, 8);
+            std::memcpy(&v2, p + 16, 8);
+            std::memcpy(&v3, p + 24, 8);
+            h0 = (h0 ^ v0) * kPrime;
+            h1 = (h1 ^ v1) * kPrime;
+            h2 = (h2 ^ v2) * kPrime;
+            h3 = (h3 ^ v3) * kPrime;
+            p += 32;
+            n -= 32;
+        }
+        h = (((h0 ^ h1) * kPrime) ^ ((h2 ^ h3) * kPrime)) * kPrime;
+    }
+    while (n >= 8) {
+        std::uint64_t v;
+        std::memcpy(&v, p, 8);
+        h = (h ^ v) * kPrime;
+        p += 8;
+        n -= 8;
+    }
+    while (n--) h = (h ^ *p++) * kPrime;
+    return h;
+}
+
+std::uint64_t hash_vram_region(const TextureInfo& info, const std::uint8_t* vram,
+                               std::size_t vram_size) noexcept {
+    std::uint64_t h = 14695981039346656037ull;
     const std::uint32_t bytes = info.size_bytes();
     if (bytes > 0 && static_cast<std::size_t>(info.address) + bytes <= vram_size) {
         const auto* source = vram + info.address;
         if (info.stride > info.width) {
             // Row gaps can contain unrelated data on the same dirty pages.
             for (u32 y = 0; y < info.height; ++y)
-                mix(source + y * info.stride * 2u, info.width * 2u);
+                h = hash_bytes(h, source + y * info.stride * 2u, info.width * 2u);
         } else {
-            mix(source, bytes);
+            h = hash_bytes(h, source, bytes);
         }
     }
+    return h;
+}
+
+}  // namespace
+
+void compute_palette_hashes(std::span<const std::uint32_t, 1024> palette,
+                            PaletteHashes& out) noexcept {
+    constexpr std::uint64_t kSeed = 14695981039346656037ull;
+    for (std::size_t bank = 0; bank < out.bank16.size(); ++bank)
+        out.bank16[bank] = hash_bytes(kSeed, palette.data() + bank * 16, 16 * sizeof(std::uint32_t));
+    for (std::size_t bank = 0; bank < out.bank256.size(); ++bank)
+        out.bank256[bank] =
+            hash_bytes(kSeed, palette.data() + bank * 256, 256 * sizeof(std::uint32_t));
+}
+
+std::uint64_t texture_index_hash(const TextureInfo& info, const std::uint8_t* vram,
+                                 std::size_t vram_size) noexcept {
+    return hash_vram_region(info, vram, vram_size);
+}
+
+std::uint64_t texture_content_hash(const TextureInfo& info, const std::uint8_t* vram,
+                                   std::size_t vram_size,
+                                   const PaletteHashes& palette_hashes) noexcept {
+    std::uint64_t h = hash_vram_region(info, vram, vram_size);
     if (info.format == PixelFormat::Palette4)
-        mix(palette + info.palette_base, 16 * sizeof(std::uint32_t));
+        h = (h ^ palette_hashes.bank16[(info.palette_base >> 4) & 63u]) * 1099511628211ull;
     else if (info.format == PixelFormat::Palette8)
-        mix(palette + info.palette_base, 256 * sizeof(std::uint32_t));
+        h = (h ^ palette_hashes.bank256[(info.palette_base >> 8) & 3u]) * 1099511628211ull;
+    return h;
+}
+
+// Fast content hash over the texture's raw VRAM bytes and (for indexed formats) its
+// palette slice, inspired by Demul's per-texture CRC check: skips CPU decode and GPU upload
+// whenever a 4 KB dirty page touches neighbouring tiles whose bytes did not actually change.
+std::uint64_t texture_content_hash(const TextureInfo& info, const std::uint8_t* vram,
+                                   std::size_t vram_size, const std::uint32_t* palette) noexcept {
+    constexpr std::uint64_t kSeed = 14695981039346656037ull;
+    constexpr std::uint64_t kPrime = 1099511628211ull;
+    std::uint64_t h = hash_vram_region(info, vram, vram_size);
+    if (info.format == PixelFormat::Palette4) {
+        const std::uint64_t pal_hash =
+            hash_bytes(kSeed, palette + info.palette_base, 16 * sizeof(std::uint32_t));
+        h = (h ^ pal_hash) * kPrime;
+    } else if (info.format == PixelFormat::Palette8) {
+        const std::uint64_t pal_hash =
+            hash_bytes(kSeed, palette + info.palette_base, 256 * sizeof(std::uint32_t));
+        h = (h ^ pal_hash) * kPrime;
+    }
     return h;
 }
 

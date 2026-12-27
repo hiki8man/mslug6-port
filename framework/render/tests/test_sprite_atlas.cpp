@@ -165,9 +165,69 @@ TEST_CASE("sprite atlas: 257 tiles cross the page boundary and update on reuse")
     vram[0] = 1;
     atlas.prepare(frame, vram, palette, {});
     REQUIRE(atlas.page_count() == 1u);
-    CHECK(atlas.entries().at(key).hash != old_hash);
-    CHECK(atlas.page(0).front() == palette[1]);
+    const auto& reused = atlas.entries().at(key);
+    CHECK(reused.page == 0u);
+    CHECK(reused.hash != old_hash);
+    const auto reused_x = static_cast<unsigned>(reused.tile[0]);
+    const auto reused_y = static_cast<unsigned>(reused.tile[1]);
+    CHECK(atlas.page(0)[reused_y * kSide + reused_x] == palette[1]);
     atlas.prepare(Frame{}, {}, Palette{}, {});
     CHECK(atlas.page_count() == 0u);
     CHECK(atlas.entries().empty());
+}
+
+TEST_CASE("sprite atlas: stable slots keep surviving pages clean and parallel decode matches") {
+    Frame frame;
+    Palette palette{};
+    palette[0] = 0xff000000u;
+    palette[1] = 0xff334455u;
+    std::vector<std::uint8_t> vram(260 * 128);
+    for (unsigned i = 0; i < vram.size(); ++i) vram[i] = static_cast<std::uint8_t>((i * 19u) & 17u);
+    // 257 tiles trigger parallel batch decoding (>= 64) across 2 pages.
+    for (unsigned i = 0; i < 257; ++i) add_draw(frame, kPal4 | (i * 16));
+    SpriteAtlas atlas;
+    atlas.prepare(frame, vram, palette, {});
+    REQUIRE(atlas.page_count() == 2u);
+    CHECK(atlas.page_dirty(0));
+    CHECK(atlas.page_dirty(1));
+
+    // Verify decoded pixels match decode_texture for sampled tiles across both pages.
+    for (const unsigned idx : {0u, 37u, 127u, 255u, 256u}) {
+        const auto& p = frame.lists[0][idx];
+        const auto& entry = atlas.entries().at(SpriteAtlas::key(p));
+        TextureInfo info;
+        REQUIRE(describe_texture(p.tcw, p.tsp, 0, info));
+        std::vector<u32> expected;
+        REQUIRE(decode_texture(info, vram.data(), vram.size(), palette.data(), expected));
+        const auto x0 = static_cast<unsigned>(entry.tile[0]);
+        const auto y0 = static_cast<unsigned>(entry.tile[1]);
+        for (unsigned y = 0; y < 16; ++y)
+            for (unsigned x = 0; x < 16; ++x)
+                CHECK(atlas.page(entry.page)[(y0 + y) * kSide + x0 + x] == expected[y * 16 + x]);
+    }
+
+    // Record positions of page-0 and page-1 tiles, then replace one page-1 tile with a new tile.
+    std::size_t page1_idx = 0;
+    while (atlas.entries().at(SpriteAtlas::key(frame.lists[0][page1_idx])).page != 1) ++page1_idx;
+    std::vector<std::pair<std::uint64_t, std::array<float, 4>>> page0_tiles;
+    for (const auto& p : frame.lists[0]) {
+        const auto key = SpriteAtlas::key(p);
+        const auto& entry = atlas.entries().at(key);
+        if (entry.page == 0)
+            page0_tiles.push_back({key, entry.tile});
+    }
+    const auto old_p1_key = SpriteAtlas::key(frame.lists[0][page1_idx]);
+    const auto old_p1_tile = atlas.entries().at(old_p1_key).tile;
+    frame.lists[0][page1_idx].tcw = kPal4 | (258u * 16);
+    atlas.prepare(frame, vram, palette, {});
+    REQUIRE(atlas.page_count() == 2u);
+    CHECK_FALSE(atlas.page_dirty(0));
+    CHECK(atlas.page_dirty(1));
+    for (const auto& [key, tile] : page0_tiles) {
+        CHECK(atlas.entries().at(key).page == 0u);
+        CHECK(atlas.entries().at(key).tile == tile);
+    }
+    const auto new_key = SpriteAtlas::key(frame.lists[0][page1_idx]);
+    CHECK(atlas.entries().at(new_key).page == 1u);
+    CHECK(atlas.entries().at(new_key).tile == old_p1_tile);
 }

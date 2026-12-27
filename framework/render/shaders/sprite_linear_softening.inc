@@ -2,7 +2,7 @@
 
 vec4 read_pixel(ivec2 position) {
     const uvec2 p = uvec2(clamp(position, ivec2(0, 0), ivec2(sprite_width(), sprite_height()) - 1));
-    const vec4 rgba = unpackUnorm4x8(read_source(p.y * sprite_width() + p.x));
+    const vec4 rgba = unpackUnorm4x8(read_source_pixel(p));
     return vec4(rgba.rgb * rgba.a, rgba.a);
 }
 

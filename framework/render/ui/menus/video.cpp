@@ -25,11 +25,17 @@ std::span<const VideoFilterOption> menu_filters(Backend backend, bool sprite_fil
     constexpr auto options = std::span{kVideoFilters};
     static_assert(options[0].mode == VideoFilter::Original);
     static_assert(options[1].mode == VideoFilter::LinearSoftening);
+#ifndef DREAM_EXTRA_FILTERS
+    (void)backend;
+    (void)sprite_filters_available;
+    return options.first<1>();
+#else
     if (!sprite_filters_available)
         return options.first<1>();
     if (!supports_advanced_filters(backend))
         return options.first<2>();
     return options;
+#endif
 }
 
 std::size_t filter_index(std::span<const VideoFilterOption> options, VideoFilter preferred) {

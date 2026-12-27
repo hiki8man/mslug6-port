@@ -4,7 +4,7 @@
 
 uint read_pixel(ivec2 p) {
     const uvec2 pixel = uvec2(clamp(p, ivec2(0, 0), ivec2(sprite_width(), sprite_height()) - 1));
-    return read_source(pixel.y * sprite_width() + pixel.x);
+    return read_source_pixel(pixel);
 }
 
 vec4 premultiply(uint p) {

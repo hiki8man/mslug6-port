@@ -7,5 +7,6 @@ layout(push_constant) uniform Sprite { uint width, height, offset; } params;
 uint sprite_width() { return params.width; }
 uint sprite_height() { return params.height; }
 uint read_source(uint index) { return source.pixels[params.offset + index]; }
+uint read_source_pixel(uvec2 p) { return source.pixels[params.offset + p.y * params.width + p.x]; }
 void write_scaled(ivec2 pos, vec4 value) { imageStore(scaled, pos, value); }
 bool all_equal(ivec2 lhs, ivec2 rhs) { return all(equal(lhs, rhs)); }

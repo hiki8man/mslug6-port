@@ -1,8 +1,7 @@
 // Geometry shading (WP2.3 steps 3 to 5).
 //
-// Depth is written here rather than interpolated, because the hardware's depth is 1/w and Vulkan's
-// depth range is not: the logarithm spreads 1/w over the available precision the way the PowerVR
-// does. Writing gl_FragDepth costs early-Z, which is the trade Flycast makes too.
+// Depth is emitted linearly as 1/w * 2^-24 from geometry.vert for D32_SFLOAT attachments,
+// matching the PowerVR's 1/w interpolation without writing gl_FragDepth.
 //
 // How the texture and the vertex colour combine is the TSP word's shading instruction. The four
 // modes are the hardware's: "decal" means the texture replaces the colour, "modulate" means it
@@ -20,9 +19,10 @@ layout(push_constant) uniform Push {
     int mode;         // bit 0-1 shading instruction, 2 textured, 3 ignore texture alpha,
                       // 4 offset colour, 5 alpha test, 6 use alpha, 7-8 fog control,
                       // 9 colour clamp, 10 premultiplied sprite sampler, 11 sprite ownership mask,
-                      // 12 point-sampled atlas tile
+                      // 12 point-sampled atlas tile, 13-14 GPU palette mode (0 off, 1 near, 2 lin)
     float alpha_ref;  // punch-through threshold, from the hardware's own register
     float texture_step;  // target pixels between integer-grid texture samples
+    float palette_base;  // first palette entry in palette_tex for GPU palette textures
     vec4 clip;        // user clip rectangle in guest pixels: x0, y0, x1, y1
     int clip_mode;    // 2: draw only inside it, 3: only outside, otherwise ignored
     vec4 texture_uv_bounds;  // polygon's texture region for extra taps or sprite ownership
@@ -42,6 +42,7 @@ layout(set = 1, binding = 0) uniform Fog {
     vec4 table[64];      // entry i: table[i / 2], start and end factor in .xy or .zw
 }
 fog;
+layout(set = 1, binding = 1) uniform sampler2D palette_tex;
 
 // The table index is built from the exponent and mantissa of the scaled 1/w, sixteen entries per
 // doubling, as fog_table_index() does on the host. The fraction interpolates within the entry.
@@ -73,11 +74,38 @@ vec2 source_uv(vec2 uv) {
     return (push.sprite_tile.xy + local) * push.sprite_tile.z;
 }
 
+vec4 sample_palette_entry(float raw_idx) {
+    int idx = int(clamp(floor(raw_idx * 255.0 + 0.5), 0.0, 255.0)) + int(push.palette_base);
+    return texelFetch(palette_tex, ivec2(idx & 1023, 0), 0);
+}
+
+vec4 sample_palette_bilinear(vec2 uv) {
+    vec2 sz = vec2(textureSize(tex, 0));
+    vec2 p = uv * sz - 0.5;
+    vec2 f = floor(p);
+    vec2 w = p - f;
+    vec2 base_uv = (f + 0.5) / sz;
+    vec2 du = vec2(1.0 / sz.x, 0.0);
+    vec2 dv = vec2(0.0, 1.0 / sz.y);
+    vec4 c00 = sample_palette_entry(textureLod(tex, base_uv, 0.0).r);
+    vec4 c10 = sample_palette_entry(textureLod(tex, base_uv + du, 0.0).r);
+    vec4 c01 = sample_palette_entry(textureLod(tex, base_uv + dv, 0.0).r);
+    vec4 c11 = sample_palette_entry(textureLod(tex, base_uv + du + dv, 0.0).r);
+    return mix(mix(c00, c10, w.x), mix(c01, c11, w.x), w.y);
+}
+
 vec4 sample_grid_texel(vec3 uv_w, vec2 fallback_uv, vec2 dx, vec2 dy, vec4 bounds,
                        bool use_texture_alpha) {
     vec2 uv = uv_w.z > 0.0 ? uv_w.xy / uv_w.z : fallback_uv;
     uv = clamp(uv, bounds.xy, bounds.zw);
-    vec4 tap = textureGrad(tex, source_uv(uv), dx, dy);
+    int pal_mode = (push.mode >> 13) & 3;
+    vec4 tap;
+    if (pal_mode == 1)
+        tap = sample_palette_entry(textureGrad(tex, uv, dx, dy).r);
+    else if (pal_mode == 2)
+        tap = sample_palette_bilinear(uv);
+    else
+        tap = textureGrad(tex, source_uv(uv), dx, dy);
     if (use_texture_alpha)
         tap.rgb *= tap.a;
     return tap;
@@ -151,9 +179,16 @@ void main() {
     vec4 colour = base;
 
     if ((push.mode & 4) != 0) {
-        vec4 texel = push.texture_step > 0.0
-                         ? integer_grid_texel
-                         : texture(tex, source_uv(uv));
+        int pal_mode = (push.mode >> 13) & 3;
+        vec4 texel;
+        if (push.texture_step > 0.0)
+            texel = integer_grid_texel;
+        else if (pal_mode == 1)
+            texel = sample_palette_entry(texture(tex, uv).r);
+        else if (pal_mode == 2)
+            texel = sample_palette_bilinear(uv);
+        else
+            texel = texture(tex, source_uv(uv));
         if ((push.mode & 1024) != 0)
             texel.rgb = texel.a > 0.0 ? texel.rgb / texel.a : vec3(0.0);
         if ((push.mode & 8) != 0)
@@ -191,7 +226,4 @@ void main() {
         discard;
 
     o_colour = clamp(colour, 0.0, 1.0);
-
-    const float w = 100000.0 * inv_w;
-    gl_FragDepth = log2(1.0 + max(w, -0.999999)) / 34.0;
 }

@@ -1,5 +1,6 @@
 // PowerVR2 texture decoding (WP2.3 step 4). Textures are built here by hand in each hardware
 // layout and decoded back, so a failure names the format rather than pointing at a whole frame.
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -103,6 +104,53 @@ TEST_CASE("texture: the word pair describes size, format and layout") {
 
     // The reserved format is refused rather than guessed at.
     CHECK_FALSE(describe_texture(make_tcw(0, 7), make_tsp(0, 0), 0, info));
+}
+
+TEST_CASE("texture: gpu palette index decoding and cache key ignore palette selection") {
+    auto mem = vram();
+    std::vector<std::uint32_t> pal(1024, 0);
+    for (u32 i = 0; i < 1024; ++i) pal[i] = 0xFF000000u | (i * 0x010101u & 0x00FFFFFFu);
+
+    // Palette4 8x8 at offset 0x100.
+    for (u32 i = 0; i < 32; ++i)
+        mem[0x100 + i] = static_cast<std::uint8_t>((i & 15u) | (((15u - (i & 15u)) & 15u) << 4));
+    const u32 tcw4_a = make_tcw(0x100, 5, true, false, false, 1);
+    const u32 tcw4_b = make_tcw(0x100, 5, true, false, false, 5);
+    const u32 tsp = make_tsp(0, 0);
+    TextureInfo info4;
+    REQUIRE(describe_texture(tcw4_a, tsp, 0, info4));
+    CHECK(is_gpu_palette_eligible(info4, false));
+    CHECK_FALSE(is_gpu_palette_eligible(info4, true));
+    CHECK(gpu_palette_cache_key(tcw4_a, tsp, 0) == gpu_palette_cache_key(tcw4_b, tsp, 0));
+    CHECK(palette_base_from_tcw(tcw4_b, info4.format) == 80);
+
+    std::vector<std::uint8_t> idx;
+    std::vector<std::uint32_t> rgba;
+    REQUIRE(decode_palette_indices(info4, mem.data(), mem.size(), idx));
+    REQUIRE(decode_texture(info4, mem.data(), mem.size(), pal.data(), rgba));
+    REQUIRE(idx.size() == 64);
+    for (std::size_t i = 0; i < 64; ++i) {
+        CHECK(idx[i] < 16);
+        CHECK(pal[info4.palette_base + idx[i]] == rgba[i]);
+    }
+
+    // Palette8 8x8 at offset 0x200.
+    for (u32 i = 0; i < 64; ++i) mem[0x200 + i] = static_cast<std::uint8_t>(i * 3u);
+    const u32 tcw8_a = make_tcw(0x200, 6, true, false, false, 0);
+    const u32 tcw8_b = make_tcw(0x200, 6, true, false, false, 48);
+    TextureInfo info8;
+    REQUIRE(describe_texture(tcw8_a, tsp, 0, info8));
+    CHECK(is_gpu_palette_eligible(info8, false));
+    CHECK(gpu_palette_cache_key(tcw8_a, tsp, 0) == gpu_palette_cache_key(tcw8_b, tsp, 0));
+    CHECK(palette_base_from_tcw(tcw8_b, info8.format) == 768);
+    REQUIRE(decode_palette_indices(info8, mem.data(), mem.size(), idx));
+    REQUIRE(decode_texture(info8, mem.data(), mem.size(), pal.data(), rgba));
+    for (std::size_t i = 0; i < 64; ++i) CHECK(pal[info8.palette_base + idx[i]] == rgba[i]);
+
+    // Index hash ignores palette changes.
+    const auto h1 = texture_index_hash(info8, mem.data(), mem.size());
+    pal[768] ^= 0x00112233u;
+    CHECK(texture_index_hash(info8, mem.data(), mem.size()) == h1);
 }
 
 TEST_CASE("texture: only scan-order StrideSel uses TEXT_CONTROL bits 4..0") {
@@ -420,4 +468,108 @@ TEST_CASE("texture: the size a texture occupies bounds the cache's invalidation 
     info.vq = true;
     info.format = PixelFormat::Rgb565;
     CHECK(info.size_bytes() == 256u * 8u + 64u * 64u / 4u);  // codebook plus one index per block
+}
+
+TEST_CASE("texture: pre-hashed palette banks match the raw palette content hash") {
+    auto mem = vram();
+    std::array<std::uint32_t, 1024> palette{};
+    for (u32 i = 0; i < 1024; ++i) palette[i] = 0xFF000000u | (i * 2654435761u & 0x00FFFFFFu);
+    for (u32 i = 0; i < 128; ++i) mem[0x100 + i] = static_cast<std::uint8_t>(i * 5u + 1u);
+
+    PaletteHashes hashes{};
+    compute_palette_hashes(palette, hashes);
+
+    TextureInfo info4;
+    REQUIRE(describe_texture(make_tcw(0x100, 5, true, false, false, 7), make_tsp(1, 1), 0, info4));
+    TextureInfo info8;
+    REQUIRE(describe_texture(make_tcw(0x100, 6, true, false, false, 32), make_tsp(1, 1), 0, info8));
+
+    const auto h4 = texture_content_hash(info4, mem.data(), mem.size(), palette.data());
+    const auto h8 = texture_content_hash(info8, mem.data(), mem.size(), palette.data());
+    CHECK(h4 == texture_content_hash(info4, mem.data(), mem.size(), hashes));
+    CHECK(h8 == texture_content_hash(info8, mem.data(), mem.size(), hashes));
+
+    // Changing a single entry in the selected bank must invalidate both overloads identically.
+    palette[info4.palette_base + 15] ^= 0x00102030u;
+    compute_palette_hashes(palette, hashes);
+    const auto h4_after = texture_content_hash(info4, mem.data(), mem.size(), palette.data());
+    CHECK(h4_after != h4);
+    CHECK(h4_after == texture_content_hash(info4, mem.data(), mem.size(), hashes));
+    CHECK(texture_content_hash(info8, mem.data(), mem.size(), hashes) == h8);
+
+    palette[info8.palette_base + 200] ^= 0x00010203u;
+    compute_palette_hashes(palette, hashes);
+    const auto h8_after = texture_content_hash(info8, mem.data(), mem.size(), palette.data());
+    CHECK(h8_after != h8);
+    CHECK(h8_after == texture_content_hash(info8, mem.data(), mem.size(), hashes));
+}
+
+TEST_CASE("texture: native 16-bit decoding preserves packed texels across layouts") {
+    auto mem = vram();
+    std::vector<std::uint16_t> out;
+
+    // Eligibility checks across formats and flags.
+    for (u32 fmt : {0u, 1u, 2u}) {
+        TextureInfo info;
+        REQUIRE(describe_texture(make_tcw(0, fmt, false), make_tsp(0, 0), 0, info));
+        CHECK(is_native_16bit_eligible(info, false));
+        CHECK_FALSE(is_native_16bit_eligible(info, true));
+        REQUIRE(describe_texture(make_tcw(0, fmt, true, true), make_tsp(0, 0), 0, info));
+        CHECK_FALSE(is_native_16bit_eligible(info, false));
+        CHECK_FALSE(decode_texture_16bit(info, mem.data(), mem.size(), out));
+        REQUIRE(describe_texture(make_tcw(0, fmt, true, false, true), make_tsp(0, 0), 0, info));
+        CHECK_FALSE(is_native_16bit_eligible(info, false));
+        CHECK_FALSE(decode_texture_16bit(info, mem.data(), mem.size(), out));
+    }
+    for (u32 fmt : {3u, 4u, 5u, 6u}) {
+        TextureInfo info;
+        REQUIRE(describe_texture(make_tcw(0, fmt, true), make_tsp(0, 0), 0, info));
+        CHECK_FALSE(is_native_16bit_eligible(info, false));
+        CHECK_FALSE(decode_texture_16bit(info, mem.data(), mem.size(), out));
+    }
+
+    // Linear 16-bit (Argb1555, Rgb565, Argb4444).
+    for (u32 fmt : {0u, 1u, 2u}) {
+        TextureInfo info;
+        REQUIRE(describe_texture(make_tcw(0x40, fmt, false), make_tsp(0, 0), 0, info));
+        for (u32 i = 0; i < 64; ++i)
+            put16(mem, 0x40 + i * 2, static_cast<std::uint16_t>(0x1234u + i * 0x0111u + fmt));
+        REQUIRE(decode_texture_16bit(info, mem.data(), mem.size(), out));
+        REQUIRE(out.size() == 64);
+        for (u32 i = 0; i < 64; ++i)
+            CHECK(out[i] == static_cast<std::uint16_t>(0x1234u + i * 0x0111u + fmt));
+    }
+
+    // Wide-stride linear Argb4444.
+    {
+        TextureInfo info;
+        REQUIRE(describe_texture(make_tcw(8, 2, false) | kStrideSel, make_tsp(0, 0), 32, info));
+        auto stride_mem = vram(info.address + info.size_bytes());
+        for (u32 y = 0; y < 8; ++y)
+            for (u32 x = 0; x < 8; ++x)
+                put16(stride_mem, info.address + (y * 32 + x) * 2,
+                      static_cast<std::uint16_t>((y << 8) | (x << 4) | 0xFu));
+        REQUIRE(decode_texture_16bit(info, stride_mem.data(), stride_mem.size(), out));
+        REQUIRE(out.size() == 64);
+        for (u32 y = 0; y < 8; ++y)
+            for (u32 x = 0; x < 8; ++x)
+                CHECK(out[y * 8 + x] == static_cast<std::uint16_t>((y << 8) | (x << 4) | 0xFu));
+        CHECK_FALSE(decode_texture_16bit(info, stride_mem.data(), stride_mem.size() - 1, out));
+    }
+
+    // Twiddled Rgb565.
+    {
+        TextureInfo info;
+        REQUIRE(describe_texture(make_tcw(0x100, 1, true), make_tsp(1, 0), 0, info));
+        for (u32 y = 0; y < 8; ++y)
+            for (u32 x = 0; x < 16; ++x)
+                put16(mem, 0x100 + twiddle_index(x, y, 16, 8) * 2,
+                      static_cast<std::uint16_t>((y << 11) | (x << 5) | (x ^ y)));
+        REQUIRE(decode_texture_16bit(info, mem.data(), mem.size(), out));
+        REQUIRE(out.size() == 128);
+        for (u32 y = 0; y < 8; ++y)
+            for (u32 x = 0; x < 16; ++x)
+                CHECK(out[y * 16 + x] ==
+                      static_cast<std::uint16_t>((y << 11) | (x << 5) | (x ^ y)));
+    }
 }

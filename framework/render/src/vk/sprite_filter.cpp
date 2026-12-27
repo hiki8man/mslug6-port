@@ -19,6 +19,7 @@ void Renderer::prepare_sprites(VkCommandBuffer upload, const Frame& frame) {
             },
             [&](const SpriteFallbackDraw& draw) { sprite_fallbacks_.push_back(draw); },
         });
+    textures_.flush_sprite_dispatches(upload);
 }
 
 }  // namespace dream::render::vk

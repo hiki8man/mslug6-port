@@ -10,6 +10,7 @@
 
 #include "dream/render/display_list.h"
 #include "dream/render/fog.h"
+#include "dream/render/linear_sprite_atlas.h"
 #include "dream/render/presentation.h"
 #include "dream/render/sprite_atlas.h"
 #include "dream/render/sprite_filter.h"
@@ -47,7 +48,9 @@ public:
     void set_sprite_filter(SpriteFilter filter, unsigned scale);
     bool render(Target& target, Frame& frame, float alpha_ref, const FogSettings& fog,
                 float integer_texture_step, const std::function<void()>& textures_ready);
-    std::size_t filtered_sprite_quads() const noexcept { return frame_sprites_.size(); }
+    std::size_t filtered_sprite_quads() const noexcept {
+        return frame_sprites_.size() + linear_atlas_.size();
+    }
     std::span<const SpriteFallbackDraw> sprite_fallbacks() const noexcept {
         return sprite_fallbacks_;
     }
@@ -72,12 +75,17 @@ private:
         ComPtr<ID3D11Texture2D> image;
         ComPtr<ID3D11ShaderResourceView> view;
         std::uint64_t hash = 0;
+        std::uint64_t last_used_frame = 0;
         bool dirty = true;
+        bool gpu_palette = false;
+        bool native16 = false;
     };
     struct Binding {
         ID3D11ShaderResourceView* view = nullptr;
         bool tiled = false;
+        bool gpu_palette = false;
         std::uint64_t hash = 0;
+        std::uint64_t cache_key = 0;
         std::array<float, 4> tile{};
     };
     struct AtlasPage {
@@ -89,14 +97,23 @@ private:
         ID3D11ShaderResourceView* view;
         SpriteRegion region;
     };
+    struct DrawItem {
+        const Polygon* polygon;
+        float depth;
+        bool translucent, punch_through;
+    };
 
     bool create_shaders();
-    void prepare_filtered_sprites(const Frame& frame);
+    bool ensure_sprite_pipeline(SpriteFilter filter);
+    bool probe_sprite_compute();
+    bool prepare_filtered_sprites(const Frame& frame);
     SpriteScaleResult scale_sprite(std::uint64_t key, unsigned width, unsigned height,
                                    std::span<const std::uint32_t> pixels);
     bool create_states();
+    bool update_constants(ID3D11Buffer* buffer, const void* data, std::size_t bytes);
     bool update_vertices(std::span<const Vertex> vertices);
     bool prepare_textures(const Frame& frame);
+    void evict_textures(std::size_t target, bool force);
     Binding texture(const SpriteAtlas::Entry& source);
     ID3D11SamplerState* sampler(std::uint32_t tsp, bool tiled);
     ID3D11BlendState* blend_state(unsigned src, unsigned dst);
@@ -113,7 +130,8 @@ private:
     ComPtr<ID3D11PixelShader> geometry_ps_, present_ps_;
     ComPtr<ID3D11InputLayout> input_layout_;
     std::array<ComPtr<ID3D11ComputeShader>, 3> sprite_shaders_;
-    ComPtr<ID3D11Buffer> sprite_constants_, sprite_source_;
+    ComPtr<ID3D11Buffer> sprite_constants_;
+    ComPtr<ID3D11Texture2D> sprite_source_;
     ComPtr<ID3D11ShaderResourceView> sprite_source_view_;
     ComPtr<ID3D11Buffer> vertices_, frame_constants_, draw_constants_;
     std::array<ComPtr<ID3D11DepthStencilState>, 16> depth_states_;
@@ -125,19 +143,32 @@ private:
     TextureTransform transform_;
     std::array<std::uint32_t, 1024> palette_{};
     std::unordered_map<std::uint64_t, Texture> textures_;
+    std::uint64_t frame_index_ = 0;
     std::unordered_map<std::uint64_t, Binding> bindings_;
     SpriteAtlas atlas_;
-    std::vector<AtlasPage> atlas_pages_;
+    LinearSpriteAtlas linear_atlas_;
+    std::vector<AtlasPage> atlas_pages_, linear_pages_;
     std::vector<std::uint32_t> decoded_pixels_, presented_pixels_;
+    std::vector<std::uint16_t> decoded_16bit_;
+    std::vector<std::uint8_t> decoded_indices_;
+    std::array<DXGI_FORMAT, 3> native16_formats_{};
+    ComPtr<ID3D11Texture2D> palette_texture_;
+    ComPtr<ID3D11ShaderResourceView> palette_view_;
+    bool palette_dirty_ = true;
     std::unordered_map<std::uint64_t, ComPtr<ID3D11ShaderResourceView>> scaled_sprites_;
     std::unordered_map<std::uint32_t, SpriteBinding> frame_sprites_;
     std::vector<SpriteFallbackDraw> sprite_fallbacks_;
+    std::vector<DrawItem> items_;
     std::vector<Vertex> filtered_vertices_;
     SpriteFilter sprite_filter_ = SpriteFilter::ScaleNxPlus;
     SpriteCacheStats sprite_cache_;
     unsigned sprite_scale_ = 0;
-    std::size_t sprite_source_capacity_ = 0;
+    std::uint32_t sprite_source_width_ = 0, sprite_source_height_ = 0;
     bool sprite_cache_full_ = false;
+    bool sprite_cs_bound_ = false;
+    bool sprite_source_dirty_ = false;
+    bool sprite_compute_probed_ = false;
+    bool sprite_compute_available_ = true;
     Target uploaded_;
     std::size_t vertex_capacity_ = 0;
     std::uint32_t width_ = 0, height_ = 0, presented_width_ = 0, presented_height_ = 0;
