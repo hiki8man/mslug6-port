@@ -140,9 +140,10 @@ jobs:
       - name: Check formatting
         run: |
           pipx install "clang-format==20.1.7"
-          git ls-files 'framework/boot/*.cpp' 'framework/boot/*.h' 'framework/patches/*.cpp' 'framework/patches/*.h' 'framework/rom/*.cpp' 'framework/rom/*.h' 'translator/*.cpp' 'translator/*.h' \
+          git ls-files -z 'framework/host/*.cpp' 'framework/host/*.h' 'framework/log/*.cpp' 'framework/log/*.h' \
+            'framework/boot/*.cpp' 'framework/boot/*.h' 'framework/patches/*.cpp' 'framework/patches/*.h' 'framework/rom/*.cpp' 'framework/rom/*.h' 'translator/*.cpp' 'translator/*.h' \
             'framework/runtime/*.cpp' 'framework/runtime/*.h' \
             'framework/render/*.cpp' 'framework/render/*.h' \
             'framework/input/*.cpp' 'framework/input/*.h' \
             'framework/audio/*.cpp' 'framework/audio/*.h' \
-            | xargs clang-format --dry-run --Werror
+            | xargs -0 clang-format --dry-run --Werror
