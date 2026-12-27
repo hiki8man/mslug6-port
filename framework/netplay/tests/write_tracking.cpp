@@ -35,6 +35,29 @@ TEST_CASE("fast RAM flags cover aliases but never suppress the next block or ste
     CHECK(other.read8(0x8c0000fc) == 42);
 }
 
+TEST_CASE("RAM fast stores preserve both ends of a rollback bitmap word boundary") {
+    mem::DcMemory m;
+    History h(m);
+    h.reset(-1, empty_devices());
+    constexpr auto edge = 64u * mem::WriteWatch::block;
+    constexpr auto first = 0x8c000000u + edge - 4;
+    constexpr auto alias = 0xac000000u + edge;
+    constexpr auto original = UINT64_C(0x0123456789abcdef);
+    m.write64(first, original);
+    for (unsigned saved = 0; saved != 4; ++saved) {
+        h.begin();
+        if (saved & 1)
+            m.write16(first, 0);
+        if (saved & 2)
+            m.write8(alias, 0);
+        m.write64(first, UINT64_MAX);
+        m.write32(alias, 1);
+        CHECK(m.read64(first) == UINT64_C(0x00000001ffffffff));
+        h.discard();
+        CHECK(m.read64(first) == original);
+    }
+}
+
 TEST_CASE("wave snapshots include rewound pages and cancel unsampled previews") {
     mem::DcMemory m;
     constexpr auto base = 0x00800000u;

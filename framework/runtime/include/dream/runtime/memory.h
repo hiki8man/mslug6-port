@@ -63,6 +63,101 @@ public:
 private:
 #ifdef DREAM_NETPLAY
     const std::uint8_t* ram_flags_ = nullptr;
+#if defined(AW_TUNED_RAM_STORES)
+#if UINTPTR_MAX == UINT32_MAX
+    // x86: keep the address and value intact so the uncommon case can tail-call.
+    // Only a straddling write can run past the end of a 16 MiB RAM mirror.
+    template <class T>
+    __declspec(noinline) void store_watched(std::uint32_t addr, T v) {
+        const auto off = addr & 0x00FFFFFFu;
+        if constexpr (sizeof(T) > 1) {
+            if (off > 0x01000000u - sizeof(T)) {
+                if constexpr (sizeof(T) == 2)
+                    return write16_slow(addr, v);
+                else if constexpr (sizeof(T) == 4)
+                    return write32_slow(addr, v);
+                else
+                    return write64_slow(addr, v);
+            }
+        }
+        mem::WriteWatch::before(mem::Bank::Ram, fast_ram_write_, off, sizeof(T));
+        std::memcpy(fast_ram_write_ + off, &v, sizeof(T));
+    }
+
+    template <class T>
+    __forceinline bool store_ram(std::uint32_t addr, T v) {
+        if (!fast_ram_write_ || (unsigned(journaling) | unsigned(hash_writes)) || !is_fast_ram(addr))
+            return false;
+        constexpr auto block = mem::WriteWatch::block;
+        constexpr auto mask = 0x00FFFFFFu;
+        static_assert(block == 256 && sizeof(T) <= block);
+        if ((addr & (block - 1u)) > block - sizeof(T) ||
+            !ram_flags_ || !ram_flags_[(addr & mask) / block])
+            store_watched(addr, v);
+        else
+            std::memcpy(fast_ram_write_ + (addr & mask), &v, sizeof(T));
+        return true;
+    }
+
+#else
+    template <unsigned Width>
+    __forceinline bool saved_ram(std::uint32_t off) const noexcept {
+        constexpr auto block = mem::WriteWatch::block;
+        const auto* flags = ram_flags_;
+        if (!flags)
+            return false;
+        const auto first = off / block;
+        // Both endpoints are in range. A scalar store touches at most two 256-byte blocks.
+        static_assert(Width && Width <= block);
+        if constexpr (Width == 1)
+            return flags[first] != 0;
+        else {
+            const auto last = (off + Width - 1u) / block;
+            return (flags[first] & flags[last]) != 0;
+        }
+    }
+    __forceinline void record_store(std::uint32_t off, unsigned width) {
+        // Single-block slow miss. Keep the same authoritative bitmap as DMA and SQ.
+        // The generic tracker handles partial ranges and cross-block stores.
+        constexpr auto block = mem::WriteWatch::block;
+        auto* watch = mem::WriteWatch::active;
+        if (!watch)
+            return;
+        const auto& ram = watch->ranges[static_cast<unsigned>(mem::Bank::Ram)];
+        if (ram_flags_ && ram.base == fast_ram_write_ && ram.size == 0x01000000u &&
+            off % block <= block - width) {
+            const auto index = off / block;
+            auto& word = ram.seen[index / 64];
+            const auto bit = std::uint64_t{1} << (index % 64);
+            if (!(word & bit)) {
+                watch->capture(mem::Bank::Ram, index);
+                word |= bit;
+            }
+            return;
+        }
+        mem::WriteWatch::before(mem::Bank::Ram, fast_ram_write_, off, width);
+    }
+    template <class T>
+    __declspec(noinline) void store_watched(std::uint32_t off, T v) {
+        record_store(off, sizeof(T));
+        std::memcpy(fast_ram_write_ + off, &v, sizeof(T));
+    }
+
+    template <class T>
+    __forceinline bool store_ram(std::uint32_t addr, T v) {
+        auto* const ram = fast_ram_write_;
+        const auto off = addr & 0x00ffffffu;
+        const auto observe = static_cast<unsigned>(journaling) | static_cast<unsigned>(hash_writes);
+        if (!ram || observe || !is_fast_ram(addr) || off > 0x01000000u - sizeof(T))
+            return false;
+        if (!saved_ram<sizeof(T)>(off))
+            store_watched(off, v);
+        else
+            std::memcpy(ram + off, &v, sizeof(T));
+        return true;
+    }
+#endif
+#else
     __declspec(noinline) void remember_ram(std::uint32_t off, unsigned width) {
         mem::WriteWatch::before(mem::Bank::Ram, fast_ram_write_, off, width);
     }
@@ -75,12 +170,31 @@ private:
             return;
         remember_ram(off, Width);
     }
+#endif
 #else
     template <unsigned>
     static void before_ram(std::uint32_t) {}
 #endif
 
 public:
+#if defined(DREAM_NETPLAY) && defined(AW_TUNED_RAM_STORES)
+    void write8(std::uint32_t addr, std::uint8_t v) {
+        if (!store_ram(addr, v))
+            write8_slow(addr, v);
+    }
+    void write16(std::uint32_t addr, std::uint16_t v) {
+        if (!store_ram(addr, v))
+            write16_slow(addr, v);
+    }
+    void write32(std::uint32_t addr, std::uint32_t v) {
+        if (!store_ram(addr, v))
+            write32_slow(addr, v);
+    }
+    void write64(std::uint32_t addr, std::uint64_t v) {
+        if (!store_ram(addr, v))
+            write64_slow(addr, v);
+    }
+#else
     void write8(std::uint32_t addr, std::uint8_t v) {
         if (fast_ram_write_ && !journaling && !hash_writes && is_fast_ram(addr)) {
             before_ram<sizeof(v)>(addr);
@@ -116,6 +230,7 @@ public:
         }
         write64_slow(addr, v);
     }
+#endif
     // Store queue: writes to 0xE0000000..0xE3FFFFFF buffer inline in the SQ; PREF flushes 32 bytes.
     void sq_write32(std::uint32_t addr, std::uint32_t v) noexcept {
         sq_[(addr >> 5) & 1u][(addr >> 2) & 7u] = v;
