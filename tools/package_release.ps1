@@ -125,7 +125,7 @@ if ($UseFramework) {
     }
     $FrameworkHash = $Matches[1]
     Assert-ReleaseHash $FrameworkSrc $FrameworkHash
-    if ((Get-ReleaseArchitecture $FrameworkSrc) -ne $Arch) {
+    if ((Get-ReleaseArchitecture $FrameworkSrc -RequireDll) -ne $Arch) {
         throw "framework.dll does not match $Arch"
     }
 }
@@ -144,6 +144,21 @@ if ((Test-Path -LiteralPath $Dest) -and
     (!(Test-Path -LiteralPath $Dest -PathType Container) -or
      (Get-ChildItem -LiteralPath $Dest -Force | Select-Object -First 1))) {
     throw "Output directory is not empty: $Dest. Use a fresh -OutDir to protect existing files."
+}
+if ($UseFramework) {
+    # A boot stamp and a DLL stamp can each be valid for different builds.
+    # Test the selected files together before touching the output directory.
+    $Python = 'python'
+    foreach ($Line in $Settings) {
+        if ($Line -match '^_?Python3_EXECUTABLE:\w+=(.+)$' -and
+            (Test-Path -LiteralPath $Matches[1] -PathType Leaf)) {
+            $Python = $Matches[1]
+            break
+        }
+    }
+    $AotMode = if ($ExternalAot) { 'external' } else { 'embedded' }
+    & $Python -B (Join-Path $PSScriptRoot 'tests/check_package_boot.py') $ExeSrc $ExeName $Game.id $Arch $AotMode
+    if ($LASTEXITCODE -ne 0) { throw "Cannot verify $Target with framework.dll. Rebuild the matching package." }
 }
 [IO.Directory]::CreateDirectory((Join-Path $Dest 'data')) | Out-Null
 

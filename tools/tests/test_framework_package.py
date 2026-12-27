@@ -3,12 +3,14 @@
 from hashlib import sha256
 import json
 from pathlib import Path
+import runpy
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -86,6 +88,57 @@ class FrameworkStampChecks(unittest.TestCase):
             self.assertEqual(before, stamp.read_bytes())
 
 
+class BootProbeChecks(unittest.TestCase):
+    def test_probe_needs_matching_metadata_core_and_offline_driver(self):
+        check = runpy.run_path(str(ROOT / "tools/tests/check_package_boot.py"))["check"]
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            for name in ("demo_boot.exe", "framework.dll", "SDL3.dll", "config.toml",
+                         "data/core.aot", "data/private"):
+                path = source / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(b"fixture")
+
+            def probe(mode, *, info=None, code=0, timing=b"AOT read=0 total=1", help_text=b"--config GAME.toml"):
+                metadata = f"abi=1 size=312 game=demo arch=x86 mode={mode} drivers=3".encode()
+                replies = {
+                    "--framework-info": (0, info or metadata, b""),
+                    "--aot-probe": (code, b"", timing),
+                    "--help": (0, help_text, b""),
+                }
+
+                def launch(args, **kwargs):
+                    exe, option = args
+                    self.assertEqual(exe.name, "Demo.exe")
+                    self.assertNotEqual(exe.parent, source)
+                    self.assertNotEqual(kwargs["cwd"], source)
+                    paths = {p.relative_to(exe.parent).as_posix() for p in exe.parent.rglob("*")
+                             if p.is_file()}
+                    expected = {"Demo.exe", "framework.dll", "SDL3.dll"}
+                    if mode == "external":
+                        expected.add("data/core.aot")
+                    self.assertEqual(paths, expected)
+                    return subprocess.CompletedProcess(args, *replies[option])
+
+                with patch("subprocess.run", side_effect=launch) as run:
+                    check(source / "demo_boot.exe", "Demo.exe", "demo", "x86", mode)
+                    self.assertEqual(run.call_count, 3)
+
+            probe("embedded")
+            probe("external")
+            valid = b"abi=1 size=312 game=demo arch=x86 mode=embedded drivers=3"
+            for key, value in ((b"demo", b"other"), (b"x86", b"x64"),
+                               (b"embedded", b"external"), (b"drivers=3", b"drivers=2")):
+                with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, "Expected boot driver"):
+                    probe("embedded", info=valid.replace(key, value))
+            with self.assertRaisesRegex(RuntimeError, "--aot-probe failed"):
+                probe("embedded", code=1)
+            with self.assertRaisesRegex(RuntimeError, "completed core load"):
+                probe("external", timing=b"")
+            with self.assertRaisesRegex(RuntimeError, "LAN driver"):
+                probe("embedded", help_text=b"--config game/game.toml")
+
+
 class ImportChecks(unittest.TestCase):
     def test_targets_and_standalone_runtime_dependencies(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -126,6 +179,7 @@ class ReleasePackage(unittest.TestCase):
 
     def configure(self, mode, compat="native", renderer="ON"):
         (self.build / "CMakeCache.txt").write_text(
+            f"Python3_EXECUTABLE:FILEPATH={sys.executable}\n"
             f"DREAM_RENDERER:BOOL={renderer}\n"
             f"DREAM_WINDOWS_COMPAT:STRING={compat}\nDREAM_NETPLAY:BOOL=ON\n"
             f"AW_FRAMEWORK_DLL:BOOL={'OFF' if mode == 'static' else 'ON'}\n"
@@ -136,8 +190,17 @@ class ReleasePackage(unittest.TestCase):
         self.bin.mkdir(exist_ok=True)
         self.configure(mode, compat)
         for name in ("demo_boot.exe", "demo_lan.exe", "framework.dll", "SDL3.dll"):
-            (self.bin / name).write_bytes(image(x86))
+            (self.bin / name).write_bytes(image(x86, dll=name.endswith(".dll")))
         self.boot = self.bin / "demo_boot.exe"
+        # Replace only the subprocess checker in the synthetic checkout.
+        # BootProbeChecks covers the real checker's launch protocol.
+        self.checker = self.root / "tools/tests/check_package_boot.py"
+        self.checker.parent.mkdir(exist_ok=True)
+        args = [str(self.boot), "Demo.exe", "demo", "x86" if x86 else "x64", mode]
+        self.checker.write_text(
+            "import sys\n" + (f"assert sys.argv[1:] == {args!r}\n" if mode != "static"
+                              else "raise SystemExit('static package launched AOT check')\n"),
+            encoding="utf-8")
         self.boot_stamp = self.bin / "boot.sha256"
         tag = "static" if mode == "static" else f"framework-{mode}"
         self.boot_stamp.write_text(f"{sha256(self.boot.read_bytes()).hexdigest()}  {tag}\n",
@@ -308,9 +371,15 @@ class ReleasePackage(unittest.TestCase):
         self.package(failure="framework.dll")
         self.assertFalse(self.dest.exists())
 
+    def test_failed_live_probe_does_not_create_output(self):
+        self.prepare()
+        self.checker.write_text("raise SystemExit(1)\n", encoding="utf-8")
+        self.package(failure="Cannot verify demo_boot")
+        self.assertFalse(self.dest.exists())
+
     def test_mismatched_architecture(self):
         self.prepare()
-        (self.bin / "framework.dll").write_bytes(image(True))
+        (self.bin / "framework.dll").write_bytes(image(True, dll=True))
         self.sign(("framework.dll",))
         self.package(failure="framework.dll does not match")
         (self.bin / "SDL3.dll").write_bytes(image(True))
