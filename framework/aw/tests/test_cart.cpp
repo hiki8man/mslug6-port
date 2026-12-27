@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 
 #include "dream/runtime/checkpoint.h"
 
@@ -82,6 +83,108 @@ struct CartFiles {
         std::filesystem::remove(dir, error);
     }
 };
+
+void program_flash(dream::aw::Flash& flash, std::uint32_t offset, std::uint8_t byte) {
+    flash.write(0x555, 0xAA, 1);
+    flash.write(0x2AA, 0x55, 1);
+    flash.write(0x555, 0xA0, 1);
+    flash.write(offset, byte, 1);
+}
+
+TEST_CASE("battery images replace only the requested file and preserve their raw format") {
+    namespace fs = std::filesystem;
+    CartFiles files;
+    REQUIRE(fs::create_directory(files.dir));
+    const auto path = files.dir / "boot.rom";
+    const auto other = files.dir / "data.rom";
+    for (bool flash : {false, true}) {
+        dream::aw::Flash bios;
+        dream::aw::Sram ram;
+        const auto save = [&](const fs::path& dest) { return flash ? bios.save(dest) : ram.save(dest); };
+        REQUIRE(save(path));
+        std::error_code ec;
+        fs::create_hard_link(path, other, ec);
+        // Keep an alias to the old inode where supported. In-place truncation
+        // would write through that alias even when the new file has the right size.
+        const bool linked = !ec;
+        program_flash(bios, 0, 0x5A);
+        ram.write(ram.kBase, 0x5A, 1);
+        REQUIRE(save(path));
+        CHECK(fs::file_size(path) == (flash ? bios.kSize : ram.kSize));
+        CHECK(std::ifstream(path, std::ios::binary).get() == 0x5A);
+        if (linked) {
+            CHECK(std::ifstream(other, std::ios::binary).get() == (flash ? 0xFF : 0));
+            CHECK(fs::remove(other));
+        }
+        CHECK_FALSE(save(files.dir));
+        CHECK_FALSE(save(path / "child"));
+        CHECK(std::ifstream(path, std::ios::binary).get() == 0x5A);
+        for (const auto& entry : fs::directory_iterator(files.dir))
+            CHECK(entry.path() == path);
+    }
+}
+
+TEST_CASE("two boards sharing battery files never see a truncated or mixed image") {
+    using dream::aw::Flash;
+    using dream::aw::Sram;
+    CartFiles files;
+    REQUIRE(std::filesystem::create_directory(files.dir));
+    const auto path = files.dir / "boot.rom";
+    const auto ram_path = files.dir / "data.rom";
+    const auto run = [&](std::uint8_t value) -> std::string {
+        Flash source;
+        Sram ram;
+        program_flash(source, 0, value);
+        program_flash(source, Flash::kSize - 1, value);
+        ram.write(Sram::kBase, value, 1);
+        ram.write(Sram::kBase + Sram::kSize - 1, value, 1);
+        for (unsigned i = 0; i < 12; ++i) {
+            if (!source.save(path) || !ram.save(ram_path))
+                return "save failed";
+            Flash loaded;
+            Sram loaded_ram;
+            std::string error;
+            if (!loaded.load(path, error) || !loaded_ram.load(ram_path, error))
+                return error;
+            const auto first = loaded.read(0, 1);
+            if ((first != 0x5A && first != 0xA5) || loaded.read(Flash::kSize - 1, 1) != first)
+                return "incomplete flash, first byte " + std::to_string(first);
+            const auto byte = loaded_ram.read(Sram::kBase, 1);
+            if ((byte != 0x5A && byte != 0xA5) ||
+                loaded_ram.read(Sram::kBase + Sram::kSize - 1, 1) != byte)
+                return "incomplete SRAM, first byte " + std::to_string(byte);
+        }
+        return {};
+    };
+    std::string second;
+    std::thread worker([&] { second = run(0xA5); });
+    const auto first = run(0x5A);
+    worker.join();
+    CHECK(first == "");
+    CHECK(second == "");
+    for (const auto& entry : std::filesystem::directory_iterator(files.dir))
+        CHECK((entry.path() == path || entry.path() == ram_path));
+}
+
+TEST_CASE("missing and malformed battery files are distinct") {
+    CartFiles files;
+    REQUIRE(std::filesystem::create_directory(files.dir));
+    const auto path = files.dir / "boot.rom";
+    dream::aw::Flash flash;
+    dream::aw::Sram ram;
+    std::string error;
+    REQUIRE(flash.load(path, error));
+    REQUIRE(ram.load(path, error));
+    CHECK(flash.read(0, 1) == 0xFF);
+    CHECK(ram.read(ram.kBase, 1) == 0);
+    program_flash(flash, 0, 0x12);
+    ram.write(ram.kBase, 0x34, 1);
+    REQUIRE(std::ofstream(path, std::ios::binary).put(0).good());
+    CHECK_FALSE(flash.load(path, error));
+    CHECK_FALSE(ram.load(path, error));
+    CHECK(flash.read(0, 1) == 0x12);
+    CHECK(ram.read(ram.kBase, 1) == 0x34);
+}
 
 TEST_CASE("a checkpoint rewinds guest SRAM and flash but preserves newer battery writes") {
     dream::aw::Sram sram;

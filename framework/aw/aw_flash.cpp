@@ -2,9 +2,9 @@
 
 #include <algorithm>
 #include <cstring>
-#include <fstream>
-#include <iterator>
 #include <vector>
+
+#include "aw/nvram_file.h"
 
 namespace dream::aw {
 
@@ -16,15 +16,11 @@ void Flash::reset_interface() noexcept {
 }
 
 bool Flash::load(const std::filesystem::path& path, std::string& error) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) {
-        data_.boot_image().assign(kSize, 0xFF);  // erased chip
-        return true;
-    }
-    std::vector<std::uint8_t> raw{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
-    if (raw.size() != kSize) {
-        error = "flash: " + path.string() + " is " + std::to_string(raw.size()) +
-                " bytes, expected " + std::to_string(kSize);
+    std::vector<std::uint8_t> raw(kSize, 0xFF);  // erased chip on first boot
+    if (detail::read_nvram(path, raw) == detail::NvramRead::failed) {
+        const auto utf8 = path.u8string();
+        error = "flash: cannot read " + std::string(utf8.begin(), utf8.end()) + " as a " +
+                std::to_string(kSize) + "-byte image";
         return false;
     }
     data_.boot_image() = std::move(raw);
@@ -32,13 +28,7 @@ bool Flash::load(const std::filesystem::path& path, std::string& error) {
 }
 
 bool Flash::save(const std::filesystem::path& path) const {
-    std::error_code ec;
-    std::filesystem::create_directories(path.parent_path(), ec);
-    std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    if (!f)
-        return false;
-    f.write(reinterpret_cast<const char*>(data_.persistent().data()), kSize);
-    return static_cast<bool>(f);
+    return detail::replace_file(path, data_.persistent());
 }
 
 std::uint32_t Flash::read(std::uint32_t addr, unsigned size) {

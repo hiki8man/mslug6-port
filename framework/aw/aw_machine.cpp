@@ -1,10 +1,10 @@
 #include "aw/aw_machine.h"
 
-#include <chrono>
 #include <cstdio>
-#include <fstream>
+#include <vector>
 
 #include "dream/runtime/system.h"
+#include "aw/nvram_file.h"
 
 namespace dream::aw {
 
@@ -24,7 +24,13 @@ std::filesystem::path nvram_input_path(const std::filesystem::path& path) {
         return path;
 
     // Import older images at boot and persist them to the configured path.
-    return dir.parent_path() / "save" / path.filename();
+    const auto root = dir.parent_path();
+    for (const auto& previous : {root / "data" / "nvram", root / "data" / "save", root / "save"}) {
+        const auto legacy = previous / path.filename();
+        if (std::filesystem::exists(legacy, ec) || ec)
+            return legacy;
+    }
+    return path;
 }
 
 std::string path_for_log(const std::filesystem::path& path) {
@@ -34,45 +40,21 @@ std::string path_for_log(const std::filesystem::path& path) {
 }  // namespace
 
 bool Sram::load(const std::filesystem::path& path, std::string& error) {
-    std::error_code ec;
-    if (!std::filesystem::exists(path, ec) && !ec)
+    std::vector<std::uint8_t> raw(kSize);
+    const auto result = detail::read_nvram(path, raw);
+    if (result == detail::NvramRead::missing)
         return true;  // first boot uses zero-filled SRAM
-
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    if (!file || file.tellg() != kSize) {
-        error = "SRAM: cannot open " + path_for_log(path) + " as a " + std::to_string(kSize) +
+    if (result == detail::NvramRead::failed) {
+        error = "SRAM: cannot read " + path_for_log(path) + " as a " + std::to_string(kSize) +
                 "-byte image";
         return false;
     }
-    file.seekg(0);
-    if (!file.read(reinterpret_cast<char*>(bytes_.boot_image().data()), kSize)) {
-        error = "SRAM: could not read " + path_for_log(path);
-        return false;
-    }
+    bytes_.boot_image() = std::move(raw);
     return true;
 }
 
 bool Sram::save(const std::filesystem::path& path) const {
-    std::error_code ec;
-    if (path.has_parent_path())
-        std::filesystem::create_directories(path.parent_path(), ec);
-    if (ec)
-        return false;
-
-    auto temporary = path;
-    temporary += "." +
-                 std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) +
-                 ".tmp";
-    std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-    file.write(reinterpret_cast<const char*>(bytes_.persistent().data()), kSize);
-    file.close();
-    if (file) {
-        std::filesystem::rename(temporary, path, ec);
-        if (!ec)
-            return true;
-    }
-    std::filesystem::remove(temporary, ec);
-    return false;
+    return detail::replace_file(path, bytes_.persistent());
 }
 
 std::unique_ptr<Machine> Machine::create(System& sys, const std::filesystem::path& cart_dir,
