@@ -153,8 +153,10 @@ empty or absent. To keep multiple builds, choose a fresh `-OutDir` for each one.
 pwsh -File tools/package_release.ps1 -BuildDir build-win -OutDir dist/MetalSlug6-release
 ```
 
-The packager includes the matching runtime files and licenses. Supply the cartridge
-separately as described in [Package setup](#running-the-windows-package).
+The packager includes the matching runtime files and licenses. For AOT builds
+it runs the [launcher checks](docs/framework-aot.md#inspect-a-package-before-launch)
+before copying files. Package only trusted builds on Windows.
+Supply the cartridge separately as described in [Package setup](#running-the-windows-package).
 
 | Launch mode | Cartridge files | Menu settings | Board settings | Quick saves |
 | --- | --- | --- | --- | --- |

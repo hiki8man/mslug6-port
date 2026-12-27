@@ -2,6 +2,10 @@
 
 The game and the netplay driver write to `logs/` beside the executable. Each launch has its own file, named with local time in milliseconds and the process ID, for example `20261221-203015-034-12480.log`. Restarts inside the app, renderer changes, the lobby and matches share that file. For two local players, look for `seat=1` and `seat=2` in separate files.
 
+In [DLL builds](framework-aot.md#inspect-a-package-before-launch), the launcher owns the log writer and Windows exception handler. It reads the logging preferences before loading the DLL. The portable layout uses `config.toml` beside the launcher and falls back to `data/config.toml` when the root file is absent. A developer profile selects the configuration beside its cartridge directory. The DLL forwards messages to the same log throughout play. Static builds start logging in the driver.
+
+Look for `stage=framework-load` with a Windows error code when module loading fails, `stage=framework-interface` for a mismatched package and `stage=core` for a core preparation failure. The launcher keeps raw paths, arguments and exception details out of these records.
+
 By default the file contains startup information, the selected graphics backend, device and save errors, match settings, load barriers, rollback and audio totals. For a confirmed mismatch it includes the frame and the two input, draw-command, guest PCM and state digests. Each file is limited to 5 MiB. At startup the logger retains the latest ten matching files and skips active writers. An unwritable log directory does not prevent play.
 
 A missing SH-4 translation can also produce [`logs/miss_func.tsv`](discovery.md#player-diagnostic-file). This separate report lives under `logs/` beside the executable for portable runs and under `local/logs/` with `--config game/game.toml`.

@@ -151,12 +151,13 @@ $flags = @('-DCMAKE_BUILD_TYPE=Release', '-DDREAM_BUILD_TESTS=OFF', '-DDREAM_WER
 cmake -S . -B $build -G Ninja @compiler @flags $window
 cmake --build $build --target mslug6_boot mslug6_lan --parallel 4
 & ".\$build\game\mslug6_lan.exe" --aot-probe
+python -B tools/tests/check_framework_start.py "$build/game/mslug6_boot.exe"
 python -B tools/tests/check_framework_start.py "$build/game/mslug6_lan.exe"
 pwsh -File tools/package_release.ps1 -BuildDir $build
 ```
 
 - **Direct3D 11 only.** Set `$window` to `'-DDREAM_DX11=ON'` on either architecture.
-- **Offline only.** Set `DREAM_NETPLAY=OFF`. Build and check only `mslug6_boot` in place of the network driver.
+- **Offline only.** Set `DREAM_NETPLAY=OFF`. Build and check only `mslug6_boot`. Omit the `mslug6_lan` commands.
 - **Headless tests.** Set `DREAM_RENDERER=OFF` and `DREAM_WIN32_GUI=OFF`, omit the window option and skip desktop packaging. Build `mslug6_lan` with netplay or `mslug6_boot` without it.
 - **Interpreter fallback.** Set `DREAM_RUNTIME_INTERPRETER=ON` to interpret missing SH-4 calls and resumptions. It defaults to off. `DREAM_DEV_INTERPRETER` enables it as well. Use matching execution modes on both ends of a network session.
 
@@ -206,12 +207,35 @@ to the runtime, adapter, game patches or native helper implementations.
 
 ## Inspect a package before launch
 
-The [launcher](../framework/boot/prebuilt/launcher.c) loads the DLL from
-its own directory. It checks the interface version, game ID, architecture,
-program mode and requested driver. Use the development launcher for
-console diagnostics.
+The [Windows launcher](../framework/boot/prebuilt/launcher.cpp) resolves the
+application directory, starts [logging](logging.md) and installs the
+configured exception handler before loading the adjacent DLL. It checks the
+interface version, game ID, architecture, program mode and requested driver.
+A missing DLL or damaged core can therefore leave a startup diagnostic.
+
+The [host code](../framework/host/) handles process options, portable paths
+and log forwarding in C++. The Windows entry point handles module loading
+and error dialogs. The DLL receives borrowed UTF-16 paths and callbacks
+through `aw_framework_run_v2` for one synchronous invocation. Each module
+owns its C++ objects. Game arguments, cartridge loading and settings import
+stay in the driver. Older launchers can still call `aw_framework_run_v1`.
+New launchers require the v2 run entry. Distribute the matching pair.
+
+Package trusted AOT builds on a Windows machine that can run the target
+architecture. The script uses the Python interpreter configured by CMake
+or `python` on `PATH`. In a temporary directory, it checks the package
+identity with `--framework-info`, loads the core with `--aot-probe` and
+verifies the boot driver with `--help`. This catches mismatched startup
+interfaces even when both files have valid fingerprints. These checks run
+before the output directory is created and require no cartridge or saves.
+
+Static builds, including the Linux offline build, keep their direct entry
+point. The Windows AOT formats use PE modules. Use a console build to run
+the following standalone diagnostics.
 
 ```powershell
+& ".\$build\game\mslug6_lan.exe" --version
+& ".\$build\game\mslug6_lan.exe" --help
 & ".\$build\game\mslug6_lan.exe" --framework-info
 & ".\$build\game\mslug6_lan.exe" --aot-probe
 ```
@@ -229,9 +253,15 @@ It writes no temporary program files. If validation fails, restore the
 external core or embedded DLL from a trusted release. Set `AW_AOT_TIMING=1` in the environment
 to print loader timings to standard error during a normal launch.
 
+Each of these commands runs without creating logs, importing settings or
+initializing a cartridge. `--version` reports the game ID, framework project
+version and launcher architecture even when the DLL is missing. `--help`
+uses the selected driver's option descriptions without preparing the core.
+
 The [startup check](../tools/tests/check_framework_start.py) uses temporary
 copies to exercise missing or damaged files. Pass `--other-architecture DIR`
-to check a build for the other architecture.
+to check a build of the same game for the other architecture, or
+`--other-game DIR` for a different game on the same architecture.
 Run on the target Windows version and graphics hardware as well. Import
 checks and runs under WOW64 alone cannot establish native Windows 7 x86
 compatibility.
