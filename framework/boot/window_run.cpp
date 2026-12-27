@@ -5,8 +5,8 @@
 #include <cstdlib>
 #include <utility>
 
-#include "dream/runtime/i18n.h"
 #include "dream/log.h"
+#include "dream/runtime/i18n.h"
 
 #include "boot/boot.h"
 #include "boot/boot_cli.h"
@@ -25,7 +25,8 @@ WindowRun::~WindowRun() {
 
 bool WindowRun::open(const BootProfile& profile) {
     const auto& cfg = profile.config;
-    const auto legacy = profile.cartridge ? profile.profile_dir / "states" : std::filesystem::path{};
+    const auto legacy =
+        profile.cartridge ? profile.profile_dir / "states" : std::filesystem::path{};
     store = std::make_unique<SlotStore>(profile.user_dir() / "states", MemorySlot::identity(game),
                                         legacy, game.accept_legacy_slot);
     if (session.atomiswave && game.arcade_settings) {
@@ -118,7 +119,8 @@ void WindowRun::run(GuestRun& guest, std::uint32_t entry) {
         const auto completed = store->poll();
         if (completed.result == SlotResult::None)
             break;
-        if (completed.result == SlotResult::Failed || completed.result == SlotResult::UpgradeFailed) {
+        if (completed.result == SlotResult::Failed ||
+            completed.result == SlotResult::UpgradeFailed) {
             DREAM_LOG_WARN(State, "Pending write failed slot=%u", completed.number);
             std::fprintf(stderr, "state: write failed for %s %u\n",
                          completed.number ? "slot" : "selection", completed.number);
@@ -178,7 +180,8 @@ void WindowRun::close() {
                    static_cast<unsigned long long>(live->rendered),
                    static_cast<unsigned long long>(live->presented),
                    static_cast<unsigned long long>(video.skipped_renders),
-                   static_cast<unsigned long long>(video.skipped_presents), counts.decoded, counts.failed);
+                   static_cast<unsigned long long>(video.skipped_presents), counts.decoded,
+                   counts.failed);
     std::printf(
         "window: %llu frames drawn (%llu with a background plane), %llu presented (%llu "
         "decoded from video memory), %llu written back, %llu rendered to texture; textures %u "

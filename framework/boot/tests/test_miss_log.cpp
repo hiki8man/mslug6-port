@@ -46,7 +46,9 @@ TEST_CASE("miss log: no disk I/O on a clean boot and preserve the previous hook"
     Board b;
     unsigned seen = 0;
     b.sys.on_translation_miss = [&](auto, auto, bool) { ++seen; };
-    { TranslationMissLog log(b.sys, b.profile, b.image); }
+    {
+        TranslationMissLog log(b.sys, b.profile, b.image);
+    }
     CHECK_FALSE(fs::exists(b.root));
     {
         TranslationMissLog log(b.sys, b.profile, b.image);
@@ -93,8 +95,7 @@ TEST_CASE("miss log: independent writers accumulate deltas against the newest fi
     auto write = [&b]() {
         dream::System sys;
         TranslationMissLog log(sys, b.profile, b.image);
-        for (unsigned i = 0; i < 1000; ++i)
-            sys.on_translation_miss(0xac010004u, 0, false);
+        for (unsigned i = 0; i < 1000; ++i) sys.on_translation_miss(0xac010004u, 0, false);
     };
     for (int i = 0; i < 2; ++i) {
         std::thread peer(write);

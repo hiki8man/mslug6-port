@@ -404,7 +404,7 @@ TEST_CASE("aica: local saves omit the attack cache and restore an attack in prog
     r.square_wave(0x1000, 64, 12000);
     r.program_channel(0x1000, 64);
     r.w(0x10, 18);
-    r.w(0x14, 31 | (2 << 10));  // KRS 2
+    r.w(0x14, 31 | (2 << 10));    // KRS 2
     r.w(0x18, (15 << 11) | 512);  // OCT -1, FNS bit 9: effective rate 39
     r.key_on();
     for (int i = 0; i < 16; ++i) r.aica.sample_tick();
@@ -546,10 +546,10 @@ TEST_CASE("mixer: skip_output skips mixing and DSP while advancing channel state
         r->square_wave(0x1000, 64, 8000);
         r->program_channel(0x1000, 64);
         // Enable a 2-step DSP programme whose step 1 writes into ARAM (mwt).
-        r->w(0x3400 + 2 * 4, 0x1000u);        // step 0: ewt
-        r->w(0x3400 + 7 * 4, 0x4000u);        // step 1: mwt
-        r->w(0x2804, 0);                      // RBP=0, RBL=0 (8192 words)
-        r->w(0x280C, 0);                      // MSLC 0
+        r->w(0x3400 + 2 * 4, 0x1000u);  // step 0: ewt
+        r->w(0x3400 + 7 * 4, 0x4000u);  // step 1: mwt
+        r->w(0x2804, 0);                // RBP=0, RBL=0 (8192 words)
+        r->w(0x280C, 0);                // MSLC 0
         r->key_on();
     }
     // Seed ARAM word at (MDEC_CT=1) << 1 so a DSP write changes it.

@@ -1,10 +1,10 @@
+#include "entry.h"
+
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
-
-#include "entry.h"
 
 void aw_prepare_core(bool report);
 #ifndef AW_EXTERNAL_AOT
@@ -19,8 +19,8 @@ int aw_game_main(int argc, char** argv);
 
 // Read-only and repeatable. Loading the program
 // and installing its dispatch tables remain exclusive to the run entry point.
-extern "C" __declspec(dllexport) int __cdecl aw_framework_info_v1(
-    AwFrameworkInfoV1* out, uint32_t bytes) noexcept {
+extern "C" __declspec(dllexport) int __cdecl aw_framework_info_v1(AwFrameworkInfoV1* out,
+                                                                  uint32_t bytes) noexcept {
     static_assert(sizeof(AwFrameworkInfoV1) == 312);
     static_assert(sizeof(AW_FRAMEWORK_GAME_ID) <= sizeof(out->game_id));
     if (!out || bytes < sizeof(*out))
@@ -44,8 +44,9 @@ extern "C" __declspec(dllexport) int __cdecl aw_framework_info_v1(
     return 0;
 }
 
-extern "C" __declspec(dllexport) int __cdecl aw_framework_run_v1(
-    int driver, int argc, char** argv, char* error, unsigned capacity) noexcept {
+extern "C"
+    __declspec(dllexport) int __cdecl aw_framework_run_v1(int driver, int argc, char** argv,
+                                                          char* error, unsigned capacity) noexcept {
     static std::atomic_flag started = ATOMIC_FLAG_INIT;
     if (!error || !capacity)
         return 1;
@@ -64,7 +65,8 @@ extern "C" __declspec(dllexport) int __cdecl aw_framework_run_v1(
         return 1;
     }
     const bool probe = argc == 2 && std::strcmp(argv[1], "--aot-probe") == 0;
-    const char* stage = AW_PACKAGE_MODE == AW_MODE_EXTERNAL ? "data/core.aot" : "framework.dll embedded AOT";
+    const char* stage =
+        AW_PACKAGE_MODE == AW_MODE_EXTERNAL ? "data/core.aot" : "framework.dll embedded AOT";
     try {
         aw_prepare_core(probe || std::getenv("AW_AOT_TIMING"));
         stage = "framework.dll";

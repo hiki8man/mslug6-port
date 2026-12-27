@@ -60,7 +60,8 @@ bool merge(std::string& text, std::string_view id, std::uint32_t target, std::ui
     if (end == std::string::npos)
         end = text.size();
     char key[48];
-    std::snprintf(key, sizeof key, "\n%s\t0x%08x\t0x%08x\t", resume ? "resume" : "call", target, link);
+    std::snprintf(key, sizeof key, "\n%s\t0x%08x\t0x%08x\t", resume ? "resume" : "call", target,
+                  link);
     auto at = text.find(key, start - 1);
     if (at == std::string::npos || at >= end) {
         char row[96];
@@ -87,15 +88,15 @@ TranslationMissLog::TranslationMissLog(System& sys, const BootProfile& profile,
                                        std::span<const char> image)
     : sys_(sys), profile_(profile), image_(image) {
     previous_ = std::exchange(sys.on_translation_miss,
-        [this](std::uint32_t target, std::uint32_t from, bool resume) {
-            try {
-                record({target, resume}, from);
-            } catch (...) {
-                // Preserve other observers even on a host allocation failure.
-            }
-            if (previous_)
-                previous_(target, from, resume);
-        });
+                              [this](std::uint32_t target, std::uint32_t from, bool resume) {
+                                  try {
+                                      record({target, resume}, from);
+                                  } catch (...) {
+                                      // Preserve other observers even on a host allocation failure.
+                                  }
+                                  if (previous_)
+                                      previous_(target, from, resume);
+                              });
 }
 
 TranslationMissLog::~TranslationMissLog() {
@@ -143,13 +144,12 @@ void TranslationMissLog::flush(bool closing) noexcept {
         }
         for (const auto& [key, count] : counts_) {
             const auto link = image_address(key.first, cfg.link_address);
-            if (count.pending && !merge(text, identity_, key.first, link, count.from,
-                                        key.second, count.pending))
+            if (count.pending &&
+                !merge(text, identity_, key.first, link, count.from, key.second, count.pending))
                 return;
         }
         if (publish(path, text)) {
-            for (auto& entry : counts_)
-                entry.second.pending = 0;
+            for (auto& entry : counts_) entry.second.pending = 0;
             dirty_ = false;
         }
     } catch (...) {

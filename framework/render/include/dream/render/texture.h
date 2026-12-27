@@ -65,19 +65,18 @@ struct TextureInfo {
 // Decide once per texture, before choosing a cache key, upload format or atlas worker.
 // A callback without a selector needs CPU-decoded RGBA for all textures.
 struct TextureTransform {
-    using Callback = std::function<void(const TextureInfo&, std::uint64_t, std::span<std::uint32_t>)>;
+    using Callback =
+        std::function<void(const TextureInfo&, std::uint64_t, std::span<std::uint32_t>)>;
     using Filter = bool (*)(const TextureInfo&);
 
     TextureTransform() = default;
     template <class F>
-        requires (!std::is_same_v<std::remove_cvref_t<F>, TextureTransform> &&
-                  std::is_constructible_v<Callback, F>)
+        requires(!std::is_same_v<std::remove_cvref_t<F>, TextureTransform> &&
+                 std::is_constructible_v<Callback, F>)
     TextureTransform(F&& callback, Filter selector = nullptr)
         : apply(std::forward<F>(callback)), filter(selector) {}
 
-    bool matches(const TextureInfo& info) const {
-        return apply && (!filter || filter(info));
-    }
+    bool matches(const TextureInfo& info) const { return apply && (!filter || filter(info)); }
 
     Callback apply;
     Filter filter = nullptr;
@@ -133,8 +132,8 @@ inline bool is_native_16bit_eligible(const TextureInfo& info, bool has_transform
 
 // Decodes a non-VQ, non-mipmapped Argb1555, Rgb565, or Argb4444 texture into packed 16-bit
 // texels (row 0 at the top), matching B5G5R5A1 / B5G6R5 / B4G4R4A4 bit layout.
-bool decode_texture_16bit(const TextureInfo& info, const std::uint8_t* vram,
-                          std::size_t vram_size, std::vector<std::uint16_t>& out);
+bool decode_texture_16bit(const TextureInfo& info, const std::uint8_t* vram, std::size_t vram_size,
+                          std::vector<std::uint16_t>& out);
 
 struct PaletteHashes {
     std::array<std::uint64_t, 64> bank16{};

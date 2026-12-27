@@ -30,5 +30,5 @@ typedef struct {
     uint8_t core_sha256[32];  // Embedded resource hash, zero when the core is replaceable
 } AwFrameworkInfoV1;
 
-typedef int (__cdecl *aw_info_fn)(AwFrameworkInfoV1* out, uint32_t bytes);
-typedef int (__cdecl *aw_run_fn)(int driver, int argc, char** argv, char* error, unsigned capacity);
+typedef int(__cdecl* aw_info_fn)(AwFrameworkInfoV1* out, uint32_t bytes);
+typedef int(__cdecl* aw_run_fn)(int driver, int argc, char** argv, char* error, unsigned capacity);

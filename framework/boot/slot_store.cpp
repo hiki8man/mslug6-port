@@ -8,9 +8,8 @@
 #include <string>
 #include <utility>
 
-#include <miniz.h>
-
 #include "boot/writer_lock.h"
+#include <miniz.h>
 
 namespace dream::boot {
 namespace {
@@ -157,21 +156,24 @@ bool write_image(const fs::path& path, std::uint64_t identity, const SlotImage& 
     put(header, 32, static_cast<std::uint32_t>(video.size()));
     put(header, 36, checksum(header, machine, video));
 
-    return write_atomic(path, [&](std::ofstream& out) {
-        out.write(reinterpret_cast<const char*>(header.data()), header.size());
-        out.write(reinterpret_cast<const char*>(machine.data()),
-                  static_cast<std::streamsize>(machine.size()));
-        out.write(reinterpret_cast<const char*>(video.data()),
-                  static_cast<std::streamsize>(video.size()));
-    }, protection);
+    return write_atomic(
+        path,
+        [&](std::ofstream& out) {
+            out.write(reinterpret_cast<const char*>(header.data()), header.size());
+            out.write(reinterpret_cast<const char*>(machine.data()),
+                      static_cast<std::streamsize>(machine.size()));
+            out.write(reinterpret_cast<const char*>(video.data()),
+                      static_cast<std::streamsize>(video.size()));
+        },
+        protection);
 }
 
 bool valid_sizes(std::uint32_t raw, std::uint32_t packed, std::uint32_t limit) {
     return raw && raw <= limit && packed && packed <= mz_compressBound(raw);
 }
 
-SlotResult read_image(const fs::path& path, std::uint64_t identity, SlotImage& image,
-                      bool prefetch, SlotCompatibility accepts, bool legacy_directory) {
+SlotResult read_image(const fs::path& path, std::uint64_t identity, SlotImage& image, bool prefetch,
+                      SlotCompatibility accepts, bool legacy_directory) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in)
         return !fs::exists(path) ? SlotResult::Empty : SlotResult::Failed;
@@ -215,7 +217,9 @@ SlotResult read_image(const fs::path& path, std::uint64_t identity, SlotImage& i
 
 SlotStore::SlotStore(fs::path directory, std::uint64_t identity, fs::path legacy,
                      SlotCompatibility accepts)
-    : directory_(std::move(directory)), legacy_(std::move(legacy)), identity_(identity),
+    : directory_(std::move(directory)),
+      legacy_(std::move(legacy)),
+      identity_(identity),
       accepts_(accepts) {
     std::ifstream in(read_path(directory_ / "current"), std::ios::binary);
     char digit = 0;
@@ -435,7 +439,8 @@ SlotStore::Stamp SlotStore::stamp(const fs::path& file) const {
     if (ec)
         return {};
     const auto size = fs::file_size(file, ec);
-    return ec ? Stamp{} : Stamp{modified, size, !legacy_.empty() && file == legacy_ / file.filename()};
+    return ec ? Stamp{}
+              : Stamp{modified, size, !legacy_.empty() && file == legacy_ / file.filename()};
 }
 
 // Called under mutex_. The active slot often shares both buffers with the cache.
@@ -490,8 +495,8 @@ SlotResult SlotStore::read(unsigned number, SlotImage& image, bool prefetch) {
             }
         }
         SlotImage decoded;
-        const auto result = read_image(file, identity_, decoded, prefetch, accepts_,
-                                       file != primary);
+        const auto result =
+            read_image(file, identity_, decoded, prefetch, accepts_, file != primary);
         const auto after = stamp(read_path(primary));
         std::lock_guard lock(mutex_);
         if (generation != entry.generation) {

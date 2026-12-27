@@ -86,13 +86,14 @@ private:
 
     template <class T>
     __forceinline bool store_ram(std::uint32_t addr, T v) {
-        if (!fast_ram_write_ || (unsigned(journaling) | unsigned(hash_writes)) || !is_fast_ram(addr))
+        if (!fast_ram_write_ || (unsigned(journaling) | unsigned(hash_writes)) ||
+            !is_fast_ram(addr))
             return false;
         constexpr auto block = mem::WriteWatch::block;
         constexpr auto mask = 0x00FFFFFFu;
         static_assert(block == 256 && sizeof(T) <= block);
-        if ((addr & (block - 1u)) > block - sizeof(T) ||
-            !ram_flags_ || !ram_flags_[(addr & mask) / block])
+        if ((addr & (block - 1u)) > block - sizeof(T) || !ram_flags_ ||
+            !ram_flags_[(addr & mask) / block])
             store_watched(addr, v);
         else
             std::memcpy(fast_ram_write_ + (addr & mask), &v, sizeof(T));

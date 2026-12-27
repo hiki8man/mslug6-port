@@ -7,7 +7,17 @@
 
 namespace dream::log {
 enum class Module : std::uint8_t {
-    Core, AW, CPU, Video, Audio, Input, State, Netplay, Rollback, Game, Count
+    Core,
+    AW,
+    CPU,
+    Video,
+    Audio,
+    Input,
+    State,
+    Netplay,
+    Rollback,
+    Game,
+    Count
 };
 enum class Level : std::uint8_t { Inherit, Trace, Debug, Info, Warn, Error };
 struct Settings {
@@ -43,11 +53,11 @@ void write(Module module, Level level, const char* format, ...) noexcept;
 
 // Keep argument evaluation (including hashes and diagnostics) off the disabled path.
 // Pass trusted format strings only. Never forward arbitrary paths, peer data or errors.
-#define DREAM_LOG_EVENT(category, severity, ...)                                                 \
-    do {                                                                                         \
+#define DREAM_LOG_EVENT(category, severity, ...)                                                  \
+    do {                                                                                          \
         if (::dream::log::enabled(::dream::log::Module::category, ::dream::log::Level::severity)) \
             ::dream::log::write(::dream::log::Module::category, ::dream::log::Level::severity,    \
-                                __VA_ARGS__);                                                    \
+                                __VA_ARGS__);                                                     \
     } while (false)
 #define DREAM_LOG_TRACE(category, ...) DREAM_LOG_EVENT(category, Trace, __VA_ARGS__)
 #define DREAM_LOG_DEBUG(category, ...) DREAM_LOG_EVENT(category, Debug, __VA_ARGS__)

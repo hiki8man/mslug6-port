@@ -5,8 +5,9 @@
 #include <optional>
 #include <string>
 
-#include "boot/boot_video.h"
 #include "dream/log.h"
+
+#include "boot/boot_video.h"
 
 namespace dream::boot {
 

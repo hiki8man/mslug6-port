@@ -4,8 +4,9 @@
 #include <string>
 #include <utility>
 
-#include "boot/boot.h"
 #include "dream/log_settings.h"
+
+#include "boot/boot.h"
 #include "rom/rom_setup.h"
 
 namespace dream::boot {

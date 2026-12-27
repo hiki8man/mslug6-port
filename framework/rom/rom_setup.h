@@ -5,8 +5,8 @@
 #include <memory>
 #include <span>
 #include <string>
-#include <vector>
 #include <string_view>
+#include <vector>
 
 #include "aw/aw_rom_board.h"
 
@@ -47,6 +47,6 @@ bool valid_cartridge(const Cartridge& cart);
 std::shared_ptr<const PreparedCartridge> load_cartridge(const std::filesystem::path& root,
                                                         const Cartridge& cart, std::string& error);
 std::shared_ptr<const PreparedCartridge> prepare(const char* argv0, const Cartridge& cart,
-                                                std::filesystem::path& data_dir);
+                                                 std::filesystem::path& data_dir);
 
 }  // namespace dream::rom

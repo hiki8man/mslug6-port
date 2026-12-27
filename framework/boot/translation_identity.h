@@ -21,15 +21,13 @@ struct Fingerprint {
     }
     void text(std::string_view s) {
         word(static_cast<std::uint32_t>(s.size()));
-        for (unsigned char ch : s)
-            byte(ch);
+        for (unsigned char ch : s) byte(ch);
     }
     void addresses(std::vector<std::uint32_t> values) {
         std::sort(values.begin(), values.end());
         values.erase(std::unique(values.begin(), values.end()), values.end());
         word(static_cast<std::uint32_t>(values.size()));
-        for (auto address : values)
-            word(address);
+        for (auto address : values) word(address);
     }
 };
 
@@ -71,8 +69,7 @@ inline void add_translation_plan(Fingerprint& id, const translator::GameConfig& 
         entry.byte(fn.resume != nullptr);
         entry.byte(fn.signature != nullptr);
         entry.word(fn.signature_words);
-        for (std::uint32_t i = 0; i < fn.signature_words; ++i)
-            entry.word(fn.signature[i]);
+        for (std::uint32_t i = 0; i < fn.signature_words; ++i) entry.word(fn.signature[i]);
         entries.push_back(entry.value);
     }
     std::sort(entries.begin(), entries.end());

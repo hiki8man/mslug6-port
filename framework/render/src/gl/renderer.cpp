@@ -212,7 +212,8 @@ bool Renderer::create(SDL_Window* window, bool vsync, bool validation) {
     }
     if (!SDL_GL_SetSwapInterval(vsync ? 1 : 0))
         std::fprintf(stderr, "OpenGL swap interval: %s\n", SDL_GetError());
-    std::printf("window: OpenGL %s on %s\n", reinterpret_cast<const char*>(api.GetString(GL_VERSION)),
+    std::printf("window: OpenGL %s on %s\n",
+                reinterpret_cast<const char*>(api.GetString(GL_VERSION)),
                 reinterpret_cast<const char*>(api.GetString(GL_RENDERER)));
     if (!create_shaders())
         return false;
@@ -394,9 +395,8 @@ Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
     constexpr std::size_t kMaxTextures = 8192;
     const bool gpu_pal =
         source.valid && is_gpu_palette_eligible(source.info, source.needs_transform);
-    const auto key =
-        gpu_pal ? gpu_palette_cache_key(source.tcw, source.tsp, source.info.stride)
-                : source.cache_key();
+    const auto key = gpu_pal ? gpu_palette_cache_key(source.tcw, source.tsp, source.info.stride)
+                             : source.cache_key();
     auto it = textures_.find(key);
     if (it == textures_.end()) {
         if (textures_.size() >= kMaxTextures)
@@ -414,9 +414,9 @@ Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
     if (entry.dirty) {
         entry.dirty = false;
         const auto& info = entry.info;
-        const auto hash = entry.gpu_palette
-                              ? texture_index_hash(info, vram_.data(), vram_.size())
-                              : texture_content_hash(info, vram_.data(), vram_.size(), palette_.data());
+        const auto hash = entry.gpu_palette ? texture_index_hash(info, vram_.data(), vram_.size())
+                                            : texture_content_hash(info, vram_.data(), vram_.size(),
+                                                                   palette_.data());
         if (!entry.image || hash != entry.hash) {
             const bool decoded_ok =
                 entry.gpu_palette
@@ -435,10 +435,10 @@ Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
                 api.BindTexture(GL_TEXTURE_2D, entry.image);
                 if (entry.gpu_palette)
                     api.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RED, GL_UNSIGNED_BYTE,
-                                    decoded_indices_.data());
+                                      decoded_indices_.data());
                 else
                     api.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE,
-                                    decoded_pixels_.data());
+                                      decoded_pixels_.data());
             } else {
                 api.GenTextures(1, &entry.image);
                 api.BindTexture(GL_TEXTURE_2D, entry.image);
@@ -483,7 +483,7 @@ void Renderer::prepare_textures(const Frame& frame) {
         } else {
             api.BindTexture(GL_TEXTURE_2D, atlas_images_[i]);
             api.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, side, side, GL_RGBA, GL_UNSIGNED_BYTE,
-                            pixels.data());
+                              pixels.data());
         }
     }
     for (const auto& [key, entry] : atlas_.entries()) {
@@ -592,7 +592,7 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
         api.BindTexture(GL_TEXTURE_2D, palette_texture_);
         if (palette_dirty_) {
             api.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1024, 1, GL_RGBA, GL_UNSIGNED_BYTE,
-                            palette_.data());
+                              palette_.data());
             palette_dirty_ = false;
         }
     }
@@ -702,7 +702,8 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
                 api.Uniform4fv(geometry_clip_, 1, clip.data());
             }
         }
-        api.DrawArrays(GL_TRIANGLE_STRIP, static_cast<GLint>(p.first), static_cast<GLsizei>(p.count));
+        api.DrawArrays(GL_TRIANGLE_STRIP, static_cast<GLint>(p.first),
+                       static_cast<GLsizei>(p.count));
     }
     return true;
 }
@@ -746,7 +747,7 @@ void Renderer::present_image(const Target* target, const std::uint32_t* pixels, 
     if (!rect.width || !rect.height)
         return;
     api.Viewport(static_cast<GLint>(rect.x), static_cast<GLint>(height_ - rect.y - rect.height),
-               static_cast<GLsizei>(rect.width), static_cast<GLsizei>(rect.height));
+                 static_cast<GLsizei>(rect.width), static_cast<GLsizei>(rect.height));
     api.BindVertexArray(vao_);
     api.UseProgram(present_program_);
     api.BindSampler(0, sampler(1u << 13, false));
@@ -782,7 +783,7 @@ void Renderer::read_pixels(std::uint32_t width, std::uint32_t height,
                            std::vector<std::uint32_t>& pixels) {
     pixels.resize(static_cast<std::size_t>(width) * height);
     api.ReadPixels(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height), GL_RGBA,
-                 GL_UNSIGNED_BYTE, pixels.data());
+                   GL_UNSIGNED_BYTE, pixels.data());
     for (std::uint32_t y = 0; y < height / 2; ++y) {
         auto* top = pixels.data() + static_cast<std::size_t>(y) * width;
         auto* bottom = pixels.data() + static_cast<std::size_t>(height - 1 - y) * width;

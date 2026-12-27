@@ -1,8 +1,8 @@
+#include "dream/log_settings.h"
+
 #include <fstream>
 #include <string_view>
 #include <toml.hpp>
-
-#include "dream/log_settings.h"
 
 namespace dream::log {
 

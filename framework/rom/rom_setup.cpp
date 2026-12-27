@@ -210,7 +210,7 @@ bool verify_prepared(const fs::path& cart_dir, const Cartridge& cart, const fs::
 }
 
 std::shared_ptr<const PreparedCartridge> prepare(const char* argv0, const Cartridge& cart,
-                                                fs::path& data_dir) {
+                                                 fs::path& data_dir) {
     // Each executable has one immutable, statically linked cartridge. Keep it
     // alive between offline boards, the lobby, matches and renderer restarts.
     static std::mutex mutex;

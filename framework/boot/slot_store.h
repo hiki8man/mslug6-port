@@ -33,7 +33,15 @@ struct SlotImage {
 };
 
 enum class SlotResult {
-    None, Saved, Empty, Incompatible, Failed, UnsupportedFormat, Corrupt, Upgraded, UpgradeFailed
+    None,
+    Saved,
+    Empty,
+    Incompatible,
+    Failed,
+    UnsupportedFormat,
+    Corrupt,
+    Upgraded,
+    UpgradeFailed
 };
 
 inline constexpr unsigned kSlotCount = 9;

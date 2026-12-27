@@ -194,7 +194,8 @@ void SpriteAtlas::prepare(const Frame& frame, std::span<const std::uint8_t> vram
             const std::size_t slot = it->second;
             auto& state = slots_[slot];
             state.used_this_frame = true;
-            const bool reuse = !entry.needs_transform && state.hash == entry.hash && !state.transformed;
+            const bool reuse =
+                !entry.needs_transform && state.hash == entry.hash && !state.transformed;
             if (!reuse) {
                 state.hash = entry.hash;
                 state.transformed = entry.needs_transform;
@@ -284,8 +285,9 @@ void SpriteAtlas::prepare(const Frame& frame, std::span<const std::uint8_t> vram
         // Patch callbacks run only on the video thread. A selector that excludes
         // all dirty atlas tiles keeps parallel decoding available.
         const bool parallel = to_decode.size() >= kParallelDecodeThreshold &&
-                              std::none_of(to_decode.begin(), to_decode.end(),
-                                           [](const auto& job) { return job.entry->needs_transform; });
+                              std::none_of(to_decode.begin(), to_decode.end(), [](const auto& job) {
+                                  return job.entry->needs_transform;
+                              });
         if (parallel) {
             if (!workers_) {
                 const unsigned hw = std::thread::hardware_concurrency();

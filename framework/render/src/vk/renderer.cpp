@@ -94,7 +94,7 @@ struct PushConstants {
     float alpha_ref;
     float texture_step;
     float palette_base;  // first palette entry for GPU-palette draws
-    float clip[4];  // the user clip rectangle in guest pixels: x0, y0, x1, y1
+    float clip[4];       // the user clip rectangle in guest pixels: x0, y0, x1, y1
     std::int32_t clip_mode;
     std::uint32_t clip_padding[3];
     float texture_uv_bounds[4];

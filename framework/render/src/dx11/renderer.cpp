@@ -413,14 +413,12 @@ Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
     const bool gpu_pal =
         source.valid && is_gpu_palette_eligible(source.info, source.needs_transform);
     const DXGI_FORMAT native16_fmt =
-        (!gpu_pal && source.valid &&
-         is_native_16bit_eligible(source.info, source.needs_transform))
+        (!gpu_pal && source.valid && is_native_16bit_eligible(source.info, source.needs_transform))
             ? native16_formats_[static_cast<unsigned>(source.info.format)]
             : DXGI_FORMAT_UNKNOWN;
     const bool native16 = native16_fmt != DXGI_FORMAT_UNKNOWN;
-    const auto key =
-        gpu_pal ? gpu_palette_cache_key(source.tcw, source.tsp, source.info.stride)
-                : source.cache_key();
+    const auto key = gpu_pal ? gpu_palette_cache_key(source.tcw, source.tsp, source.info.stride)
+                             : source.cache_key();
     auto it = textures_.find(key);
     if (it == textures_.end()) {
         if (textures_.size() >= kMaxTextures)
@@ -439,9 +437,9 @@ Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
     if (entry.dirty) {
         entry.dirty = false;
         const auto& info = entry.info;
-        const auto hash = entry.gpu_palette
-                              ? texture_index_hash(info, vram_.data(), vram_.size())
-                              : texture_content_hash(info, vram_.data(), vram_.size(), palette_.data());
+        const auto hash = entry.gpu_palette ? texture_index_hash(info, vram_.data(), vram_.size())
+                                            : texture_content_hash(info, vram_.data(), vram_.size(),
+                                                                   palette_.data());
         if (!entry.image || hash != entry.hash) {
             const bool decoded_ok =
                 entry.gpu_palette
@@ -456,13 +454,14 @@ Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
             }
             if (source.needs_transform)
                 transform_.apply(info, hash, decoded_pixels_);
-            const void* src = entry.gpu_palette
-                                  ? static_cast<const void*>(decoded_indices_.data())
-                                  : (entry.native16
-                                         ? static_cast<const void*>(decoded_16bit_.data())
-                                         : static_cast<const void*>(decoded_pixels_.data()));
-            const UINT pitch =
-                entry.gpu_palette ? info.width : (entry.native16 ? info.width * 2u : info.width * 4u);
+            const void* src =
+                entry.gpu_palette
+                    ? static_cast<const void*>(decoded_indices_.data())
+                    : (entry.native16 ? static_cast<const void*>(decoded_16bit_.data())
+                                      : static_cast<const void*>(decoded_pixels_.data()));
+            const UINT pitch = entry.gpu_palette
+                                   ? info.width
+                                   : (entry.native16 ? info.width * 2u : info.width * 4u);
             if (entry.image) {
                 context_->UpdateSubresource(entry.image.Get(), 0, nullptr, src, pitch, 0);
             } else {
@@ -529,8 +528,8 @@ bool Renderer::prepare_textures(const Frame& frame) {
     }
     for (const auto& [key, entry] : atlas_.entries()) {
         if (entry.packed()) {
-            bindings_[key] = {atlas_pages_[entry.page].view.Get(), false, false, entry.hash, 0,
-                              entry.tile};
+            bindings_[key] = {
+                atlas_pages_[entry.page].view.Get(), false, false, entry.hash, 0, entry.tile};
             ++decoded;
         } else {
             bindings_[key] = texture(entry);
@@ -692,9 +691,10 @@ bool Renderer::probe_sprite_compute() {
     sprite_compute_probed_ = true;
     sprite_compute_available_ = false;
     const auto fail = [&](const char* reason) {
-        std::printf("window: Direct3D 11 compute sprite filters disabled (%s); "
-                    "using pixel-shader fallback\n",
-                    reason);
+        std::printf(
+            "window: Direct3D 11 compute sprite filters disabled (%s); "
+            "using pixel-shader fallback\n",
+            reason);
         error_.clear();
         return false;
     };
@@ -744,8 +744,8 @@ bool Renderer::probe_sprite_compute() {
 
     ID3D11ShaderResourceView* empty_srv = nullptr;
     ID3D11UnorderedAccessView* empty_uav = nullptr;
-    context_->CSSetShader(sprite_shaders_[static_cast<unsigned>(SpriteFilter::LinearSoftening)].Get(),
-                          nullptr, 0);
+    context_->CSSetShader(
+        sprite_shaders_[static_cast<unsigned>(SpriteFilter::LinearSoftening)].Get(), nullptr, 0);
     context_->CSSetConstantBuffers(0, 1, sprite_constants_.GetAddressOf());
 
     context_->UpdateSubresource(src_tex.Get(), 0, nullptr, wide_pixels.data(), kWide * 4u, 0);
@@ -790,9 +790,9 @@ bool Renderer::probe_sprite_compute() {
 
     bool match = true;
     for (unsigned y = 0; y < kHeight * kScale && match; ++y) {
-        const auto* row = reinterpret_cast<const std::uint32_t*>(
-            static_cast<const std::uint8_t*>(mapped.pData) +
-            static_cast<std::size_t>(y) * mapped.RowPitch);
+        const auto* row =
+            reinterpret_cast<const std::uint32_t*>(static_cast<const std::uint8_t*>(mapped.pData) +
+                                                   static_cast<std::size_t>(y) * mapped.RowPitch);
         const float src_y = (static_cast<float>(y) + 0.5f) / static_cast<float>(kScale) - 0.5f;
         const int oy = static_cast<int>(std::floor(src_y));
         const float wy = std::clamp(src_y - std::floor(src_y), 0.0f, 1.0f);
@@ -812,7 +812,8 @@ bool Renderer::probe_sprite_compute() {
             }
             const auto actual = row[x];
             for (unsigned c = 0; c < 4; ++c) {
-                const int expected = static_cast<int>(std::lround(std::clamp(rgba[c], 0.0f, 1.0f) * 255.0f));
+                const int expected =
+                    static_cast<int>(std::lround(std::clamp(rgba[c], 0.0f, 1.0f) * 255.0f));
                 const int got = static_cast<int>((actual >> (c * 8u)) & 255u);
                 if (std::abs(expected - got) > 2) {
                     match = false;
@@ -837,9 +838,10 @@ bool Renderer::prepare_filtered_sprites(const Frame& frame) {
         return true;
     if (!ensure_sprite_pipeline(sprite_filter_)) {
         sprite_compute_available_ = false;
-        std::printf("window: Direct3D 11 compute shader unavailable (%s); "
-                    "using pixel-shader fallback\n",
-                    error_.c_str());
+        std::printf(
+            "window: Direct3D 11 compute shader unavailable (%s); "
+            "using pixel-shader fallback\n",
+            error_.c_str());
         error_.clear();
         return false;
     }
@@ -951,8 +953,9 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         const D3D11_SUBRESOURCE_DATA data{palette_.data(), 1024u * 4u, 0};
         if (!check(device_->CreateTexture2D(&desc, &data, &palette_texture_), "palette texture") ||
-            !check(device_->CreateShaderResourceView(palette_texture_.Get(), nullptr, &palette_view_),
-                   "palette SRV"))
+            !check(
+                device_->CreateShaderResourceView(palette_texture_.Get(), nullptr, &palette_view_),
+                "palette SRV"))
             return false;
         palette_dirty_ = false;
     } else if (palette_dirty_) {
@@ -1097,10 +1100,9 @@ bool Renderer::begin_present(std::uint32_t width, std::uint32_t height) {
         context_->OMSetRenderTargets(0, nullptr, nullptr);
         back_rtv_.Reset();
         back_buffer_.Reset();
-        if (!check(
-                swapchain_->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN,
-                                          allow_tearing_ ? kAllowTearing : 0u),
-                "ResizeBuffers") ||
+        if (!check(swapchain_->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN,
+                                             allow_tearing_ ? kAllowTearing : 0u),
+                   "ResizeBuffers") ||
             !check(swapchain_->GetBuffer(0, IID_PPV_ARGS(&back_buffer_)), "swapchain buffer") ||
             !check(device_->CreateRenderTargetView(back_buffer_.Get(), nullptr, &back_rtv_),
                    "backbuffer RTV"))

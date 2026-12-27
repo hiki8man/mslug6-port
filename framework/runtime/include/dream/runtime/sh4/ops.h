@@ -323,15 +323,15 @@ inline float fmac(float fr0, float frm, float frn) noexcept {
     double sum = product + addend;
     const auto bits = std::bit_cast<std::uint64_t>(sum);
     constexpr auto half = std::uint64_t{1} << 28;  // 52 - 23 - 1
-    if (((bits & (2 * half - 1)) == half || std::abs(sum) < 0x1p-126) &&
-        std::isfinite(sum) && fenv::current().rounding == fenv::Rounding::Nearest) {
+    if (((bits & (2 * half - 1)) == half || std::abs(sum) < 0x1p-126) && std::isfinite(sum) &&
+        fenv::current().rounding == fenv::Rounding::Nearest) {
         // TwoSum recovers the lost low bits. Move one double ULP toward the
         // exact sum before narrowing. Subnormal floats have wider tie spacing.
         const double b = sum - product;
         const double error = (product - (sum - b)) + (addend - b);
         if (error != 0)
             sum = std::bit_cast<double>(std::signbit(sum) == std::signbit(error) ? bits + 1
-                                                                                : bits - 1);
+                                                                                 : bits - 1);
     }
     return static_cast<float>(sum);
 #else

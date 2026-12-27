@@ -212,8 +212,9 @@ TEST_CASE("fallback: import requires the correct payload and validates before ad
     std::vector<std::uint32_t> seeds{base};
     std::string error;
     for (const auto* eol : {"\n", "\r\n"}) {
-        std::ofstream(path, std::ios::binary) << header << eol << "# reviewed" << eol
-                                             << "[functions]" << eol << "extra = [0x8c010004]" << eol;
+        std::ofstream(path, std::ios::binary)
+            << header << eol << "# reviewed" << eol << "[functions]" << eol
+            << "extra = [0x8c010004]" << eol;
         auto copy = seeds;
         REQUIRE_MESSAGE(diag::append_candidates(path, cfg, image, copy, error), error);
         CHECK(copy == std::vector<std::uint32_t>{base, base + 4});

@@ -94,13 +94,8 @@ constexpr std::array<AttackDiv, 64> kAegAttackDiv = [] {
 }();
 
 constexpr bool verify_attack_div() noexcept {
-    constexpr u64 samples[] = {0ull,
-                               1ull,
-                               65535ull,
-                               65536ull,
-                               0x280ull << 32,
-                               0x3FFull << 32,
-                               0x7FFFFFFFull << 16};
+    constexpr u64 samples[] = {0ull,           1ull,           65535ull,           65536ull,
+                               0x280ull << 32, 0x3FFull << 32, 0x7FFFFFFFull << 16};
     for (std::size_t i = 0; i < 64; ++i) {
         const u32 d = kAegAttackSps[i];
         if (d == 0)

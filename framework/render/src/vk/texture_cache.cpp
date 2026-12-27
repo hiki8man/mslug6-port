@@ -125,8 +125,9 @@ public:
                     const VkDeviceSize tail_size = (b_off + b_size) - tail_off;
                     if (prefix > 0 && tail_size > 0) {
                         s.free_blocks[b] = {b_off, prefix};
-                        s.free_blocks.insert(s.free_blocks.begin() + static_cast<std::ptrdiff_t>(b + 1),
-                                             {tail_off, tail_size});
+                        s.free_blocks.insert(
+                            s.free_blocks.begin() + static_cast<std::ptrdiff_t>(b + 1),
+                            {tail_off, tail_size});
                     } else if (prefix > 0) {
                         s.free_blocks[b] = {b_off, prefix};
                     } else if (tail_size > 0) {
@@ -172,10 +173,9 @@ public:
             return;
         Slab& s = slabs_[a.slab];
         auto& blocks = s.free_blocks;
-        auto it = std::lower_bound(blocks.begin(), blocks.end(), a.offset,
-                                   [](const auto& block, VkDeviceSize off) {
-                                       return block.first < off;
-                                   });
+        auto it =
+            std::lower_bound(blocks.begin(), blocks.end(), a.offset,
+                             [](const auto& block, VkDeviceSize off) { return block.first < off; });
         it = blocks.insert(it, {a.offset, a.size});
         if (it != blocks.begin()) {
             auto prev = it - 1;
@@ -1066,9 +1066,9 @@ TextureCache::Binding TextureCache::get(VkCommandBuffer cmd, const SpriteAtlas::
         return {};
     const bool gpu_pal =
         source.valid && is_gpu_palette_eligible(source.info, source.needs_transform);
-    const std::uint64_t key = gpu_pal
-                                  ? gpu_palette_cache_key(source.tcw, source.tsp, source.info.stride)
-                                  : source.cache_key();
+    const std::uint64_t key =
+        gpu_pal ? gpu_palette_cache_key(source.tcw, source.tsp, source.info.stride)
+                : source.cache_key();
     if (auto it = entries_.find(key); it != entries_.end()) {
         auto& e = it->second;
         e.last_used_frame = frame_index_;
@@ -1086,14 +1086,14 @@ TextureCache::Binding TextureCache::get(VkCommandBuffer cmd, const SpriteAtlas::
                     e.gpu_palette
                         ? (decode_palette_indices(e.info, vram_, vram_size_, g_index_scratch) &&
                            upload_raw(e, g_index_scratch, VK_FORMAT_R8_UNORM))
-                        : e.native16
-                              ? (decode_texture_16bit(e.info, vram_, vram_size_, g_16bit_scratch) &&
-                                 upload_raw(e,
-                                            {reinterpret_cast<const std::uint8_t*>(
-                                                 g_16bit_scratch.data()),
-                                             g_16bit_scratch.size() * sizeof(std::uint16_t)},
-                                            e.vk_format))
-                              : (decode(source, chash) && upload(e, g_decode_scratch));
+                    : e.native16
+                        ? (decode_texture_16bit(e.info, vram_, vram_size_, g_16bit_scratch) &&
+                           upload_raw(
+                               e,
+                               {reinterpret_cast<const std::uint8_t*>(g_16bit_scratch.data()),
+                                g_16bit_scratch.size() * sizeof(std::uint16_t)},
+                               e.vk_format))
+                        : (decode(source, chash) && upload(e, g_decode_scratch));
                 if (ok) {
                     e.content_hash = chash;
                     ++decoded;
@@ -1114,8 +1114,7 @@ TextureCache::Binding TextureCache::get(VkCommandBuffer cmd, const SpriteAtlas::
     }
 
     const VkFormat native16_fmt =
-        (!gpu_pal && source.valid &&
-         is_native_16bit_eligible(source.info, source.needs_transform))
+        (!gpu_pal && source.valid && is_native_16bit_eligible(source.info, source.needs_transform))
             ? native16_formats_[static_cast<unsigned>(source.info.format)]
             : VK_FORMAT_UNDEFINED;
     const bool native16 = native16_fmt != VK_FORMAT_UNDEFINED;
@@ -1124,8 +1123,8 @@ TextureCache::Binding TextureCache::get(VkCommandBuffer cmd, const SpriteAtlas::
     e.info = source.info;
     e.gpu_palette = gpu_pal;
     e.native16 = native16;
-    e.vk_format = gpu_pal ? VK_FORMAT_R8_UNORM
-                          : (native16 ? native16_fmt : VK_FORMAT_R8G8B8A8_UNORM);
+    e.vk_format =
+        gpu_pal ? VK_FORMAT_R8_UNORM : (native16 ? native16_fmt : VK_FORMAT_R8G8B8A8_UNORM);
     e.last_used_frame = frame_index_;
     const auto tcw = source.tcw, tsp = source.tsp;
     if (!source.valid) {
@@ -1172,13 +1171,13 @@ TextureCache::Binding TextureCache::get(VkCommandBuffer cmd, const SpriteAtlas::
         }
     }
     const bool uploaded_ok =
-        gpu_pal ? upload_raw(e, g_index_scratch, VK_FORMAT_R8_UNORM)
-                : (native16 ? upload_raw(e,
-                                         {reinterpret_cast<const std::uint8_t*>(
-                                              g_16bit_scratch.data()),
-                                          g_16bit_scratch.size() * sizeof(std::uint16_t)},
-                                         e.vk_format)
-                            : upload(e, g_decode_scratch));
+        gpu_pal
+            ? upload_raw(e, g_index_scratch, VK_FORMAT_R8_UNORM)
+            : (native16 ? upload_raw(e,
+                                     {reinterpret_cast<const std::uint8_t*>(g_16bit_scratch.data()),
+                                      g_16bit_scratch.size() * sizeof(std::uint16_t)},
+                                     e.vk_format)
+                        : upload(e, g_decode_scratch));
     if (!uploaded_ok) {
         ++failed;
         entries_.emplace(key, std::move(e));

@@ -12,6 +12,7 @@
 #include <windows.h>
 #else
 #include <cerrno>
+
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -89,16 +90,17 @@ bool FileSink::open(const fs::path& directory) {
     char stamp[32];
     if (!std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &local))
         return false;
-    const auto ms = static_cast<unsigned>(duration_cast<milliseconds>(now.time_since_epoch()).count() % 1000);
+    const auto ms =
+        static_cast<unsigned>(duration_cast<milliseconds>(now.time_since_epoch()).count() % 1000);
     // Exclusive creation also protects against PID reuse or a wall-clock adjustment.
     for (unsigned n = 0; n < 1000; ++n) {
         char file[64];
         std::snprintf(file, sizeof file, "%s-%03u-%lu.log", stamp, (ms + n) % 1000, pid);
         path_ = directory / file;
 #ifdef _WIN32
-        const auto handle = CreateFileW(path_.c_str(), FILE_APPEND_DATA,
-                                        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                                        CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        const auto handle =
+            CreateFileW(path_.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (handle == INVALID_HANDLE_VALUE) {
             if (GetLastError() == ERROR_FILE_EXISTS)
                 continue;

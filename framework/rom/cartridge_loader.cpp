@@ -1,5 +1,3 @@
-#include "rom/rom_setup.h"
-
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -10,7 +8,9 @@
 #include <utility>
 
 #include "dream/runtime/i18n.h"
+
 #include "rom/chip_data.h"
+#include "rom/rom_setup.h"
 #include "rom/seven_zip.h"
 #include <miniz.h>
 #ifdef _WIN32
@@ -144,7 +144,9 @@ Result loose(const fs::path& dir, const Cartridge& cart, std::string& error, boo
         const auto& spec = cart.chips[i];
         std::ifstream in(files[i], std::ios::binary | std::ios::ate);
         if (!in || in.tellg() != spec.size) {
-            error = i18n::format("rom.err_bad_size", {spec.filename, std::to_string(static_cast<std::streamoff>(in.tellg()))});
+            error = i18n::format(
+                "rom.err_bad_size",
+                {spec.filename, std::to_string(static_cast<std::streamoff>(in.tellg()))});
             return {};
         }
         auto memory = std::make_shared_for_overwrite<std::uint8_t[]>(spec.size);
@@ -263,8 +265,7 @@ Result archives(const fs::path& dir, const Cartridge& cart, std::string& error, 
 }
 }  // namespace
 
-std::shared_ptr<const PreparedCartridge> load_cartridge(const fs::path& root,
-                                                        const Cartridge& cart,
+std::shared_ptr<const PreparedCartridge> load_cartridge(const fs::path& root, const Cartridge& cart,
                                                         std::string& error) {
     error.clear();
     if (!valid_cartridge(cart)) {

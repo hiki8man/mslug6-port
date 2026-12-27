@@ -398,8 +398,8 @@ bool decode_palette_indices(const TextureInfo& info, const std::uint8_t* vram,
     return true;
 }
 
-bool decode_texture_16bit(const TextureInfo& info, const std::uint8_t* vram,
-                          std::size_t vram_size, std::vector<std::uint16_t>& out) {
+bool decode_texture_16bit(const TextureInfo& info, const std::uint8_t* vram, std::size_t vram_size,
+                          std::vector<std::uint16_t>& out) {
     if (!is_native_16bit_eligible(info, false))
         return false;
     const u32 w = info.width, h = info.height, pitch = info.row_pitch();
@@ -483,7 +483,8 @@ void compute_palette_hashes(std::span<const std::uint32_t, 1024> palette,
                             PaletteHashes& out) noexcept {
     constexpr std::uint64_t kSeed = 14695981039346656037ull;
     for (std::size_t bank = 0; bank < out.bank16.size(); ++bank)
-        out.bank16[bank] = hash_bytes(kSeed, palette.data() + bank * 16, 16 * sizeof(std::uint32_t));
+        out.bank16[bank] =
+            hash_bytes(kSeed, palette.data() + bank * 16, 16 * sizeof(std::uint32_t));
     for (std::size_t bank = 0; bank < out.bank256.size(); ++bank)
         out.bank256[bank] =
             hash_bytes(kSeed, palette.data() + bank * 256, 256 * sizeof(std::uint32_t));

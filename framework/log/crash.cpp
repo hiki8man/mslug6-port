@@ -4,11 +4,12 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <windows.h>
-#include <dbghelp.h>
-
 #include <bit>
 #include <string>
+
+#include <windows.h>
+// dbghelp.h requires the Win32 type declarations above.
+#include <dbghelp.h>
 
 namespace dream::log::detail {
 namespace {
@@ -39,8 +40,8 @@ void append(const char (&line)[N]) noexcept {
 bool save_dump(EXCEPTION_POINTERS* exception) noexcept {
     if (!handler.write_dump)
         return false;
-    const auto file = CreateFileW(handler.dump_path.c_str(), GENERIC_WRITE, 0, nullptr,
-                                  CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const auto file = CreateFileW(handler.dump_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE)
         return false;
     MINIDUMP_EXCEPTION_INFORMATION info{GetCurrentThreadId(), exception, FALSE};
@@ -57,8 +58,8 @@ LONG WINAPI on_exception(EXCEPTION_POINTERS* exception) noexcept {
     // Write the exception code before attempting an optional best-effort dump.
     // No addresses, register values or paths in the text log.
     char message[] = "[ERROR] [core] unhandled exception code=0x00000000\r\n";
-    DWORD code = exception && exception->ExceptionRecord
-                     ? exception->ExceptionRecord->ExceptionCode : 0;
+    DWORD code =
+        exception && exception->ExceptionRecord ? exception->ExceptionRecord->ExceptionCode : 0;
     for (std::size_t i = 0; i < 8; ++i) {
         message[sizeof(message) - 4 - i] = "0123456789ABCDEF"[code & 15u];
         code >>= 4;
@@ -81,8 +82,9 @@ LONG WINAPI on_exception(EXCEPTION_POINTERS* exception) noexcept {
 void install_crash_handler(const std::filesystem::path& log_path, bool dump) noexcept {
     if (InterlockedCompareExchange(&state, inactive, inactive) != inactive)
         return;
-    handler.log = CreateFileW(log_path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    handler.log =
+        CreateFileW(log_path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     handler.dump_enabled = dump;
     if (dump) {
         // Resolve up front from the Windows system directory. No DbgHelp import

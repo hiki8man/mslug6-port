@@ -256,10 +256,10 @@ bool Renderer::upload_indices(IDirect3DTexture9* texture, std::uint32_t width, s
 bool Renderer::update_palette_texture() {
     if (palette_texture_ && !palette_dirty_)
         return true;
-    if (!palette_texture_ && !check(device_->CreateTexture(1024, 1, 1, D3DUSAGE_DYNAMIC,
-                                                           texture_format_, D3DPOOL_DEFAULT,
-                                                           &palette_texture_, nullptr),
-                                    "palette texture"))
+    if (!palette_texture_ &&
+        !check(device_->CreateTexture(1024, 1, 1, D3DUSAGE_DYNAMIC, texture_format_,
+                                      D3DPOOL_DEFAULT, &palette_texture_, nullptr),
+               "palette texture"))
         return false;
     if (!upload_texture(palette_texture_.Get(), 1024, 1, palette_.data()))
         return false;
@@ -351,12 +351,10 @@ void Renderer::evict_textures(std::size_t target, bool force) {
 }
 
 Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
-    const bool gpu_pal =
-        supports_l8_ && source.valid &&
-        is_gpu_palette_eligible(source.info, source.needs_transform);
-    const auto key =
-        gpu_pal ? gpu_palette_cache_key(source.tcw, source.tsp, source.info.stride)
-                : source.cache_key();
+    const bool gpu_pal = supports_l8_ && source.valid &&
+                         is_gpu_palette_eligible(source.info, source.needs_transform);
+    const auto key = gpu_pal ? gpu_palette_cache_key(source.tcw, source.tsp, source.info.stride)
+                             : source.cache_key();
     auto it = textures_.find(key);
     if (it == textures_.end()) {
         if (textures_.size() >= kMaxTextures)
@@ -373,9 +371,9 @@ Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
     entry.last_used_frame = frame_index_;
     if (entry.dirty) {
         const auto& info = entry.info;
-        const auto hash = entry.gpu_palette
-                              ? texture_index_hash(info, vram_.data(), vram_.size())
-                              : texture_content_hash(info, vram_.data(), vram_.size(), palette_.data());
+        const auto hash = entry.gpu_palette ? texture_index_hash(info, vram_.data(), vram_.size())
+                                            : texture_content_hash(info, vram_.data(), vram_.size(),
+                                                                   palette_.data());
         if (!entry.image || hash != entry.hash) {
             const bool decoded_ok =
                 entry.gpu_palette
@@ -390,19 +388,18 @@ Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
             if (source.needs_transform)
                 transform_.apply(info, hash, decoded_pixels_);
             const D3DFORMAT fmt = entry.gpu_palette ? D3DFMT_L8 : texture_format_;
-            if (!entry.image && !check(device_->CreateTexture(info.width, info.height, 1,
-                                                              D3DUSAGE_DYNAMIC, fmt, D3DPOOL_DEFAULT,
-                                                              &entry.image, nullptr),
-                                       "guest texture")) {
+            if (!entry.image &&
+                !check(device_->CreateTexture(info.width, info.height, 1, D3DUSAGE_DYNAMIC, fmt,
+                                              D3DPOOL_DEFAULT, &entry.image, nullptr),
+                       "guest texture")) {
                 ++failed;
                 return {};
             }
-            const bool uploaded_ok =
-                entry.gpu_palette
-                    ? upload_indices(entry.image.Get(), info.width, info.height,
-                                     decoded_indices_.data())
-                    : upload_texture(entry.image.Get(), info.width, info.height,
-                                     decoded_pixels_.data());
+            const bool uploaded_ok = entry.gpu_palette
+                                         ? upload_indices(entry.image.Get(), info.width,
+                                                          info.height, decoded_indices_.data())
+                                         : upload_texture(entry.image.Get(), info.width,
+                                                          info.height, decoded_pixels_.data());
             if (!uploaded_ok) {
                 ++failed;
                 return {};
@@ -412,7 +409,11 @@ Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
         }
         entry.dirty = false;
     }
-    return {entry.image.Get(), source.tiled, entry.gpu_palette, entry.hash, key,
+    return {entry.image.Get(),
+            source.tiled,
+            entry.gpu_palette,
+            entry.hash,
+            key,
             1.0f / static_cast<float>(entry.info.width),
             1.0f / static_cast<float>(entry.info.height)};
 }
@@ -451,8 +452,8 @@ bool Renderer::prepare_textures(const Frame& frame) {
             bindings_[key] = texture(entry);
             continue;
         }
-        bindings_[key] = {sprite_atlases_[entry.page].Get(), false, false, entry.hash, 0, 0.0f,
-                          0.0f, entry.tile};
+        bindings_[key] = {
+            sprite_atlases_[entry.page].Get(), false, false, entry.hash, 0, 0.0f, 0.0f, entry.tile};
         ++decoded;
     }
     return true;
@@ -644,7 +645,8 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
             device_->SetTexture(0, image);
         }
         if (image) {
-            const auto sampler_tsp = sprite ? 0u : (binding.gpu_palette ? (p.tsp & ~(3u << 13)) : p.tsp);
+            const auto sampler_tsp =
+                sprite ? 0u : (binding.gpu_palette ? (p.tsp & ~(3u << 13)) : p.tsp);
             const auto next_sampler = tsp_sampler_key(sampler_tsp) | (binding.tiled ? 64u : 0u);
             if (sampler_mode != next_sampler) {
                 sampler_mode = next_sampler;

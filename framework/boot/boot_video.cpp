@@ -9,8 +9,8 @@
 #include <string_view>
 #include <utility>
 
-#include "dream/render/background.h"
 #include "dream/log.h"
+#include "dream/render/background.h"
 #include "dream/render/texture.h"
 
 namespace dream::boot {
@@ -317,7 +317,8 @@ void Live::show_slot_notice(SlotNotice notice, unsigned number) {
     else
         DREAM_LOG_INFO(State, "%s slot=%u", notice_key_, number);
     notice_slot_ = number;
-    notice_until_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(failed ? 3500 : 1500);
+    notice_until_ =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(failed ? 3500 : 1500);
 }
 
 void Live::invalidate_textures(std::uint32_t begin, std::uint32_t end) {

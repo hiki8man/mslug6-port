@@ -6,8 +6,8 @@
 #include <string>
 #include <vector>
 
-#include "rom/rom_setup.h"
 #include "doctest.h"
+#include "rom/rom_setup.h"
 #include <miniz.h>
 
 namespace {
@@ -37,8 +37,8 @@ struct TestCartridge {
         for (unsigned i = 0; i < 128; i += 2) {
             const auto wanted = epr[i] | (epr[i + 1] << 8);
             unsigned raw = 0;
-            while (raw <= 65535 && dream::aw::BoardCipher::decrypt(
-                       static_cast<std::uint16_t>(raw), i / 2, cart.key) != wanted)
+            while (raw <= 65535 && dream::aw::BoardCipher::decrypt(static_cast<std::uint16_t>(raw),
+                                                                   i / 2, cart.key) != wanted)
                 ++raw;
             REQUIRE(raw <= 65535);
             epr[i] = static_cast<std::uint8_t>(raw);
@@ -54,7 +54,8 @@ struct TestCartridge {
     void write(const fs::path& path, const std::vector<std::uint8_t>& data) {
         std::ofstream out(path, std::ios::binary);
         REQUIRE(out.write(reinterpret_cast<const char*>(data.data()),
-                          static_cast<std::streamsize>(data.size())).good());
+                          static_cast<std::streamsize>(data.size()))
+                    .good());
     }
     void loose(const fs::path& dir) {
         fs::create_directories(dir);

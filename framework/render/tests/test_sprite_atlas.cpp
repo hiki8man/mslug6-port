@@ -77,7 +77,8 @@ TEST_CASE("sprite atlas: texture selectors keep unrelated standalone uploads eli
         return info.format == PixelFormat::Rgb565 && info.vq;
     };
     SpriteAtlas atlas;
-    const auto check = [&](TextureTransform transform, bool indexed_ok, bool native_ok, bool vq_hook) {
+    const auto check = [&](TextureTransform transform, bool indexed_ok, bool native_ok,
+                           bool vq_hook) {
         atlas.prepare(frame, {}, Palette{}, transform);
         const auto& a = atlas.entries().at(SpriteAtlas::key(indexed));
         const auto& b = atlas.entries().at(SpriteAtlas::key(rgb));
@@ -109,8 +110,8 @@ TEST_CASE("sprite atlas: callbacks touch only selected slots and clean slots rem
     };
     const auto first_pixel = [&] {
         const auto& e = atlas.entries().at(SpriteAtlas::key(selected));
-        return atlas.page(e.page)[static_cast<unsigned>(e.tile[1]) * kSide +
-                                  static_cast<unsigned>(e.tile[0])];
+        return atlas.page(
+            e.page)[static_cast<unsigned>(e.tile[1]) * kSide + static_cast<unsigned>(e.tile[0])];
     };
     const TextureTransform selective{hook, [](const TextureInfo& t) { return t.address == 0u; }};
     const TextureTransform excluded{hook, [](const TextureInfo& t) { return t.vq; }};

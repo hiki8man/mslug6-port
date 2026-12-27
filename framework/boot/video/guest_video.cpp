@@ -5,6 +5,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "dream/log.h"
+
 #include "boot/boot.h"
 #include "boot/boot_cli.h"
 #include "boot/boot_debug.h"
@@ -12,7 +14,6 @@
 #include "boot/session.h"
 #include "boot/video/render_sequence.h"
 #include "boot/window_run.h"
-#include "dream/log.h"
 
 namespace dream::boot {
 

@@ -27,10 +27,10 @@ bool Offscreen::create(Context& ctx, std::uint32_t width, std::uint32_t height) 
         return false;
     }
     const VkFormat depth_format = pick_depth_format(ctx.physical_device());
-    if (!depth_.create(ctx, depth_format, extent_,
-                       VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-                           VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
-                       VK_IMAGE_ASPECT_DEPTH_BIT)) {
+    if (!depth_.create(
+            ctx, depth_format, extent_,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
+            VK_IMAGE_ASPECT_DEPTH_BIT)) {
         error_ = "could not create the offscreen depth attachment";
         return false;
     }

@@ -1,11 +1,11 @@
 // The game and its runtime stay in framework.dll. The replaceable module
 // owns its translated code, registration data and native linker tables.
-#include <windows.h>
-
 #include <cstring>
 #include <cwchar>
 #include <stdexcept>
 #include <string>
+
+#include <windows.h>
 
 #ifdef DREAM_NETPLAY
 #include "dream/runtime/mem/write_watch.h"
@@ -21,8 +21,8 @@ namespace {
 void check_game(const wchar_t* path) {
     // Read the ID before running any code from this module. This is an
     // identity check only. An external core must come from a trusted source.
-    HMODULE data = LoadLibraryExW(path, nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE |
-                                                   LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE);
+    HMODULE data = LoadLibraryExW(
+        path, nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE | LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE);
     if (!data)
         throw std::runtime_error("Cannot read data/core.aot (Windows error " +
                                  std::to_string(GetLastError()) + ").");
@@ -57,7 +57,7 @@ void aw_prepare_core(bool report) {
     const auto init = GetProcAddress(module, "aw_core_start");
     if (!init)
         throw std::runtime_error("Missing entry point in data/core.aot.");
-    using Start = int (__cdecl *)(int, char*, unsigned);
+    using Start = int(__cdecl*)(int, char*, unsigned);
     Start start;
     static_assert(sizeof(start) == sizeof(init));
     std::memcpy(&start, &init, sizeof(start));

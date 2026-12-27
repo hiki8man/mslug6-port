@@ -78,8 +78,8 @@ void GuestRun::execute(BootMachine& machine, [[maybe_unused]] const BootOptions&
         // Log known guest failures only. Arbitrary exceptions can contain
         // private filesystem paths. Keep the full message on stderr.
         const std::string_view reason = e.what();
-        const bool known = reason == "no safe dispatch between VBlanks" ||
-                           reason == "nested rollback dispatch";
+        const bool known =
+            reason == "no safe dispatch between VBlanks" || reason == "nested rollback dispatch";
         DREAM_LOG_ERROR(CPU, "Guest fault pc=0x%08x frame=%llu reason=%s", machine.sys.ctx.pc,
                         static_cast<unsigned long long>(machine.sys.spg.frames()),
                         known ? e.what() : "other guest exception");

@@ -1,12 +1,13 @@
-#include "dream/log.h"
-#include "../file_sink.h"
-
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
 #include <thread>
+
+#include "dream/log.h"
+
+#include "../file_sink.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -20,8 +21,8 @@ namespace fs = std::filesystem;
 
 struct Sandbox {
     fs::path dir = fs::temp_directory_path() /
-                   ("dream-log-test-" + std::to_string(
-                         std::chrono::steady_clock::now().time_since_epoch().count()));
+                   ("dream-log-test-" +
+                    std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     Sandbox() { REQUIRE(fs::create_directory(dir)); }
     ~Sandbox() {
         std::error_code ec;
@@ -77,12 +78,10 @@ TEST_CASE("module thresholds, warning suppression and orderly shutdown survive m
         DREAM_LOG_WARN(Audio, "repeated");
         DREAM_LOG_WARN(Audio, "repeated");
         std::thread a([] {
-            for (int i = 0; i < 40; ++i)
-                DREAM_LOG_DEBUG(Netplay, "confirmed %d", i);
+            for (int i = 0; i < 40; ++i) DREAM_LOG_DEBUG(Netplay, "confirmed %d", i);
         });
         std::thread b([] {
-            for (int i = 0; i < 40; ++i)
-                DREAM_LOG_INFO(Video, "present %d", i);
+            for (int i = 0; i < 40; ++i) DREAM_LOG_INFO(Video, "present %d", i);
         });
         a.join();
         b.join();
@@ -128,8 +127,7 @@ TEST_CASE("file size cap stops the writer and leaves room for exception diagnost
         REQUIRE(sink.open(temp.dir));
         path = sink.path();
         const std::string block(65536, 'x');
-        for (int i = 0; i < 79; ++i)
-            REQUIRE(sink.append(block));
+        for (int i = 0; i < 79; ++i) REQUIRE(sink.append(block));
         CHECK_FALSE(sink.append(block));
     }
     CHECK(fs::file_size(path) < 5 * 1024 * 1024);

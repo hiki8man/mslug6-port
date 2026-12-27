@@ -16,8 +16,8 @@
 namespace dream::log {
 namespace {
 using namespace std::chrono;
-constexpr std::array modules = {"core", "aw", "cpu", "video", "audio", "input", "state",
-                                "netplay", "rollback", "game"};
+constexpr std::array modules = {"core",  "aw",    "cpu",     "video",    "audio",
+                                "input", "state", "netplay", "rollback", "game"};
 constexpr std::array levels = {"inherit", "trace", "debug", "info", "warn", "error"};
 constexpr std::array labels = {"", "TRACE", "DEBUG", "INFO ", "WARN ", "ERROR"};
 static_assert(modules.size() == static_cast<std::size_t>(Module::Count));
@@ -69,9 +69,10 @@ struct Writer {
         localtime_r(&stamp, &local);
 #endif
         char line[632];
-        std::snprintf(line, sizeof line, "[%02d:%02d:%02d.%03d] [%s] [%s] %s\n",
-                      local.tm_hour, local.tm_min, local.tm_sec, static_cast<int>(ms),
-                      labels[static_cast<std::size_t>(item.level)], name(item.module), item.message);
+        std::snprintf(line, sizeof line, "[%02d:%02d:%02d.%03d] [%s] [%s] %s\n", local.tm_hour,
+                      local.tm_min, local.tm_sec, static_cast<int>(ms),
+                      labels[static_cast<std::size_t>(item.level)], name(item.module),
+                      item.message);
         return sink.append(line);
     }
 
@@ -82,9 +83,8 @@ struct Writer {
             {
                 std::unique_lock guard(mutex);
                 wake.wait(guard, [&] { return stopping || pending->used != 0; });
-                wake.wait_for(guard, milliseconds(250), [&] {
-                    return stopping || pending->urgent || pending->used >= 64;
-                });
+                wake.wait_for(guard, milliseconds(250),
+                              [&] { return stopping || pending->urgent || pending->used >= 64; });
                 std::swap(ready, pending);
                 final = stopping;
             }
@@ -94,7 +94,8 @@ struct Writer {
                     return;
             if (ready->dropped || (final && suppressed)) {
                 char line[128];
-                std::snprintf(line, sizeof line, "[WARN ] [core] queue_dropped=%u repeated_warnings=%u\n",
+                std::snprintf(line, sizeof line,
+                              "[WARN ] [core] queue_dropped=%u repeated_warnings=%u\n",
                               ready->dropped, suppressed);
                 if (!sink.append(line))
                     return;
@@ -127,8 +128,7 @@ bool attempted = false;
 std::array<std::atomic<Level>, modules.size()> thresholds{};
 
 void disable() noexcept {
-    for (auto& threshold : thresholds)
-        threshold.store(Level::Inherit, std::memory_order_relaxed);
+    for (auto& threshold : thresholds) threshold.store(Level::Inherit, std::memory_order_relaxed);
 }
 }  // namespace
 
@@ -192,8 +192,8 @@ void start(const std::filesystem::path& directory, const Settings& settings,
 #else
         constexpr auto arch = "other";
 #endif
-        DREAM_LOG_INFO(Core, "%s %s %s revision=%s", title ? title : "AW", arch,
-                       DREAM_BUILD, DREAM_REVISION);
+        DREAM_LOG_INFO(Core, "%s %s %s revision=%s", title ? title : "AW", arch, DREAM_BUILD,
+                       DREAM_REVISION);
     } catch (...) {
         disable();
         writer.reset();
@@ -210,7 +210,8 @@ Session::~Session() {
 bool enabled(Module module, Level level) noexcept {
     if (module >= Module::Count || level > Level::Error)
         return false;
-    const auto threshold = thresholds[static_cast<std::size_t>(module)].load(std::memory_order_relaxed);
+    const auto threshold =
+        thresholds[static_cast<std::size_t>(module)].load(std::memory_order_relaxed);
     return threshold != Level::Inherit && level >= threshold;
 }
 

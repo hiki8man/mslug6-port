@@ -12,11 +12,12 @@
 #include <windows.h>
 #endif
 
+#include "dream/log.h"
+
 #include "boot/boot.h"
 #include "boot/boot_cli.h"
-#include "boot/boot_profile.h"
 #include "boot/boot_debug.h"
-#include "dream/log.h"
+#include "boot/boot_profile.h"
 #include "rom/rom_setup.h"
 
 namespace dream::boot {
@@ -60,9 +61,8 @@ BootMachine::~BootMachine() {
         std::fclose(record_file);
 }
 
-bool BootMachine::init(const BootOptions& opt, const BootProfile& profile,
-                       Patches& patches, const GameProfile& game,
-                       std::unique_ptr<aw::Machine>& atomiswave,
+bool BootMachine::init(const BootOptions& opt, const BootProfile& profile, Patches& patches,
+                       const GameProfile& game, std::unique_ptr<aw::Machine>& atomiswave,
                        std::optional<std::uint32_t> rtc_seconds, std::uint64_t prior_frames) {
     const auto& cfg = profile.config;
     std::string err;
@@ -105,7 +105,8 @@ bool BootMachine::init(const BootOptions& opt, const BootProfile& profile,
             return false;
         }
         developer_program.resize(size);
-        if (!in.read(developer_program.data(), static_cast<std::streamsize>(developer_program.size())) ||
+        if (!in.read(developer_program.data(),
+                     static_cast<std::streamsize>(developer_program.size())) ||
             in.peek() != std::char_traits<char>::eof() || in.bad()) {
             std::fprintf(stderr, "atomiswave: expected a %u-byte payload at %s\n", size,
                          cfg.binary_path.string().c_str());
@@ -156,9 +157,9 @@ bool BootMachine::init(const BootOptions& opt, const BootProfile& profile,
         } else {
             std::string aw_error;
             const auto& assets = *cfg.atomiswave;
-            atomiswave = aw::Machine::create(sys, assets.cart_dir, assets.flash_path, assets.key,
-                                             game.cart, aw_error, game.cartridge->region(),
-                                             profile.cartridge ? profile.cartridge->image : nullptr);
+            atomiswave = aw::Machine::create(
+                sys, assets.cart_dir, assets.flash_path, assets.key, game.cart, aw_error,
+                game.cartridge->region(), profile.cartridge ? profile.cartridge->image : nullptr);
             if (!atomiswave) {
                 std::fprintf(stderr, "%s\n", aw_error.c_str());
                 return false;

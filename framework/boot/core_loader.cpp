@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <windows.h>
+// bcrypt.h requires the Win32 type declarations above.
 #include <bcrypt.h>
 #include <zstd.h>
 
@@ -43,8 +44,10 @@ void verify(std::span<const Byte> bytes) {
         BCRYPT_ALG_HANDLE alg{};
         BCRYPT_HASH_HANDLE hash{};
         ~Handles() {
-            if (hash) BCryptDestroyHash(hash);
-            if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+            if (hash)
+                BCryptDestroyHash(hash);
+            if (alg)
+                BCryptCloseAlgorithmProvider(alg, 0);
         }
     } h;
     Byte digest[32]{};
@@ -62,8 +65,8 @@ void verify(std::span<const Byte> bytes) {
 // The read-only resource stays mapped for the lifetime of that module.
 std::span<const Byte> embedded_core() {
     HMODULE module{};
-    constexpr DWORD flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    constexpr DWORD flags =
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
     check(GetModuleHandleExW(flags, reinterpret_cast<LPCWSTR>(expected), &module) != 0,
           "cannot locate framework module");
     const auto info = FindResourceW(module, MAKEINTRESOURCEW(AW_CORE_RESOURCE_ID),
@@ -151,7 +154,8 @@ void prepare(bool report) {
     for (auto it = std::rbegin(units); it != std::rend(units); ++it)
         reinterpret_cast<void (*)()>(it->table[0])();
     if (report)
-        std::fprintf(stderr, "AOT read=%.3f sha=%.3f inflate=%.3f bind=%.3f register=%.3f total=%.3f ms\n",
+        std::fprintf(stderr,
+                     "AOT read=%.3f sha=%.3f inflate=%.3f bind=%.3f register=%.3f total=%.3f ms\n",
                      read_ms, verify_ms, decode, bind, elapsed(reg), elapsed(start));
 }
 }  // namespace

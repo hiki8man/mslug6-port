@@ -1,10 +1,11 @@
 #include "input/device_manager.h"
-#include "dream/log.h"
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
+
+#include "dream/log.h"
 
 #include <SDL3/SDL.h>
 

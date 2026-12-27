@@ -8,8 +8,8 @@
 #include <thread>
 #include <utility>
 
-#include "dream/runtime/i18n.h"
 #include "dream/log.h"
+#include "dream/runtime/i18n.h"
 
 #include "boot/arcade_settings.h"
 #include "boot/boot_video.h"

@@ -156,9 +156,8 @@ TEST_CASE("fallback: a resumed call returns through the dispatcher after a neste
         CHECK(count == 8);
         ++completed;
     };
-    sh4::run_guest(c, sys.memory, [](sh4::Ctx& ctx, Memory& m) {
-        sh4::nonlocal_return(ctx, m, 0x8C020000u);
-    });
+    sh4::run_guest(c, sys.memory,
+                   [](sh4::Ctx& ctx, Memory& m) { sh4::nonlocal_return(ctx, m, 0x8C020000u); });
     CHECK(c.r[0] == 43);
     CHECK(completed == 1);
     CHECK(sys.untranslated.total() == 2);

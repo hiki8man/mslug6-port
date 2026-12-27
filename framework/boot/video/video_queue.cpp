@@ -320,9 +320,8 @@ void VideoQueue::request_input_poll(int timeout_ms) {
         return;
     const auto target = ++input_request_seq_;
     input_request_cv_.notify_one();
-    input_ready_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] {
-        return input_poll_closed_ || input_publish_seq_ >= target;
-    });
+    input_ready_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                             [&] { return input_poll_closed_ || input_publish_seq_ >= target; });
 }
 
 void VideoQueue::wait_for_input_poll(int timeout_ms) {
