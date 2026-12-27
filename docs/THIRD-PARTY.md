@@ -70,6 +70,8 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
   generic XInput rule and other platforms. It only adds mappings missing from SDL.
   [zlib license](../third_party/SDL_GameControllerDB/LICENSE), © 1997–2025 Sam Lantinga.
 - `third_party/libchdr` — BSD-3-Clause (including bundled `miniz`, MIT), its own `LICENSE.txt`.
+- [Zstandard 1.5.7](https://github.com/meta/zstd/blob/v1.5.7/LICENSE) — BSD-3-Clause or GPLv2. The Windows AOT loader links a decoder from the bundled libchdr dependencies.
+- [LZMA SDK 26.06](https://www.7-zip.org/sdk.html) — Igor Pavlov's public-domain [C decoder subset](../third_party/lzma-sdk-26.06/UPSTREAM.txt) reads 7Z cartridge archives.
 - `third_party/tomlplusplus` — MIT, its own `LICENSE`.
 - `third_party/doctest` — MIT, its own `LICENSE.txt`.
 - `third_party/win-deps` — Khronos Vulkan-Headers (Apache-2.0), SDL3 (zlib), glslang (various
@@ -78,5 +80,5 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## Game data
 
 No game data is distributed with this repository. The owner supplies a lawful cartridge dump.
-Source builds use `local/rom/` and `local/extracted/`. Portable builds prepare files under
-`data/`. The board stores persistent flash and SRAM in the respective `nvram/` directory.
+Source builds use `local/rom/` and `local/extracted/`. Portable builds read loose chips, ZIP or 7Z archives
+from `data/`. The board stores persistent flash and SRAM in the respective `nvram/` directory.

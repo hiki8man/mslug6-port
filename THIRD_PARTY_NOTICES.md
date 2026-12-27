@@ -76,5 +76,8 @@ MIT, zlib and public-domain texts for the components listed below.
   public-domain LZMA SDK, miniz (MIT and public-domain portions),
   [Zstandard 1.5.7](https://github.com/meta/zstd/blob/v1.5.7/LICENSE)
   (BSD-3-Clause or GPLv2) and dr_flac (public domain or MIT No Attribution).
+- [LZMA SDK 26.06](https://www.7-zip.org/sdk.html) by Igor Pavlov supplies
+  the public-domain [C decoder subset](third_party/lzma-sdk-26.06/UPSTREAM.txt)
+  for reading 7z cartridge dumps.
 - [doctest](https://github.com/doctest/doctest) by Viktor Kirilov provides
   the unit test framework under MIT.
