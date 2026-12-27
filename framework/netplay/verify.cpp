@@ -40,6 +40,9 @@ struct Session {
             gekko_destroy(&raw);
     }
 };
+bool player_left(std::string_view why) {
+    return why == "local player left" || why == "peer left";
+}
 void require(bool valid, const char* reason) {
     if (!valid) {
         // Keep user-supplied option values and paths out of the support log.
@@ -426,7 +429,7 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
             throw;
         } catch (const std::exception& error) {
             const std::string_view why = error.what();
-            leaving = why == "local player left" || why == "peer left";
+            leaving = player_left(why);
             if (trace)
                 trace->failure(m, why);
         } catch (...) {
@@ -512,8 +515,12 @@ auto match_runner(const Boot& boot, const std::function<UploadProbe(System&)>& m
         Machine guest(profile);
         MatchTrace trace(start, agreed, options.seat, record);
         try {
-            guest.start(start);
+            // Inactive polls drain the peer's retries without acknowledging
+            // its boot barrier before we have our own state to compare.
+            guest.start(start, {}, [&room] { room.poll(); });
         } catch (const std::exception& e) {
+            if (player_left(e.what()))
+                throw;
             trace.failure(guest, e.what());
             DREAM_LOG_ERROR(Netplay,
                             "First failure phase=boot seat=%u first=%u pc=0x%08x vblank=%llu",

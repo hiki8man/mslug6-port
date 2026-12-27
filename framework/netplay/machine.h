@@ -2,11 +2,13 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
 
 #include "dream/runtime/maple/maple.h"
+
 #include "netplay/adapter.h"
 #include "netplay/history.h"
 
@@ -59,7 +61,9 @@ public:
     explicit Machine(SessionProfile&);
     ~Machine();
     using BootInput = std::pair<std::uint64_t, maple::ControllerState>;
-    void start(const Boot&, std::span<const BootInput> prefix = {});
+    // Live matches can service their transport during the local pre-run.
+    void start(const Boot&, std::span<const BootInput> prefix = {},
+               std::function<void()> poll = {});
     std::span<const BootInput> boot_inputs() const;
     System& system();
     Inputs recorded(unsigned vblank) const;

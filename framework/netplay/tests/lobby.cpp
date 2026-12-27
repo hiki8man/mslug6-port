@@ -492,6 +492,12 @@ TEST_CASE("P2P lobby reviews host settings before promoting its socket") {
         constexpr std::array<char, 4> input{'a', '\0', 'b', 'c'};
         REQUIRE(a->send_input(input));
         auto sync = std::async(std::launch::async, [&] { b->barrier(0, -1, 42, 0, {}, {}); });
+        // Drain repeated boot messages while the local guest is still running.
+        // The fast peer must keep retrying until we can compare both states.
+        for (int i = 0; i < 3; ++i) {
+            CHECK(sync.wait_for(20ms) == std::future_status::timeout);
+            a->poll();
+        }
         a->barrier(0, -1, 42, 0, {}, {});
         sync.get();
         std::array<char, 4> received{};
@@ -510,6 +516,12 @@ TEST_CASE("P2P lobby reviews host settings before promoting its socket") {
         }));
         CHECK(received == input);
         CHECK(a->take_input(received) == 0);
+        b.reset();
+        CHECK_THROWS_WITH(until([&] {
+                              a->poll();
+                              return false;
+                          }),
+                          "peer left");
     }
 }
 

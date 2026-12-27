@@ -1,7 +1,9 @@
 #include "netplay/machine.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
+#include <exception>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -112,6 +114,9 @@ struct Machine::Impl {
     AudioSources sources{};
     Adapter adapter;
     OutputSink* sink = nullptr;
+    std::function<void()> boot_poll;
+    std::chrono::steady_clock::time_point next_poll{};
+    std::exception_ptr boot_error;
 
     explicit Impl(SessionProfile& session)
         : game(session.game), profile(session.profile), patches(session.patches) {}
@@ -158,9 +163,29 @@ struct Machine::Impl {
         if (finished)
             throw std::runtime_error(guest.stop);
 #endif
+        if (boot_error)
+            std::rethrow_exception(boot_error);
         if (latched != expected) {
             std::fprintf(stderr, "expected VBlank %llu, latched %llu\n", expected, latched);
             throw std::runtime_error("missed VBlank");
+        }
+    }
+
+    void pump_boot() noexcept {
+        try {
+            if (sink)
+                sink->pump();
+            if (boot_poll) {
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= next_poll) {
+                    next_poll = now + std::chrono::milliseconds(50);
+                    boot_poll();
+                }
+            }
+        } catch (...) {
+            // Return to the host at the next safe dispatch. Throwing through
+            // GuestRun on a fiber would report a departure as a CPU fault.
+            boot_error = std::current_exception();
         }
     }
 
@@ -171,9 +196,8 @@ struct Machine::Impl {
             if (m.sys.vblank_pending())
                 throw std::runtime_error("no safe dispatch between VBlanks");
             patches.on_guest_vblank(m.sys);
-            if (sink && vf < first)
-                sink->pump();
             if (vf < first) {
+                pump_boot();
                 while (m.replay_next < input_log.size() && input_log[m.replay_next].first <= vf)
                     m.pad_ptr->state = input_log[m.replay_next++].second;
             } else {
@@ -193,7 +217,7 @@ struct Machine::Impl {
             latched = vf;
             if (sink && vf >= first)
                 sink->vblank(vf, m.sys.ctx.cycles);
-            if (vf >= first - 1)
+            if (vf >= first - 1 || boot_error)
                 m.sys.request_vblank_dispatch();
         };
         // Capture only at the outer dispatcher, after the VBlank callbacks
@@ -242,7 +266,8 @@ std::span<const Machine::BootInput> Machine::boot_inputs() const {
     return log.first(std::min(log.size(), std::max(impl_->boot_count, impl_->machine.replay_next)));
 }
 
-void Machine::start(const Boot& args, std::span<const BootInput> prefix) {
+void Machine::start(const Boot& args, std::span<const BootInput> prefix,
+                    std::function<void()> poll) {
     auto& p = *impl_;
     if (!args.first || !p.profile.config.atomiswave || p.profile.config.atomiswave->flash_path ||
         p.first)
@@ -283,7 +308,9 @@ void Machine::start(const Boot& args, std::span<const BootInput> prefix) {
     if (!p.fiber)
         throw std::runtime_error("cannot create guest fiber");
 #endif
+    p.boot_poll = std::move(poll);
     p.resume(args.first - 1);
+    p.boot_poll = {};
     p.boot_count = p.machine.replay_next;
     p.machine.replay_next = 0;
     if (p.adapter.take_load)
