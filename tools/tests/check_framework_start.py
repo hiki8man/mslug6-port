@@ -84,10 +84,54 @@ def check(exe: Path, other: Optional[Path] = None, *, other_game: Optional[Path]
         def snapshot():
             return {p: (p.stat().st_size, p.stat().st_mtime_ns) for p in cwd.rglob("*")}
 
+        def launch(*args: str):
+            return subprocess.run([app / exe.name, *args], cwd=cwd, env=env,
+                                  capture_output=True, timeout=30)
+
+        def read_only(option: str, *expected_output: bytes, failure: bool = False) -> None:
+            files = snapshot()
+            r = launch(option)
+            output = r.stderr if failure else r.stdout
+            if (r.returncode != int(failure) or snapshot() != files
+                    or any(token not in output for token in expected_output)):
+                raise RuntimeError(f"{option}: exit {r.returncode}, {r.stdout!r} {r.stderr!r}")
+            print(f"PASS read-only {option}")
+
+        def startup_error(stage: str, *, logging: bool = True, profile: str = "") -> None:
+            # Explicit arguments avoid the GUI error dialog.
+            files = snapshot()
+            r = launch("--config", profile)
+            after = snapshot()
+            if r.returncode != 1:
+                raise RuntimeError(f"{stage}: exit {r.returncode}, {r.stderr!r}")
+            if not logging:
+                if after != files:
+                    raise RuntimeError(f"{stage}: disabled startup logging wrote to disk")
+                return
+            logs = app / "logs"
+            new_files = set(after) - set(files) - {logs}
+            if len(new_files) != 1:
+                raise RuntimeError(f"{stage}: expected one process log, found {new_files}")
+            path, = new_files
+            if path.parent != logs or path.suffix != ".log":
+                raise RuntimeError(f"{stage}: unexpected startup file {path}")
+            text = path.read_bytes()
+            if (text.count(b"Session ended") != 1
+                    or f"stage={stage}".encode("ascii") not in text
+                    or (stage == "framework-load" and b"code=" not in text)
+                    or b"--config" in text or cwd.name.encode("utf-8") in text
+                    or app.name.encode("utf-8") in text):
+                raise RuntimeError(f"{stage}: missing or unsafe startup diagnostic")
+            print(f"PASS private startup log for {stage}")
+
+        def damaged_startup() -> None:
+            read_only("--help", b"--config")
+            startup_error("core")
+
         # Ask the launcher so a 64-bit test process can also query 32-bit builds.
         before = snapshot()
-        result = subprocess.run([app / exe.name, "--framework-info"], cwd=cwd, env=env,
-                                capture_output=True, timeout=30, check=True)
+        result = launch("--framework-info")
+        result.check_returncode()
         fields = dict(pair.split("=", 1) for pair in result.stdout.decode("ascii").split())
         image = (app / exe.name).read_bytes()
         pe = struct.unpack_from("<I", image, 0x3c)[0]
@@ -105,8 +149,7 @@ def check(exe: Path, other: Optional[Path] = None, *, other_game: Optional[Path]
 
         def probe(label: str, error: bytes = b"") -> None:
             files = snapshot()
-            r = subprocess.run([app / exe.name, "--aot-probe"], cwd=cwd, env=env,
-                               capture_output=True, timeout=30)
+            r = launch("--aot-probe")
             if (r.returncode != (1 if error else 0)
                     or (error or b"AOT read=") not in r.stderr or snapshot() != files):
                 raise RuntimeError(f"{label}: exit {r.returncode}, {r.stderr!r}")
@@ -132,6 +175,7 @@ def check(exe: Path, other: Optional[Path] = None, *, other_game: Optional[Path]
             shutil.copyfile(source, core)
             damage_resource(core, 101)
             probe("damaged external payload", b"damaged embedded core")
+            damaged_startup()
             if other and (other / "data/core.aot").is_file():
                 shutil.copyfile(other / "data/core.aot", core)
                 probe("opposite architecture core", b"core.aot")
@@ -161,10 +205,32 @@ def check(exe: Path, other: Optional[Path] = None, *, other_game: Optional[Path]
             core.write_bytes(resource_data(dll, 101)[1])
             damage_resource(dll, 101)
             probe("damaged embedded core", b"damaged")
+            damaged_startup()
 
         shutil.copyfile(exe.parent / dll.name, cwd / dll.name)
         dll.unlink()
         probe("missing DLL", b"framework.dll")
+        read_only("--framework-info", b"framework.dll", failure=True)
+        read_only("--version", fields["game"].encode("ascii"), fields["arch"].encode("ascii"))
+        startup_error("framework-load")
+        config = app / "config.toml"
+        config.write_text("[logging]\nenabled = false\n", encoding="utf-8")
+        startup_error("framework-load", logging=False)
+        legacy = app / "data/config.toml"
+        config.rename(legacy)
+        startup_error("framework-load", logging=False)
+        legacy.unlink()
+        dev = cwd / "developer"
+        dev.mkdir()
+        (dev / "game.toml").write_text("[atomiswave]\ncart = 'chips'\n", encoding="utf-8")
+        (dev / "config.toml").write_text("[logging]\nenabled = false\n", encoding="utf-8")
+        startup_error("framework-load", logging=False, profile="developer/game.toml")
+        (dev / "game.toml").write_text("[game]\nid = 'sample'\n", encoding="utf-8")
+        (dev / "cartridge.toml").write_text("[boot]\ntitle = 'Sample'\nentry = 0\n", encoding="utf-8")
+        (cwd / "local").mkdir()
+        (dev / "config.toml").rename(cwd / "local/config.toml")
+        startup_error("framework-load", logging=False, profile="developer/game.toml")
+        print("PASS root, legacy, developer and minimal profile logging preferences")
         if other:
             shutil.copyfile(other / dll.name, dll)
             probe("opposite architecture DLL", b"framework.dll")

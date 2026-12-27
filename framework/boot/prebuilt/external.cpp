@@ -1,10 +1,10 @@
 // The game and its runtime stay in framework.dll. The replaceable module
 // owns its translated code, registration data and native linker tables.
 #include <cstring>
-#include <cwchar>
 #include <stdexcept>
 #include <string>
 
+#include "host/paths.h"
 #include <windows.h>
 
 #ifdef DREAM_NETPLAY
@@ -39,13 +39,17 @@ void check_game(const wchar_t* path) {
 }  // namespace
 
 void aw_prepare_core(bool report) {
-    wchar_t path[32768];
-    constexpr wchar_t name[] = L"data\\core.aot";
-    const auto n = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
-    auto* base = n && n < ARRAYSIZE(path) ? std::wcsrchr(path, L'\\') : nullptr;
-    if (!base || static_cast<size_t>(base + 1 - path) + ARRAYSIZE(name) > ARRAYSIZE(path))
-        throw std::runtime_error("Cannot locate data/core.aot.");
-    std::memcpy(base + 1, name, sizeof(name));
+    std::filesystem::path core;
+    if (dream::host::launcher) {
+        core = dream::host::launcher->data / "core.aot";
+    } else {
+        wchar_t path[32768];
+        const auto n = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+        if (!n || n >= ARRAYSIZE(path))
+            throw std::runtime_error("Cannot locate data/core.aot.");
+        core = std::filesystem::path(path).parent_path() / "data" / "core.aot";
+    }
+    const auto* path = core.c_str();
     check_game(path);
 
     // Keep this module loaded through process exit. The SH-4 dispatch and
