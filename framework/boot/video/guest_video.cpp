@@ -290,8 +290,6 @@ void WindowRun::vblank() {
 void WindowRun::sample_input() {
     if (window_state.close_requested.load())
         return;
-    if (!opt.unthrottled && machine.replayed.empty())
-        video.request_input_poll(1);
     bool coin1 = false, coin2 = false;
     dream::maple::ControllerState input2{};
     auto input1 = video.read_input(input2, coin1, coin2);

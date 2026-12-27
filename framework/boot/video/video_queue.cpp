@@ -256,12 +256,6 @@ void VideoQueue::close(bool discard) {
         if (discard)
             jobs_.clear();
     }
-    {
-        std::lock_guard ilock(input_mutex_);
-        input_poll_closed_ = true;
-    }
-    input_request_cv_.notify_all();
-    input_ready_cv_.notify_all();
     ready_.notify_one();
 }
 
@@ -311,36 +305,6 @@ bool VideoQueue::reset_for_load(SlotData from_disk) {
 
 void VideoQueue::clear_input() {
     publish_input({}, {}, false, false);
-}
-
-std::uint64_t VideoQueue::input_request_seq() const {
-    std::lock_guard lock(input_mutex_);
-    return input_request_seq_;
-}
-
-void VideoQueue::request_input_poll(int timeout_ms) {
-    std::unique_lock lock(input_mutex_);
-    if (input_poll_closed_)
-        return;
-    const auto target = ++input_request_seq_;
-    input_request_cv_.notify_one();
-    input_ready_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                             [&] { return input_poll_closed_ || input_publish_seq_ >= target; });
-}
-
-void VideoQueue::wait_for_input_poll(int timeout_ms) {
-    std::unique_lock lock(input_mutex_);
-    input_request_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] {
-        return input_poll_closed_ || input_request_seq_ > input_publish_seq_;
-    });
-}
-
-void VideoQueue::ack_input_poll(std::uint64_t seq) {
-    std::lock_guard lock(input_mutex_);
-    if (seq > input_publish_seq_) {
-        input_publish_seq_ = seq;
-        input_ready_cv_.notify_all();
-    }
 }
 
 void VideoQueue::publish_input(const dream::maple::ControllerState& pad1,

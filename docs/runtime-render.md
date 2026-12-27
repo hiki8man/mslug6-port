@@ -56,8 +56,12 @@ separate thread. Vulkan and Direct3D 11 process the video queue on a graphics th
 Direct3D 9, Direct3D 9Ex and OpenGL use the SDL window thread to keep the device or
 context on the thread that created it.
 
-A zero or negative timeout checks the video queue immediately, including
-while draining it on shutdown.
+In single-player mode, the window thread publishes both players' controls and
+coin switches together. The guest reads the latest complete sample at its usual
+input points without waiting for another SDL poll. A zero or negative timeout
+checks the video queue immediately, including while draining it on shutdown.
+VBlank pacing still follows elapsed guest cycles. Repeated pictures and the
+host's presentation rate do not set the emulation speed.
 
 `dream_render_probe` opens a window, draws a triangle and prints the device's capabilities. It is
 not a test (it needs a display); run it by hand to check a new machine.

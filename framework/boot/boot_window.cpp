@@ -335,7 +335,6 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
                 live.window.cancel_capture();
             if ((pending & Capture) && live.imgui.capture_pending())
                 live.window.begin_capture(live.imgui.capture_device());
-            const auto poll_seq = video.input_request_seq();
             if (!live.window.poll(menu_open.load())) {
                 request_close();
                 break;
@@ -408,23 +407,19 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
                 if (!menu_open.load())
                     live.read_controls(input1, input2, coin1, coin2);
                 video.publish_input(input1, input2, coin1, coin2);
-                video.ack_input_poll(poll_seq);
-            } else {
-                video.ack_input_poll(poll_seq);
             }
+            bool did_work = false;
             if (on_window_thread) {
                 // Bound each batch so the event loop stays responsive under heavy load.
-                bool did_work = false;
                 for (unsigned i = 0; i < 4; ++i) {
                     if (process_video(0) != Status::Work)
                         break;
                     did_work = true;
                 }
-                if (!did_work)
-                    video.wait_for_input_poll(1);
-            } else {
-                video.wait_for_input_poll(4);
             }
+            // Keep SDL polling independent of guest pacing and avoid an idle spin.
+            if (!did_work)
+                render::sleep_precise_ns(1'000'000);
         }
         if (on_window_thread && !state.close_requested.load()) {
             while (process_video(0) == Status::Work) {

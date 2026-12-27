@@ -159,13 +159,8 @@ public:
     SlotMessage<SlotNotice> take_slot_notice() { return notice_.exchange({}); }
 
     void clear_input();
-    std::uint64_t input_request_seq() const;
-    // Wakes the window thread to run a fresh poll before VBlank reads input.
-    void request_input_poll(int timeout_ms = 1);
-    void wait_for_input_poll(int timeout_ms);
-    void ack_input_poll(std::uint64_t seq);
-    // Each poll replaces both panels. A stalled guest samples only the latest
-    // switch positions, even if many polls ran between two VBlanks.
+    // Each poll replaces both panels. The guest reads the last complete sample
+    // without asking the window thread to poll or replaying intermediate edges.
     void publish_input(const dream::maple::ControllerState& pad1,
                        const dream::maple::ControllerState& pad2, bool coin1, bool coin2);
     dream::maple::ControllerState read_input(dream::maple::ControllerState& pad2, bool& coin1,
@@ -183,14 +178,9 @@ private:
     std::mutex mutex_;
     mutable std::mutex input_mutex_;
     std::condition_variable ready_;
-    std::condition_variable input_request_cv_;
-    std::condition_variable input_ready_cv_;
     std::deque<VideoWork> jobs_;
     std::vector<std::vector<std::uint32_t>> stream_pool_;
     bool closed_ = false;
-    bool input_poll_closed_ = false;
-    std::uint64_t input_request_seq_ = 0;
-    std::uint64_t input_publish_seq_ = 0;
     dream::maple::ControllerState input_{};
     dream::maple::ControllerState input_p2_{};
     bool coin_ = false;
