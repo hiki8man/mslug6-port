@@ -41,12 +41,12 @@ void Aica::reset() {
     mixer.reset();
 }
 
-void Aica::capture(Checkpoint& slot) {
+void Aica::capture(Checkpoint& slot, EnvelopeLayout layout) {
     // Wave RAM and the sample event belong to DcMemory and Scheduler respectively.
     slot.bytes(regs_.data(), regs_.size());
     slot.keep(timer_step_, timer_left_, last_left, last_right);
     arm.capture(slot);
-    mixer.capture(slot);
+    mixer.capture(slot, layout);
 }
 
 void Aica::set16(std::uint32_t offset, std::uint32_t value) noexcept {
@@ -118,6 +118,12 @@ void Aica::reg_write(std::uint32_t offset, std::uint32_t value, unsigned size) {
             return;
         case kScire:
             set16(kScipd, reg16(kScipd) & ~(value & kIntMask));
+            update_arm_interrupts();
+            return;
+        case kScilv0:
+        case kScilv1:
+        case kScilv2:
+            store(offset, value, size);
             update_arm_interrupts();
             return;
         case kMcieb:
@@ -295,14 +301,20 @@ void Aica::update_sh4_interrupts() {
 void Aica::sample_tick() {
     ++samples;
     arm.run(Arm7::kCyclesPerSample);
+    const std::uint32_t old_scipd = reg16(kScipd);
+    const std::uint32_t old_mcipd = reg16(kMcipd);
     step_timers();
-    set16(kScipd, reg16(kScipd) | kIntSampleDone);
-    set16(kMcipd, reg16(kMcipd) | kIntSampleDone);
+    const std::uint32_t new_scipd = reg16(kScipd) | kIntSampleDone;
+    const std::uint32_t new_mcipd = reg16(kMcipd) | kIntSampleDone;
+    set16(kScipd, new_scipd);
+    set16(kMcipd, new_mcipd);
     mixer.sample(last_left, last_right);
     if (on_sample)
         on_sample(last_left, last_right);
-    update_arm_interrupts();
-    update_sh4_interrupts();
+    if (((new_scipd ^ old_scipd) & reg16(kScieb)) != 0)
+        update_arm_interrupts();
+    if (((new_mcipd ^ old_mcipd) & reg16(kMcieb)) != 0)
+        update_sh4_interrupts();
 }
 
 }  // namespace dream::aica

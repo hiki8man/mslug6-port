@@ -73,12 +73,23 @@ MemorySlot::MemorySlot(BootMachine& m, aw::Machine& board, Patches& patches,
     } else {
         state_.keep(m.replay_next);
     }
-    m.aica.capture(state_);
-    m.aica_rtc->capture(state_);
-    board.capture(state_);
-    patches.capture(state_);
-    if (game.capture_state)
-        game.capture_state(state_);
+    using aica::EnvelopeLayout;
+    const auto bind_tail = [&](EnvelopeLayout format) {
+        m.aica.capture(state_, format);
+        m.aica_rtc->capture(state_);
+        board.capture(state_);
+        patches.capture(state_);
+        if (game.capture_state)
+            game.capture_state(state_);
+    };
+    if (layout == Layout::Netplay) {
+        bind_tail(EnvelopeLayout::WithRate);
+    } else if (!state_.reading()) {
+        bind_tail(EnvelopeLayout::Compact);
+    } else if (!state_.try_read_tail([&] { bind_tail(EnvelopeLayout::Compact); })) {
+        // The short-lived 32-byte AEG format used the same local slot identity.
+        bind_tail(EnvelopeLayout::WithRate);
+    }
     state_.finish();
     // Keep guest-visible latched inputs but don't replay host key transitions.
     state_.on_restore([&m] {

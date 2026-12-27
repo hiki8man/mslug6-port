@@ -22,6 +22,10 @@ class Checkpoint;
 
 namespace dream::aica {
 
+// Local saves use the original envelope. Core 4 and early performance builds
+// append a four-byte cache word to each envelope.
+enum class EnvelopeLayout { Compact, WithRate };
+
 class Mixer {
 public:
     Mixer(std::uint8_t* regs, std::uint8_t* aram) noexcept;
@@ -29,7 +33,7 @@ public:
     Mixer(const Mixer&) = delete;
     Mixer& operator=(const Mixer&) = delete;
     void reset();
-    void capture(Checkpoint& slot);
+    void capture(Checkpoint& slot, EnvelopeLayout layout = EnvelopeLayout::Compact);
 
     // A write landed in channel `channel`'s 0x80-byte slot at byte offset `reg` (size 1 or 2).
     void channel_reg_written(unsigned channel, unsigned reg, unsigned size);
@@ -44,6 +48,10 @@ public:
     void common_reg_read(unsigned offset, bool byte);
     // Guest thread only. Muting keeps sample cursors and envelopes running.
     void set_output_levels(AudioLevels levels, const AudioSources& sources) noexcept;
+    // Host-only simulation fast path (never checkpointed): skips mixing, filtering and the
+    // effects DSP while keeping channel envelopes, sample cursors, loops and LFOs advancing.
+    void set_skip_output(bool skip) noexcept { skip_output_ = skip; }
+    bool skip_output() const noexcept { return skip_output_; }
     // Produces one stereo sample.
     void sample(std::int16_t& left, std::int16_t& right);
 
@@ -75,17 +83,20 @@ public:
     };
 
     struct Channel;  // defined in mixer.cpp
+    struct DspOp;    // derived MPRO decode cache, defined in mixer.cpp
 
 private:
     std::uint8_t* regs_;
     std::uint8_t* aram_;
     Channel* chans_;  // 64, allocated by the constructor
+    DspOp* dsp_ops_;  // 128, derived from MPRO (not checkpointed)
     std::uint64_t active_mask_ = 0;
     AudioLevels levels_{}, target_{};
     AudioSources sources_{};
     DspState dsp_{};
     // Derived from the programme registers. A checkpoint stores those registers already.
     int dsp_end_ = -1;
+    bool skip_output_ = false;
     std::int32_t& dsp_state_entry(unsigned offset) noexcept;
     void dsp_step();
     void channels_init();

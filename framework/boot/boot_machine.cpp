@@ -402,8 +402,10 @@ bool BootMachine::init(const BootOptions& opt, const dream::translator::GameConf
                      "the mixer's output\n");
 #endif
     const bool record_wav = !opt.wav.empty();
-    aica.on_sample = [this, record_wav](std::int16_t l, std::int16_t r) {
-        ++arm_pcs[aica.arm.next_pc()];
+    const bool profile_arm = std::getenv("DREAM_ARM_PROFILE") != nullptr;
+    aica.on_sample = [this, record_wav, profile_arm](std::int16_t l, std::int16_t r) {
+        if (profile_arm)
+            ++arm_pcs[aica.arm.next_pc()];
 #ifdef DREAM_WITH_AUDIO
         sink.push(l, r);
 #endif

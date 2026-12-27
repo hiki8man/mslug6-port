@@ -39,7 +39,25 @@ public:
 
     static void require(bool ok) {
         if (!ok)
-            throw std::runtime_error("incompatible checkpoint data");
+            throw Incompatible{};
+    }
+
+    // Some older images share an identity but differ in layout. Probe the whole
+    // remaining stream before applying anything. Never retry unrelated failures.
+    template <class Bind>
+    bool try_read_tail(Bind bind) {
+        require(reading());
+        const auto start = cursor_;
+        const auto count = steps_.size();
+        try {
+            bind();
+            finish();
+            return true;
+        } catch (const Incompatible&) {
+            steps_.resize(count);
+            cursor_ = start;
+            return false;
+        }
     }
 
     template <class... T>
@@ -122,6 +140,10 @@ public:
     }
 
 private:
+    struct Incompatible : std::runtime_error {
+        Incompatible() : std::runtime_error("incompatible checkpoint data") {}
+    };
+
     // Reading a generated field only advances the input cursor. It has no
     // source buffer to pass to the writer's vector insertion.
     std::size_t consume(std::size_t n) {

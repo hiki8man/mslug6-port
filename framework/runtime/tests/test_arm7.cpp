@@ -61,6 +61,36 @@ TEST_CASE("arm7: loads and stores to sound RAM") {
     CHECK(r.aica.arm.reg(3) == 0xABu);
 }
 
+TEST_CASE("arm7: a run shares one sound RAM mapping and the next run refreshes it") {
+    struct Bus final : dream::aica::ArmBus {
+        std::uint32_t words[2][32]{};
+        unsigned bank = 0, lookups = 0;
+        std::uint8_t* aram() noexcept override {
+            ++lookups;
+            return reinterpret_cast<std::uint8_t*>(words[bank]);
+        }
+        std::uint32_t arm_reg_read(std::uint32_t, unsigned) override { return 0; }
+        void arm_reg_write(std::uint32_t, std::uint32_t, unsigned) override {}
+    } bus;
+    dream::aica::Arm7 arm(bus);
+    arm.reset();
+    arm.set_enabled(true);
+    arm.set_reg(1, 0x40);
+    for (unsigned bank = 0; bank < 2; ++bank) {
+        bus.bank = bank;
+        auto* code = &bus.words[bank][arm.next_pc() / 4];
+        code[0] = 0xE5910000u;  // ldr r0, [r1]
+        code[1] = 0xE2800001u;  // add r0, r0, #1
+        code[2] = 0xE5810000u;  // str r0, [r1]
+        code[3] = kHalt;
+        bus.words[bank][16] = 10 * bank;
+        arm.run(512);
+        CHECK(bus.lookups == bank + 1);
+        CHECK(bus.words[bank][16] == 10 * bank + 1);
+    }
+    CHECK(bus.words[0][16] == 1);
+}
+
 TEST_CASE("arm7: loop with a conditional branch") {
     Rig r;
     // mov r0,#0; mov r1,#10; L: add r0,r0,#3; subs r1,r1,#1; bne L; b .

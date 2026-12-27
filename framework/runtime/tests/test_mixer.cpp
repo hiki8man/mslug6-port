@@ -301,6 +301,29 @@ TEST_CASE("mixer: only trailing DSP zeros may be skipped, including after restor
     CHECK(r.aica.reg16(0x4580) == 0);
 }
 
+TEST_CASE("mixer: interior DSP zeros keep coefficient indices, RAM parity and read latency") {
+    Rig r;
+    r.w(0x400C, 0x0100);  // TEMP[1] = 0x010000, initial ring counter = 1
+    r.w(0x2804, 2);       // ring base 0x1000
+    auto* ram = r.sys.memory.aram();
+    ram[0x1002] = 0;
+    ram[0x1003] = 0x10;  // packed 0x1000 decodes to 0x100000
+
+    // Steps 0..6 produce the same ACC. Step 7 saves that value to effect 0
+    // and RAM, reads the old RAM word and uses COEF[7] for the next ACC.
+    r.w(0x3000 + 7 * 4, 0x4000);
+    r.w(0x3404 + 7 * 16, 0x2000);  // YSEL = coefficient
+    r.w(0x3408 + 7 * 16, 0x7000);  // EWT, MRD, MWT
+    r.w(0x3408 + 8 * 16, 0x1100);  // EWT to effect 1
+    r.w(0x3404 + 9 * 16, 0x0040);  // IWT to MEMS[0], two steps after MRD
+    r.aica.sample_tick();
+    CHECK(r.aica.reg16(0x4580) == 0x0100);
+    CHECK(r.aica.reg16(0x4584) == 0x0180);
+    CHECK(ram[0x1002] == 0);
+    CHECK(ram[0x1003] == 0x30);
+    CHECK(r.aica.arm_reg_read(0x4404, 2) == 0x1000);
+}
+
 TEST_CASE("mixer: the CPUs and DSP share the DSP data registers") {
     Rig r;
     const auto read = [&](std::uint32_t offset, unsigned size = 2) {
@@ -374,6 +397,79 @@ TEST_CASE("aica: loading a checkpoint twice resumes the exact stream and timer p
     }
 }
 
+TEST_CASE("aica: local saves omit the attack cache and restore an attack in progress") {
+    using dream::Checkpoint;
+    using dream::aica::EnvelopeLayout;
+    Rig r;
+    r.square_wave(0x1000, 64, 12000);
+    r.program_channel(0x1000, 64);
+    r.w(0x10, 18);
+    r.w(0x14, 31 | (2 << 10));  // KRS 2
+    r.w(0x18, (15 << 11) | 512);  // OCT -1, FNS bit 9: effective rate 39
+    r.key_on();
+    for (int i = 0; i < 16; ++i) r.aica.sample_tick();
+
+    Checkpoint local, extended;
+    r.aica.capture(local);
+    r.aica.capture(extended, EnvelopeLayout::WithRate);
+    REQUIRE(local.image()->size() == 44249);
+    REQUIRE(extended.image()->size() == local.image()->size() + 64 * 4);
+    const auto play = [&] {
+        std::array<std::int16_t, 512> samples{};
+        for (auto& sample : samples) {
+            r.aica.sample_tick();
+            sample = r.aica.last_left;
+        }
+        return samples;
+    };
+    const auto expected = play();
+    REQUIRE(expected != decltype(expected){});
+    for (auto format : {EnvelopeLayout::Compact, EnvelopeLayout::WithRate}) {
+        r.w(0x10, 31);  // Leave a different reciprocal index in the live channel.
+        r.w(0x14, 31);
+        r.w(0x18, 0);
+        Checkpoint read(format == EnvelopeLayout::Compact ? local.image() : extended.image());
+        r.aica.capture(read, format);
+        read.restore();
+        Checkpoint saved, peer;
+        r.aica.capture(saved);
+        r.aica.capture(peer, EnvelopeLayout::WithRate);
+        CHECK(*saved.image() == *local.image());
+        CHECK(*peer.image() == *extended.image());
+        CHECK(play() == expected);
+    }
+}
+
+TEST_CASE("aica: probing a slot layout discards rejected restore actions and checks the tail") {
+    using dream::Checkpoint;
+    using dream::aica::EnvelopeLayout;
+    Rig r;
+    std::uint32_t prefix = 123, suffix = 456;
+    Checkpoint old;
+    old.keep(prefix);
+    r.aica.capture(old, EnvelopeLayout::WithRate);
+    old.keep(suffix);
+    prefix = suffix = 0;
+    bool applied = false;
+    Checkpoint read(old.image());
+    read.keep(prefix);
+    const auto bind = [&](EnvelopeLayout format) {
+        r.aica.capture(read, format);
+        read.keep(suffix);
+    };
+    REQUIRE_FALSE(read.try_read_tail([&] {
+        read.on_restore([&] { applied = true; });
+        bind(EnvelopeLayout::Compact);
+    }));
+    CHECK(prefix == 0);
+    CHECK(suffix == 0);
+    bind(EnvelopeLayout::WithRate);
+    read.restore();
+    CHECK_FALSE(applied);
+    CHECK(prefix == 123);
+    CHECK(suffix == 456);
+}
+
 TEST_CASE("mixer: identical inputs give identical output") {
     Rig a, b;
     for (Rig* r : {&a, &b}) {
@@ -442,4 +538,56 @@ TEST_CASE("mixer: music, effects and speech follow their samples across slot reu
     CHECK(mixer.dsp_state_read(0x4504, 2) != 0);
     play({100, 100, 100, 0});
     CHECK(mixer.dsp_state_read(0x4504, 2) == 0);
+}
+
+TEST_CASE("mixer: skip_output skips mixing and DSP while advancing channel state") {
+    Rig full, skipped;
+    for (Rig* r : {&full, &skipped}) {
+        r->square_wave(0x1000, 64, 8000);
+        r->program_channel(0x1000, 64);
+        // Enable a 2-step DSP programme whose step 1 writes into ARAM (mwt).
+        r->w(0x3400 + 2 * 4, 0x1000u);        // step 0: ewt
+        r->w(0x3400 + 7 * 4, 0x4000u);        // step 1: mwt
+        r->w(0x2804, 0);                      // RBP=0, RBL=0 (8192 words)
+        r->w(0x280C, 0);                      // MSLC 0
+        r->key_on();
+    }
+    // Seed ARAM word at (MDEC_CT=1) << 1 so a DSP write changes it.
+    std::uint8_t* skipped_aram = skipped.sys.memory.aram();
+    skipped_aram[2] = 0x5Au;
+    skipped_aram[3] = 0xA5u;
+    skipped.aica.mixer.set_skip_output(true);
+    CHECK(skipped.aica.mixer.skip_output());
+
+    for (int i = 0; i < 1000; ++i) {
+        full.aica.sample_tick();
+        skipped.aica.sample_tick();
+        REQUIRE(skipped.aica.last_left == 0);
+        REQUIRE(skipped.aica.last_right == 0);
+    }
+    CHECK(full.aica.mixer.nonzero_samples > 500);
+    CHECK(skipped.aica.mixer.nonzero_samples == 0);
+    CHECK(skipped.aica.mixer.samples == full.aica.mixer.samples);
+    CHECK(skipped.aica.mixer.active_channels() == full.aica.mixer.active_channels());
+    CHECK(skipped.aica.read(A::kRegBase + 0x2814, 2) == full.aica.read(A::kRegBase + 0x2814, 2));
+    CHECK(skipped.aica.read(A::kRegBase + 0x2810, 2) == full.aica.read(A::kRegBase + 0x2810, 2));
+    // DSP stayed untouched while skip_output was active, including ARAM and dirty state.
+    CHECK(skipped_aram[2] == 0x5Au);
+    CHECK(skipped_aram[3] == 0xA5u);
+    CHECK_FALSE(skipped.aica.mixer.dsp_running());
+
+    // Capturing from a skipped mixer into a playback mixer keeps the receiver's own policy.
+    Rig playback;
+    dream::Checkpoint save;
+    skipped.aica.mixer.capture(save);
+    dream::Checkpoint restore(save.image());
+    playback.aica.mixer.capture(restore);
+    restore.restore();
+    CHECK_FALSE(playback.aica.mixer.skip_output());
+
+    // Disabling skip_output compiles the pending DSP programme and resumes audio output.
+    skipped.aica.mixer.set_skip_output(false);
+    for (int i = 0; i < 200; ++i) skipped.aica.sample_tick();
+    CHECK(skipped.aica.mixer.dsp_running());
+    CHECK(skipped.aica.mixer.nonzero_samples > 0);
 }

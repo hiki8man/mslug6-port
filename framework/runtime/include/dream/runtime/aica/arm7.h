@@ -13,11 +13,12 @@ class Checkpoint;
 
 namespace dream::aica {
 
-// What the ARM7 sees: 2 MB of sound RAM mirrored through 0x007FFFFF and the AICA registers at
+// What the ARM7 sees: 8 MB of sound RAM through 0x007FFFFF and the AICA registers at
 // 0x00800000 (the block the SH-4 sees at 0x00700000 plus the ARM-only INTREQ registers).
 class ArmBus {
 public:
     virtual ~ArmBus() = default;
+    // The backing allocation stays valid for one Arm7::run, including during MMIO.
     virtual std::uint8_t* aram() noexcept = 0;
     virtual std::uint32_t arm_reg_read(std::uint32_t offset, unsigned size) = 0;  // offset < 0x8000
     virtual void arm_reg_write(std::uint32_t offset, std::uint32_t value, unsigned size) = 0;
@@ -108,10 +109,10 @@ public:
 
 private:
     template <typename T>
-    T read(std::uint32_t addr);
+    T read(const std::uint8_t* ram, std::uint32_t addr);
     template <typename T>
-    void write(std::uint32_t addr, T value);
-    std::uint32_t fetch(std::uint32_t addr);
+    void write(std::uint8_t* ram, std::uint32_t addr, T value);
+    static std::uint32_t fetch(const std::uint8_t* ram, std::uint32_t addr);
 
     void switch_mode(int mode, bool save_state);
     void update_cpsr();
@@ -120,7 +121,7 @@ private:
     void swi();
     void undefined();
     void fiq();
-    void step();
+    void step(std::uint8_t* ram);
 
     ArmBus& bus_;
     RegPair r_[RN_ARM_REG_COUNT]{};

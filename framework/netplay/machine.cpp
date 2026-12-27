@@ -243,6 +243,10 @@ void Machine::start(const Boot& args, std::span<const BootInput> prefix) {
         p.adapter.take_load();
     if (p.sink)
         p.sink->attach(p.machine.aica);
+    // Match audio is rendered independently on Playback's own Mixer from confirmed writes and
+    // wave pages; skip mixing and DSP on the simulation thread for forward, rollback replay and
+    // run-ahead previews alike (headless and windowed stay identical).
+    p.machine.aica.mixer.set_skip_output(true);
 }
 
 Inputs Machine::recorded(unsigned vf) const {

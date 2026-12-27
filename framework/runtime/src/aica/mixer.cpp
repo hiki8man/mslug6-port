@@ -4,9 +4,14 @@
 #include "dream/runtime/aica/mixer.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
+#if defined(_MSC_VER) && defined(_M_X64)
+#include <intrin.h>
+#endif
 
 #include "dream/runtime/checkpoint.h"
 #include "dream/runtime/mem/write_watch.h"
@@ -30,6 +35,88 @@ constexpr u32 kAramMask = 0x7FFFFFu;  // 8 MB: Naomi/Atomiswave AICA wave memory
 constexpr int kEgStepBits = 16;
 constexpr int kAegAttackShift = 16;
 constexpr u32 kRandFactor = 0x41c64e6du, kRandTerm = 0x3039u;
+
+struct AttackDiv {
+    u64 mult = 0;
+    u8 shift = 0;
+};
+
+constexpr AttackDiv make_attack_div(u32 d) noexcept {
+    if (d == 0)
+        return {0, 0};
+    if ((d & (d - 1)) == 0) {
+        const int k = std::countr_zero(d);
+        return {1ull << (64 - k), 0};
+    }
+    const u8 sh = static_cast<u8>(std::bit_width(d) - 1);
+    u64 rem = 1ull << sh;
+    u64 q = 0;
+    for (int i = 63; i >= 0; --i) {
+        const bool carry = (rem >> 63) != 0;
+        rem <<= 1;
+        if (carry || rem >= d) {
+            rem -= d;
+            q |= 1ull << i;
+        }
+    }
+    if (rem != 0)
+        ++q;
+    return {q, sh};
+}
+
+constexpr u64 mulhi_u64_constexpr(u64 a, u64 b) noexcept {
+    const u64 a0 = a & 0xFFFFFFFFull, a1 = a >> 32;
+    const u64 b0 = b & 0xFFFFFFFFull, b1 = b >> 32;
+    const u64 p00 = a0 * b0;
+    const u64 p01 = a0 * b1;
+    const u64 p10 = a1 * b0;
+    const u64 p11 = a1 * b1;
+    const u64 mid = (p00 >> 32) + (p01 & 0xFFFFFFFFull) + (p10 & 0xFFFFFFFFull);
+    return p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+}
+
+inline u64 mulhi_u64(u64 a, u64 b) noexcept {
+#if defined(_MSC_VER) && defined(_M_X64)
+    u64 hi = 0;
+    (void)_umul128(a, b, &hi);
+    return hi;
+#elif defined(__SIZEOF_INT128__)
+    return static_cast<u64>((static_cast<unsigned __int128>(a) * b) >> 64);
+#else
+    return mulhi_u64_constexpr(a, b);
+#endif
+}
+
+constexpr std::array<AttackDiv, 64> kAegAttackDiv = [] {
+    std::array<AttackDiv, 64> table{};
+    for (std::size_t i = 0; i < table.size(); ++i) table[i] = make_attack_div(kAegAttackSps[i]);
+    return table;
+}();
+
+constexpr bool verify_attack_div() noexcept {
+    constexpr u64 samples[] = {0ull,
+                               1ull,
+                               65535ull,
+                               65536ull,
+                               0x280ull << 32,
+                               0x3FFull << 32,
+                               0x7FFFFFFFull << 16};
+    for (std::size_t i = 0; i < 64; ++i) {
+        const u32 d = kAegAttackSps[i];
+        if (d == 0)
+            continue;
+        for (u64 n : samples) {
+            if ((mulhi_u64_constexpr(n, kAegAttackDiv[i].mult) >> kAegAttackDiv[i].shift) != n / d)
+                return false;
+        }
+        if ((mulhi_u64_constexpr(d - 1, kAegAttackDiv[i].mult) >> kAegAttackDiv[i].shift) != 0)
+            return false;
+        if ((mulhi_u64_constexpr(d, kAegAttackDiv[i].mult) >> kAegAttackDiv[i].shift) != 1)
+            return false;
+    }
+    return true;
+}
+static_assert(verify_attack_div(), "AEG attack reciprocal table mismatch");
 
 // 255 -> mute. Converts send levels (DISDL, IMXL, EFSDL) to TL-compatible attenuations.
 constexpr u32 kSendLevel[16] = {255,    14 << 3, 13 << 3, 12 << 3, 11 << 3, 10 << 3,
@@ -127,14 +214,8 @@ SampleType decode_adpcm(u32 sample, s32 prev, s32& quant) {
 // DSP float format (Audio Overload SDK)
 u16 dsp_pack(s32 val) {
     const int sign = (val >> 23) & 1;
-    u32 temp = (static_cast<u32>(val) ^ (static_cast<u32>(val) << 1)) & 0xFFFFFFu;
-    int exponent = 0;
-    for (int k = 0; k < 12; k++) {
-        if (temp & 0x800000u)
-            break;
-        temp <<= 1;
-        exponent += 1;
-    }
+    const u32 temp = (static_cast<u32>(val) ^ (static_cast<u32>(val) << 1)) & 0xFFFFFFu;
+    const int exponent = std::min(12, std::countl_zero(temp) - 8);
     u32 uval = static_cast<u32>(val);
     if (exponent < 12)
         uval <<= exponent;
@@ -200,6 +281,8 @@ struct Mixer::Channel {
         s32 value() const noexcept { return val >> kEgStepBits; }
         void set(u32 v) noexcept { val = static_cast<s32>(v << kEgStepBits); }
     } AEG;
+    static_assert(sizeof(AEG) == 28 && std::has_unique_object_representations_v<decltype(AEG)>);
+    u8 attack_eff_rate = 0;  // Reciprocal table index derived from AR/KRS/OCT/FNS.
     struct {
         u32 value = 0;
         EgState state = kAttack;
@@ -447,10 +530,9 @@ struct Mixer::Channel {
         switch (AEG.state) {
             case kAttack:
                 if (AEG.AttackRate != 0) {
-                    AEG.val -= static_cast<s32>(
-                        ((static_cast<u64>(static_cast<u32>(AEG.val)) << kAegAttackShift) /
-                         AEG.AttackRate) +
-                        1);
+                    const AttackDiv& dv = kAegAttackDiv[attack_eff_rate];
+                    const u64 num = static_cast<u64>(static_cast<u32>(AEG.val)) << kAegAttackShift;
+                    AEG.val -= static_cast<s32>((mulhi_u64(num, dv.mult) >> dv.shift) + 1);
                     if (AEG.value() <= 0) {
                         if (!ccd->LPSLNK)
                             set_aeg_state(kDecay1);
@@ -589,6 +671,16 @@ struct Mixer::Channel {
         }
         return true;
     }
+    void step_state_only() {
+        if (!enabled)
+            return;
+        aeg_step();
+        if (enabled) {
+            feg_step();
+            (this->*step_stream)();
+            lfo.step_lfo();
+        }
+    }
     void step_mix(SampleType& mixl, SampleType& mixr) {
         SampleType oLeft, oRight, oDsp;
         step_channel(oLeft, oRight, oDsp);
@@ -673,7 +765,8 @@ struct Mixer::Channel {
         return std::min(effrate, 0x3fu);
     }
     void update_aeg() {
-        AEG.AttackRate = kAegAttackSps[eg_eff_rate(ccd->AR)];
+        attack_eff_rate = static_cast<u8>(eg_eff_rate(ccd->AR));
+        AEG.AttackRate = kAegAttackSps[attack_eff_rate];
         AEG.Decay1Rate = kAegDsrSps[eg_eff_rate(ccd->D1R)];
         AEG.Decay2Value = ccd->DL << 5;
         AEG.Decay2Rate = kAegDsrSps[eg_eff_rate(ccd->D2R)];
@@ -825,20 +918,53 @@ struct Mixer::Channel {
     }
 };
 
+struct Mixer::DspOp {
+    bool all_zero = true;
+    bool twt = false;
+    bool xsel = false;
+    bool iwt = false;
+    bool ewt = false;
+    bool adrl = false;
+    bool frcl = false;
+    bool yrl = false;
+    bool negb = false;
+    bool zero = false;
+    bool bsel = false;
+    bool mwt = false;
+    bool mrd = false;
+    bool table = false;
+    bool adreb = false;
+    bool nxadr = false;
+    u8 tra = 0;
+    u8 twa = 0;
+    u8 ysel = 0;
+    u8 ira = 0;
+    u8 iwa = 0;
+    u8 shift = 0;
+    u8 ewa = 0;
+    u8 masa = 0;
+};
+
 // ---- Mixer -------------------------------------------------------------------------------------
 
 Mixer::Mixer(std::uint8_t* regs, std::uint8_t* aram) noexcept
-    : regs_(regs), aram_(aram), chans_(nullptr) {
+    : regs_(regs), aram_(aram), chans_(nullptr), dsp_ops_(nullptr) {
     chans_ = new Channel[64];
+    dsp_ops_ = new DspOp[128]{};
     reset();
 }
 
-void Mixer::capture(Checkpoint& slot) {
+void Mixer::capture(Checkpoint& slot, EnvelopeLayout layout) {
     slot.keep(active_mask_, dsp_);
     for (int i = 0; i < 64; ++i) {
         auto& c = chans_[i];
         slot.keep(c.SA, c.CA, c.step, c.update_rate, c.s0, c.s1, c.loop, c.adpcm, c.noise_state);
-        slot.keep(c.VolMix.DLAtt, c.VolMix.DRAtt, c.VolMix.DSPAtt, c.AEG, c.FEG, c.enabled);
+        slot.keep(c.VolMix.DLAtt, c.VolMix.DRAtt, c.VolMix.DSPAtt, c.AEG);
+        // Core 4 hashes the index and three zero bytes. On input ignore the cache
+        // and any host padding from early builds, never use it to index a table.
+        if (layout == EnvelopeLayout::WithRate)
+            slot.value(std::array<u8, 4>{c.attack_eff_rate, 0, 0, 0});
+        slot.keep(c.FEG, c.enabled);
         auto& l = c.lfo;
         slot.keep(l.counter, l.start_value, l.state, l.alfo, l.alfo_shft, l.plfo_step, l.alfoType,
                   l.plfoType);
@@ -848,6 +974,7 @@ void Mixer::capture(Checkpoint& slot) {
         dsp_end_ = -1;
         for (int i = 0; i < 64; ++i) {
             auto& c = chans_[i];
+            c.attack_eff_rate = static_cast<u8>(c.eg_eff_rate(c.ccd->AR));
             c.group = sources_.group_for(c.SA);
             c.update_stream_step();
             c.update_dsp_mix();
@@ -863,6 +990,8 @@ void Mixer::channels_init() {
 void Mixer::channels_free() {
     delete[] chans_;
     chans_ = nullptr;
+    delete[] dsp_ops_;
+    dsp_ops_ = nullptr;
 }
 
 Mixer::~Mixer() {
@@ -982,14 +1111,45 @@ unsigned Mixer::active_channels() const noexcept {
 void Mixer::dsp_step() {
     DspData* dsp = reinterpret_cast<DspData*>(regs_ + 0x3000);
     if (dsp_.dirty || dsp_end_ < 0) {
-        // Even an all-zero instruction writes ACC. Only the zero tail has no later
-        // consumer, and the ring counter must still advance after the last step.
+        // Only the zero tail has no ACC consumer. Keep original step indices for
+        // COEF, odd-step RAM accesses and delayed reads.
         dsp_end_ = 128;
         while (dsp_end_) {
             const auto* p = dsp->MPRO + 4 * (dsp_end_ - 1);
             if (p[0] | p[1] | p[2] | p[3])
                 break;
             --dsp_end_;
+        }
+        for (int step = 0; step < dsp_end_; ++step) {
+            const u32* IPtr = dsp->MPRO + step * 4;
+            DspOp op{};
+            if ((IPtr[0] | IPtr[1] | IPtr[2] | IPtr[3]) != 0) {
+                op.all_zero = false;
+                op.tra = static_cast<u8>((IPtr[0] >> 9) & 0x7Fu);
+                op.twt = (IPtr[0] & 0x100u) != 0;
+                op.twa = static_cast<u8>((IPtr[0] >> 1) & 0x7Fu);
+                op.xsel = (IPtr[1] & 0x8000u) != 0;
+                op.ysel = static_cast<u8>((IPtr[1] >> 13) & 3u);
+                op.ira = static_cast<u8>((IPtr[1] >> 7) & 0x3Fu);
+                op.iwt = (IPtr[1] & 0x40u) != 0;
+                op.iwa = static_cast<u8>((IPtr[1] >> 1) & 0x1Fu);
+                op.ewt = (IPtr[2] & 0x1000u) != 0;
+                op.ewa = static_cast<u8>((IPtr[2] >> 8) & 0x0Fu);
+                op.adrl = (IPtr[2] & 0x80u) != 0;
+                op.frcl = (IPtr[2] & 0x40u) != 0;
+                op.shift = static_cast<u8>((IPtr[2] >> 4) & 3u);
+                op.yrl = (IPtr[2] & 8u) != 0;
+                op.negb = (IPtr[2] & 4u) != 0;
+                op.zero = (IPtr[2] & 2u) != 0;
+                op.bsel = (IPtr[2] & 1u) != 0;
+                op.mwt = (IPtr[2] & 0x4000u) != 0;
+                op.mrd = (IPtr[2] & 0x2000u) != 0;
+                op.table = (IPtr[2] & 0x8000u) != 0;
+                op.masa = static_cast<u8>((IPtr[3] >> 9) & 0x3Fu);
+                op.adreb = (IPtr[3] & 0x100u) != 0;
+                op.nxadr = (IPtr[3] & 0x80u) != 0;
+            }
+            dsp_ops_[step] = op;
         }
         dsp_.dirty = false;
         dsp_.stopped = (dsp_end_ == 0);
@@ -1002,114 +1162,87 @@ void Mixer::dsp_step() {
     u32 ADRS_REG = 0;
     DspState& st = dsp_;
     for (int step = 0; step < dsp_end_; ++step) {
-        const u32* IPtr = dsp->MPRO + step * 4;
-        if (IPtr[0] == 0 && IPtr[1] == 0 && IPtr[2] == 0 && IPtr[3] == 0) {
+        const DspOp& op = dsp_ops_[step];
+        if (op.all_zero) {
+            // Even an all-zero instruction replaces ACC for the next step.
             X = st.TEMP[st.MDEC_CT & 0x7F];
             Y = FRC_REG;
             ACC = static_cast<s32>((static_cast<s64>(X) * Y) >> 12) + X;
             continue;
         }
-        const u32 TRA = (IPtr[0] >> 9) & 0x7F;
-        const bool TWT = IPtr[0] & 0x100;
-        const bool XSEL = IPtr[1] & 0x8000;
-        const u32 YSEL = (IPtr[1] >> 13) & 3;
-        const u32 IRA = (IPtr[1] >> 7) & 0x3F;
-        const bool IWT = IPtr[1] & 0x40;
-        const bool EWT = IPtr[2] & 0x1000;
-        const bool ADRL = IPtr[2] & 0x80;
-        const bool FRCL = IPtr[2] & 0x40;
-        const u32 SHIFT = (IPtr[2] >> 4) & 3;
-        const bool YRL = IPtr[2] & 8;
-        const bool NEGB = IPtr[2] & 4;
-        const bool ZERO = IPtr[2] & 2;
-        const bool BSEL = IPtr[2] & 1;
-        const u32 COEF = static_cast<u32>(step);
-        if (IRA <= 0x1f)
-            INPUTS = st.MEMS[IRA];
-        else if (IRA <= 0x2F)
-            INPUTS = st.MIXS[IRA - 0x20] << 4;  // MIXS is 20 bits
-        else if (IRA <= 0x31)
-            INPUTS = static_cast<s32>(dsp->EXTS[IRA - 0x30]) << 8;  // EXTS is 16 bits
+        if (op.ira <= 0x1f)
+            INPUTS = st.MEMS[op.ira];
+        else if (op.ira <= 0x2F)
+            INPUTS = st.MIXS[op.ira - 0x20] << 4;  // MIXS is 20 bits
+        else if (op.ira <= 0x31)
+            INPUTS = static_cast<s32>(dsp->EXTS[op.ira - 0x30]) << 8;  // EXTS is 16 bits
         else
             INPUTS = 0;
-        if (IWT) {
-            const u32 IWA = (IPtr[1] >> 1) & 0x1F;
-            st.MEMS[IWA] = MEMVAL[step & 3];
-        }
-        if (!ZERO) {
-            B = BSEL ? ACC : st.TEMP[(TRA + st.MDEC_CT) & 0x7F];
-            if (NEGB)
+        if (op.iwt)
+            st.MEMS[op.iwa] = MEMVAL[step & 3];
+        if (!op.zero) {
+            B = op.bsel ? ACC : st.TEMP[(op.tra + st.MDEC_CT) & 0x7F];
+            if (op.negb)
                 B = -B;
         } else {
             B = 0;
         }
-        X = XSEL ? INPUTS : st.TEMP[(TRA + st.MDEC_CT) & 0x7F];
-        if (YSEL == 0)
+        X = op.xsel ? INPUTS : st.TEMP[(op.tra + st.MDEC_CT) & 0x7F];
+        if (op.ysel == 0)
             Y = FRC_REG;
-        else if (YSEL == 1)
-            Y = static_cast<s32>(static_cast<s16>(dsp->COEF[COEF])) >> 3;
-        else if (YSEL == 2)
+        else if (op.ysel == 1)
+            Y = static_cast<s32>(static_cast<s16>(dsp->COEF[step])) >> 3;
+        else if (op.ysel == 2)
             Y = Y_REG >> 11;
         else
             Y = (Y_REG >> 4) & 0x0FFF;
-        if (YRL)
+        if (op.yrl)
             Y_REG = INPUTS;
         // One-step delay at the adder output: the shifter sees the previous ACC.
-        SHIFTED = (SHIFT == 0 || SHIFT == 3) ? ACC : ACC << 1;
-        if (SHIFT < 2)
+        SHIFTED = (op.shift == 0 || op.shift == 3) ? ACC : ACC << 1;
+        if (op.shift < 2)
             SHIFTED = std::min(std::max(SHIFTED, -0x00800000), 0x007FFFFF);
         ACC = static_cast<s32>((static_cast<s64>(X) * Y) >> 12) + B;
-        if (TWT) {
-            const u32 TWA = (IPtr[0] >> 1) & 0x7F;
-            st.TEMP[(TWA + st.MDEC_CT) & 0x7F] = SHIFTED;
-        }
-        if (FRCL)
-            FRC_REG = SHIFT == 3 ? (SHIFTED & 0x0FFF) : (SHIFTED >> 11);
-        if (step & 1) {
-            const bool MWT = IPtr[2] & 0x4000;
-            const bool MRD = IPtr[2] & 0x2000;
-            if (MRD || MWT) {
-                const bool TABLE = IPtr[2] & 0x8000;
-                const u32 MASA = (IPtr[3] >> 9) & 0x3f;
-                const bool ADREB = IPtr[3] & 0x100;
-                const bool NXADR = IPtr[3] & 0x80;
-                u32 ADDR = dsp->MADRS[MASA];
-                if (ADREB)
-                    ADDR += ADRS_REG & 0x0FFF;
-                if (NXADR)
-                    ADDR++;
-                if (!TABLE) {
-                    ADDR += st.MDEC_CT;
-                    ADDR &= st.RBL;
-                } else {
-                    ADDR &= 0xFFFF;
-                }
-                ADDR <<= 1;
-                ADDR += st.RBP;
-                if (MRD) {
-                    u16 w;
-                    std::memcpy(&w, aram_ + (ADDR & kAramMask & ~1u), 2);
-                    MEMVAL[(step + 2) & 3] = dsp_unpack(w);
-                }
-                if (MWT) {
-                    const u16 w = dsp_pack(SHIFTED);
-                    const auto off = ADDR & kAramMask & ~1u;
-                    mem::WriteWatch::before(mem::Bank::Aram, aram_, off, 2);
-                    std::memcpy(aram_ + off, &w, 2);
-                }
+        if (op.twt)
+            st.TEMP[(op.twa + st.MDEC_CT) & 0x7F] = SHIFTED;
+        if (op.frcl)
+            FRC_REG = op.shift == 3 ? (SHIFTED & 0x0FFF) : (SHIFTED >> 11);
+        if ((step & 1) && (op.mrd || op.mwt)) {
+            u32 ADDR = dsp->MADRS[op.masa];
+            if (op.adreb)
+                ADDR += ADRS_REG & 0x0FFF;
+            if (op.nxadr)
+                ADDR++;
+            if (!op.table) {
+                ADDR += st.MDEC_CT;
+                ADDR &= st.RBL;
+            } else {
+                ADDR &= 0xFFFF;
+            }
+            ADDR <<= 1;
+            ADDR += st.RBP;
+            if (op.mrd) {
+                u16 w;
+                std::memcpy(&w, aram_ + (ADDR & kAramMask & ~1u), 2);
+                MEMVAL[(step + 2) & 3] = dsp_unpack(w);
+            }
+            if (op.mwt) {
+                const u16 w = dsp_pack(SHIFTED);
+                const auto off = ADDR & kAramMask & ~1u;
+                mem::WriteWatch::before(mem::Bank::Aram, aram_, off, 2);
+                std::memcpy(aram_ + off, &w, 2);
             }
         }
-        if (ADRL)
+        if (op.adrl)
             ADRS_REG =
-                SHIFT == 3 ? static_cast<u32>(SHIFTED >> 12) : static_cast<u32>(INPUTS >> 16);
-        if (EWT) {
-            const u32 EWA = (IPtr[2] >> 8) & 0x0F;
+                op.shift == 3 ? static_cast<u32>(SHIFTED >> 12) : static_cast<u32>(INPUTS >> 16);
+        if (op.ewt) {
             // MAME's aicadsp.cpp accumulates into the effect register (EFREG[EWA] += SHIFTED >> 8)
             // after clearing the bank at the top of every sample. Overwriting instead of adding
             // drops the first contribution whenever a program writes the same register twice in
             // one pass, which is how an effect program builds its output.
-            dsp->EFREG[EWA] = static_cast<u32>(static_cast<s32>(dsp->EFREG[EWA]) +
-                                               static_cast<s32>(SHIFTED >> 8));
+            dsp->EFREG[op.ewa] = static_cast<u32>(static_cast<s32>(dsp->EFREG[op.ewa]) +
+                                                  static_cast<s32>(SHIFTED >> 8));
         }
     }
     --st.MDEC_CT;
@@ -1128,6 +1261,17 @@ void Mixer::set_output_levels(AudioLevels levels, const AudioSources& sources) n
 
 void Mixer::sample(std::int16_t& left, std::int16_t& right) {
     ++samples;
+    if (skip_output_) {
+        std::uint64_t mask = active_mask_;
+        while (mask != 0) {
+            const unsigned i = static_cast<unsigned>(std::countr_zero(mask));
+            mask &= mask - 1;
+            chans_[i].step_state_only();
+        }
+        left = 0;
+        right = 0;
+        return;
+    }
     // Slew by one percentage point per sample (at most 2.3 ms at 44.1 kHz).
     if (levels_ != target_) {
         const auto approach = [](int& value, int target) {

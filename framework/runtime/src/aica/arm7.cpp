@@ -47,11 +47,11 @@ void Arm7::capture(Checkpoint& slot) {
 }
 
 template <typename T>
-T Arm7::read(std::uint32_t addr) {
+T Arm7::read(const std::uint8_t* ram, std::uint32_t addr) {
     addr &= 0x00FFFFFFu;
     if (addr < 0x800000u) {
         T v;
-        std::memcpy(&v, bus_.aram() + (addr & (kAramMask - (sizeof(T) - 1))), sizeof(T));
+        std::memcpy(&v, ram + (addr & (kAramMask - (sizeof(T) - 1))), sizeof(T));
         if (sizeof(T) == 4 && (addr & 3u)) {  // unaligned word loads rotate, as on the ARM7
             const unsigned sf = (addr & 3u) * 8;
             const std::uint32_t w = static_cast<std::uint32_t>(v);
@@ -63,20 +63,20 @@ T Arm7::read(std::uint32_t addr) {
 }
 
 template <typename T>
-void Arm7::write(std::uint32_t addr, T value) {
+void Arm7::write(std::uint8_t* ram, std::uint32_t addr, T value) {
     addr &= 0x00FFFFFFu;
     if (addr < 0x800000u) {
         const auto off = addr & (kAramMask - (sizeof(T) - 1));
-        mem::WriteWatch::before(mem::Bank::Aram, bus_.aram(), off, sizeof(T));
-        std::memcpy(bus_.aram() + off, &value, sizeof(T));
+        mem::WriteWatch::before(mem::Bank::Aram, ram, off, sizeof(T));
+        std::memcpy(ram + off, &value, sizeof(T));
         return;
     }
     bus_.arm_reg_write(addr & 0x7FFFu, static_cast<std::uint32_t>(value), sizeof(T));
 }
 
-std::uint32_t Arm7::fetch(std::uint32_t addr) {
+std::uint32_t Arm7::fetch(const std::uint8_t* ram, std::uint32_t addr) {
     std::uint32_t v;
-    std::memcpy(&v, bus_.aram() + (addr & kAramMask & ~3u), 4);
+    std::memcpy(&v, ram + (addr & kAramMask & ~3u), 4);
     return v;
 }
 
@@ -321,18 +321,35 @@ void Arm7::run(int cycles) {
         return;
     static Watch watch;
     ticks_ -= cycles;
+    if (ticks_ >= 0)
+        return;
+    // Cache only the address. Fetches still see writes made earlier in this slice.
+    auto* const ram = bus_.aram();
     while (ticks_ < 0 && enabled_) {
         if (r_[INTR_PEND].I)
             fiq();
-        if (r_[R15_ARM_NEXT].I == watch.pc && watch.left > 0) {
+        const std::uint32_t prev_pc = r_[R15_ARM_NEXT].I;
+        const bool watched = prev_pc == watch.pc && watch.left > 0;
+        if (watched) {
             --watch.left;
             std::fprintf(stderr, "arm7 @%08x:", watch.pc);
             for (int i = 0; i < 15; ++i) std::fprintf(stderr, " r%d=%08x", i, r_[i].I);
             std::fprintf(stderr, " mode=%02x\n", mode_);
         }
-        r_[15].I = r_[R15_ARM_NEXT].I + 8;
+        r_[15].I = prev_pc + 8;
+        const int before_ticks = ticks_;
         ++instructions;
-        step();
+        step(ram);
+        if (!watched && !r_[INTR_PEND].I && ticks_ < 0 && r_[R15_ARM_NEXT].I == prev_pc &&
+            fetch(ram, prev_pc) == 0xEAFFFFFEu) {
+            const int step_cost = ticks_ - before_ticks;
+            if (step_cost > 0) {
+                const int skip = (-ticks_ + step_cost - 1) / step_cost;
+                ticks_ += skip * step_cost;
+                instructions += static_cast<std::uint64_t>(skip);
+                break;
+            }
+        }
     }
 }
 
@@ -366,21 +383,21 @@ void Arm7::run(int cycles) {
 #define CPUUndefinedException() undefined()
 #define CPUUpdateFlags() update_flags()
 #define CPUUpdateCPSR() update_cpsr()
-#define CPUReadMemoryQuick(a) fetch(a)
-#define CPUReadMemory(a) read<u32>(a)
-#define CPUReadHalfWord(a) read<u16>(a)
-#define CPUReadHalfWordSigned(a) static_cast<s16>(read<u16>(a))
-#define CPUReadByte(a) read<u8>(a)
-#define CPUWriteMemory(a, v) write<u32>((a), (v))
-#define CPUWriteHalfWord(a, v) write<u16>((a), static_cast<u16>(v))
-#define CPUWriteByte(a, v) write<u8>((a), static_cast<u8>(v))
+#define CPUReadMemoryQuick(a) fetch(ram, (a))
+#define CPUReadMemory(a) read<u32>(ram, (a))
+#define CPUReadHalfWord(a) read<u16>(ram, (a))
+#define CPUReadHalfWordSigned(a) static_cast<s16>(read<u16>(ram, (a)))
+#define CPUReadByte(a) read<u8>(ram, (a))
+#define CPUWriteMemory(a, v) write<u32>(ram, (a), (v))
+#define CPUWriteHalfWord(a, v) write<u16>(ram, (a), static_cast<u16>(v))
+#define CPUWriteByte(a, v) write<u8>(ram, (a), static_cast<u8>(v))
 #define CPUUpdateTicksAccessSeq32(a) 1
 #define CPUUpdateTicksAccess32(a) 1
 #define CPUUpdateTicksAccess16(a) 1
 #define cpuBitsSet kBitsSet.t
 #define verify(x) ((void)0)
 
-void Arm7::step() {
+void Arm7::step(std::uint8_t* ram) {
     int& clockTicks = ticks_;
 #include "arm7_ops.inc"
 }
