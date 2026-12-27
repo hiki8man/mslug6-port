@@ -75,7 +75,8 @@ public:
               System& sys) override {
         if (!video_ || words.size() <= 8 || (regs[0x060 / 4] & 0x01000000u))
             return;
-        pictures.stage(snapshots_.draw(sys, regs, words, patches_));
+        pictures.stage(
+            snapshots_.draw(sys, regs, words, patches_, pictures.take_stream()));
     }
     void publish(bool preview) override {
         if (video_)

@@ -2,6 +2,7 @@
 
 #include <array>
 #include <utility>
+#include <vector>
 
 #include "boot/video/video_queue.h"
 #include "netplay/history.h"
@@ -30,6 +31,12 @@ public:
         }
         frame_ = n;
         preview_ = preview;
+    }
+
+    std::vector<std::uint32_t> take_stream() noexcept {
+        if (!staged_[preview_].draw.stream.empty())
+            return std::exchange(staged_[preview_].draw.stream, {});
+        return std::exchange(spare_stream_, {});
     }
 
     void stage(boot::VideoRender job) {
@@ -74,6 +81,9 @@ public:
             ++repeats;
         }
         for (auto& slot : staged_) {
+            if (slot.draw.stream.capacity() > spare_stream_.capacity())
+                spare_stream_ = std::move(slot.draw.stream);
+            slot.draw.stream.clear();
             slot.frame = -1;
             slot.draw.state.pages.reset();
         }
@@ -93,6 +103,7 @@ private:
         int frame = -1;
     };
     std::array<Picture, 2> staged_;
+    std::vector<std::uint32_t> spare_stream_;
     boot::VideoState scanout_;
     std::uint64_t clock_frame_ = 0, clock_cycles_ = 0;
     bool preview_ = false, corrected_ = false;

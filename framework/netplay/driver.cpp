@@ -191,6 +191,8 @@ void Driver::process(GekkoGameEvent* const* events, int count) {
                     if (++ahead > 3)
                         throw std::logic_error("runahead limit exceeded");
                     if (!blocked) {
+                        // A later VBlank can hold the previous image. Let the sink keep the
+                        // last actual draw until the whole preview is accepted or discarded.
                         const auto preview_output = machine_.advance(adv.frame, keys, true);
                         note_output(preview_output);
                         blocked = preview_output.load != Load::None;

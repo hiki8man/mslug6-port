@@ -62,6 +62,44 @@ struct VideoTest {
     }
 };
 
+TEST_CASE("LAN RA0 through RA3 publish the last draw even when the final VBlank is idle") {
+    for (int interval : {1, 2}) {
+        for (int ra = 0; ra <= 3; ++ra) {
+            CAPTURE(interval);
+            CAPTURE(ra);
+            VideoTest t;
+            int previous = -1;
+            for (int real = 100; real < 118; ++real) {
+                CAPTURE(real);
+                for (int step = real; step <= real + ra; ++step) {
+                    const bool preview = step != real;
+                    if (step % interval == 0)
+                        t.stage(step, preview, static_cast<unsigned>(step));
+                    else
+                        t.video.begin(step, preview);
+                    t.video.vblank(static_cast<std::uint64_t>(step), 0);
+                }
+                t.video.publish(ra != 0, t.queue);
+                // With draws every other VBlank, RA3 must show 102, 104, 104, 106, ...
+                // The repeated image still uses the real scan-out clock.
+                const int last = (real + ra) / interval * interval;
+                REQUIRE(t.queue.take_or_timeout(t.work, 0) == VideoQueue::TakeStatus::Work);
+                if (last == previous) {
+                    const auto& held = std::get<boot::VideoState>(t.work);
+                    CHECK(held.regs[0x050 / 4] == static_cast<unsigned>(last));
+                    CHECK(held.frame == static_cast<std::uint64_t>(real));
+                } else {
+                    const auto& draw = std::get<VideoRender>(t.work);
+                    CHECK(draw.address == static_cast<unsigned>(last));
+                    CHECK(draw.state.frame == static_cast<std::uint64_t>(real));
+                }
+                CHECK(t.queue.take_or_timeout(t.work, 0) == VideoQueue::TakeStatus::Timeout);
+                previous = last;
+            }
+        }
+    }
+}
+
 TEST_CASE_FIXTURE(VideoTest, "LAN presents held pictures at the real VBlank cadence") {
     constexpr std::uint64_t period = 3'333'333;
     stage(4, false, 10);
@@ -164,6 +202,41 @@ TEST_CASE_FIXTURE(VideoTest, "LAN video drops a blocked preview and superseded c
     video.begin(7, false);
     video.publish(true, queue);
     expect(50);
+}
+
+TEST_CASE_FIXTURE(VideoTest, "LAN video recycles overwritten and unused stream buffers") {
+    video.begin(1, false);
+    VideoRender first;
+    first.address = 10;
+    first.stream.reserve(128);
+    first.stream.assign(64, 1u);
+    const auto* real_ptr = first.stream.data();
+    video.stage(std::move(first));
+
+    // Re-staging the same branch reuses the overwritten vector's allocation.
+    video.begin(2, false);
+    auto reused = video.take_stream();
+    CHECK(reused.data() == real_ptr);
+    CHECK(reused.capacity() >= 128);
+    reused.assign(64, 2u);
+    VideoRender second;
+    second.address = 20;
+    second.stream = std::move(reused);
+    video.stage(std::move(second));
+
+    // Publishing the preview leaves the real slot's buffer in the spare pool.
+    video.begin(3, true);
+    VideoRender spec;
+    spec.address = 30;
+    spec.stream.assign(32, 3u);
+    video.stage(std::move(spec));
+    video.publish(true, queue);
+    expect(30);
+
+    video.begin(3, false);
+    auto recycled = video.take_stream();
+    CHECK(recycled.data() == real_ptr);
+    CHECK(recycled.capacity() >= 128);
 }
 
 }  // namespace
