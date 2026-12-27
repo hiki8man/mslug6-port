@@ -1,0 +1,10 @@
+if(NOT EXTERNAL)
+  # Detect a stale or changed RC input before publishing the build stamp.
+  file(READ "${DIR}/aot/aw_cache.sha256" _expected)
+  file(SHA256 "${DIR}/aot/core.aot" _core)
+  if(NOT _core STREQUAL _expected)
+    message(FATAL_ERROR "aot/core.aot differs from its generated manifest. Regenerate the program and relink framework.dll.")
+  endif()
+endif()
+file(SHA256 "${DIR}/framework.dll" _dll)
+file(WRITE "${DIR}/framework.sha256" "${_dll}  framework.dll\n")

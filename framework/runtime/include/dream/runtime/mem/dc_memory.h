@@ -157,7 +157,7 @@ public:
     void invalidate_audio_pages() noexcept { pending_audio_.set(); }
     void invalidate_audio_page(unsigned offset) { pending_audio_.set(offset / kAudioPage); }
     AudioPages take_audio_pages() noexcept {
-        auto* log = WriteWatch::active;
+        auto* log = WriteWatch::current();
         constexpr auto bank = static_cast<unsigned>(Bank::Aram);
         if (log && log->ranges[bank].base == aram() && log->ranges[bank].size == kAramSize) {
             const auto* seen = log->ranges[bank].seen;

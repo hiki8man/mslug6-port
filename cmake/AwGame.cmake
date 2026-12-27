@@ -12,7 +12,11 @@ function(aw_add_game)
   if(NOT G_PARTS MATCHES "^[1-9][0-9]*$")
     message(FATAL_ERROR "PARTS must be positive")
   endif()
-  find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
+  if(AW_MINGW_BUILD)
+    find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+  else()
+    find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
+  endif()
   set(_tools "${DREAM_ROOT}/tools")
   set(_config "${CMAKE_CURRENT_SOURCE_DIR}/game.toml")
   set(_manifest "${CMAKE_CURRENT_SOURCE_DIR}/cartridge.toml")
@@ -26,8 +30,10 @@ function(aw_add_game)
 
   # Compile every handwritten adapter even on CI, where no dump is available.
   set(_entry main.cpp)
-  if(DREAM_NETPLAY)
+  if(DREAM_NETPLAY OR AW_FRAMEWORK_DLL)
     set(_entry "")
+  endif()
+  if(DREAM_NETPLAY)
     if(NOT G_NETPLAY_ENTRY)
       if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/netplay/main.cpp")
         set(G_NETPLAY_ENTRY netplay/main.cpp)
@@ -48,11 +54,11 @@ function(aw_add_game)
     target_compile_definitions(aw_lan_entry PRIVATE AW_NETPLAY_DRIVER=1)
     target_link_libraries(aw_lan_entry PRIVATE aw_game_support)
     dream_target_defaults(aw_lan_entry)
-    if(DREAM_RENDERER)
-      add_library(aw_boot_entry OBJECT main.cpp)
-      target_link_libraries(aw_boot_entry PRIVATE aw_game_support)
-      dream_target_defaults(aw_boot_entry)
-    endif()
+  endif()
+  if((DREAM_NETPLAY AND DREAM_RENDERER) OR (AW_FRAMEWORK_DLL AND NOT DREAM_NETPLAY))
+    add_library(aw_boot_entry OBJECT main.cpp)
+    target_link_libraries(aw_boot_entry PRIVATE aw_game_support)
+    dream_target_defaults(aw_boot_entry)
   endif()
 
   set(_payload "${DREAM_ROOT}/local/extracted/${AW_GAME_ID}_payload.bin")
@@ -113,26 +119,37 @@ function(aw_add_game)
 
   set(_target "${AW_GAME_ID}_boot")
   set(_executables "")
-  if(DREAM_NETPLAY)
-    # Bind both entry points to the prepared SH-4 program. File paths and
-    # host linker timestamps are deliberately absent from the handshake.
+  if(DREAM_NETPLAY OR AW_FRAMEWORK_DLL)
+    # The prebuilt identity and network handshake refer to the same program.
+    # File paths and host linker timestamps are deliberately excluded.
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_payload}")
     execute_process(
       COMMAND "${Python3_EXECUTABLE}" -B -c
         "import pathlib,sys,zlib; print(zlib.crc32(pathlib.Path(sys.argv[1]).read_bytes()))"
         "${_payload}"
       OUTPUT_VARIABLE _payload_crc OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-    target_compile_definitions(aw_game_support PUBLIC AW_NETPLAY_PAYLOAD_CRC32=${_payload_crc}u)
-    target_compile_definitions(dream_netplay_headless PRIVATE AW_NETPLAY_PAYLOAD_CRC32=${_payload_crc}u)
+    if(DREAM_NETPLAY)
+      target_compile_definitions(aw_game_support PUBLIC AW_NETPLAY_PAYLOAD_CRC32=${_payload_crc}u)
+      target_compile_definitions(dream_netplay_headless PRIVATE AW_NETPLAY_PAYLOAD_CRC32=${_payload_crc}u)
+    endif()
     add_library(aw_translated OBJECT ${_units})
     target_link_libraries(aw_translated PRIVATE aw_game_support)
     dream_target_defaults(aw_translated)
+    if(AW_EXTERNAL_AOT)
+      target_compile_definitions(aw_translated PRIVATE AW_AOT_CLIENT=1)
+    endif()
+    set(_driver "${AW_GAME_ID}_lan")
+  endif()
+  if(AW_FRAMEWORK_DLL)
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/AwFramework.cmake")
+    list(LENGTH _units _unit_count)
+    aw_add_framework(${_target} ${_driver} ${_unit_count})
+  elseif(DREAM_NETPLAY)
+    add_executable(${_driver} $<TARGET_OBJECTS:aw_lan_entry>)
     # Keep both MSVC link lines short. Long Ninja response files can
     # misdecode non-ASCII paths to the Win7 thunk and graphics import libs.
     # Keep all dispatch tables, including units referenced by registration only.
     add_library(aw_program STATIC $<TARGET_OBJECTS:aw_translated>)
-    set(_driver "${AW_GAME_ID}_lan")
-    add_executable(${_driver} $<TARGET_OBJECTS:aw_lan_entry>)
     list(APPEND _executables ${_driver})
     if(DREAM_RENDERER)
       add_executable(${_target} $<TARGET_OBJECTS:aw_boot_entry>)
@@ -148,18 +165,26 @@ function(aw_add_game)
       target_link_libraries(${_exe} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,aw_program>")
     endif()
     dream_target_defaults(${_exe})
+    if(AW_MINGW_BUILD AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+      # The SJLJ dispatcher runs on the calling thread, not a 16 MiB fiber.
+      target_link_options(${_exe} PRIVATE -Wl,--stack,16777216)
+    endif()
     if(WIN32 AND TARGET dream::render_window AND TARGET SDL3::SDL3-shared)
       add_custom_command(TARGET ${_exe} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SDL3::SDL3-shared>"
                 "$<TARGET_FILE_DIR:${_exe}>/SDL3.dll" VERBATIM)
     endif()
   endforeach()
-  if(TARGET dream::render_window AND DREAM_WINDOWS_THUNK AND (DREAM_VULKAN_DX11 OR DREAM_XP_WINDOW))
+  if(TARGET dream::render_window AND DREAM_WINDOWS_THUNK AND (DREAM_VULKAN_DX11 OR DREAM_XP_WINDOW OR DREAM_WINDOWS_DX_GL))
+    set(_compat "${DREAM_WINDOWS_COMPAT}")
+    if(_compat STREQUAL "win7" AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+      set(_compat win7-x86)
+    endif()
     if(NOT TARGET SDL3::SDL3-shared)
       message(FATAL_ERROR "The Windows compatibility package requires shared SDL3")
     endif()
     add_custom_command(TARGET ${_target} POST_BUILD
-      COMMAND ${Python3_EXECUTABLE} "${DREAM_ROOT}/tools/check_windows_imports.py" ${DREAM_WINDOWS_COMPAT}
+      COMMAND ${Python3_EXECUTABLE} "${DREAM_ROOT}/tools/check_windows_imports.py" ${_compat}
               "$<TARGET_FILE:${_target}>" "$<TARGET_FILE_DIR:${_target}>/SDL3.dll"
       VERBATIM)
   endif()
@@ -169,10 +194,27 @@ function(aw_add_game)
       target_link_options(${_target} PRIVATE /ENTRY:mainCRTStartup)
     endif()
   endif()
+  if(WIN32 AND DREAM_RENDERER AND TARGET ${_target})
+    # Reconfiguring a build directory and rebuilding only the LAN driver
+    # must not make an old static boot executable look like a DLL launcher.
+    set(_stamp "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/BootStamp.cmake")
+    set_property(TARGET ${_target} APPEND PROPERTY LINK_DEPENDS "${_stamp}")
+    set(_boot_outputs "")
+    if(CMAKE_GENERATOR STREQUAL "Ninja" AND NOT CMAKE_RUNTIME_OUTPUT_DIRECTORY)
+      set(_boot_outputs BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/boot.sha256")
+    endif()
+    add_custom_command(TARGET ${_target} POST_BUILD
+      ${_boot_outputs}
+      COMMAND "${CMAKE_COMMAND}" "-DEXE=$<TARGET_FILE:${_target}>" "-DSPLIT=${AW_FRAMEWORK_DLL}" "-DEXTERNAL=${AW_EXTERNAL_AOT}"
+              -P "${_stamp}" VERBATIM)
+  endif()
   # Generated resume stubs may not read resume_pc and branch tails may be unreachable.
   # Keep normal warning settings for every handwritten target.
   if(MSVC AND DREAM_WERROR)
     set_source_files_properties(${_units} PROPERTIES COMPILE_OPTIONS "/wd4189;/wd4702")
+  elseif(AW_MINGW_BUILD)
+    # Each partition declares the complete resume table for cross-unit calls.
+    set_source_files_properties(${_units} PROPERTIES COMPILE_OPTIONS "-O1;-Wno-unused-function")
   elseif(NOT MSVC)
     set_source_files_properties(${_units} PROPERTIES COMPILE_OPTIONS "-O1")
   endif()

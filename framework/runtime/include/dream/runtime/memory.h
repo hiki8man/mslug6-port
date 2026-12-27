@@ -120,7 +120,7 @@ private:
         // Single-block slow miss. Keep the same authoritative bitmap as DMA and SQ.
         // The generic tracker handles partial ranges and cross-block stores.
         constexpr auto block = mem::WriteWatch::block;
-        auto* watch = mem::WriteWatch::active;
+        auto* watch = mem::WriteWatch::current();
         if (!watch)
             return;
         const auto& ram = watch->ranges[static_cast<unsigned>(mem::Bank::Ram)];

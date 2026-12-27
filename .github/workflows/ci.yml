@@ -107,7 +107,7 @@ jobs:
         if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
         run: >-
           ./.github/scripts/test-netplay.ps1 -BuildDir build-net-dx11
-          -CMakeArgs @('-A', 'x64', '-DDREAM_DX11=ON', '-DDREAM_WIN32_GUI=ON', '-DDREAM_RENDERER=ON')
+          -CMakeArgs @('-A', 'x64', '-DDREAM_NETPLAY=ON', '-DDREAM_DX11=ON', '-DDREAM_WIN32_GUI=ON', '-DDREAM_RENDERER=ON')
 
   build-macos:
     name: macos-arm64 (dev interpreter OFF)

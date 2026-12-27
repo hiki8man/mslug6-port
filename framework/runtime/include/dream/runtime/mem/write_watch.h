@@ -7,6 +7,11 @@ namespace dream::mem {
 
 enum class Bank : unsigned { Ram, Vram, Aram };
 
+#if defined(AW_AOT_CLIENT) && defined(DREAM_NETPLAY)
+struct WriteWatch;
+extern "C" __declspec(dllimport) WriteWatch* aw_active_write_watch() noexcept;
+#endif
+
 // The SH-4 and ARM7 execute on one emulation thread. The owner installs this
 // hook only while advancing a speculative or recoverable step.
 struct WriteWatch {
@@ -18,14 +23,21 @@ struct WriteWatch {
         std::uint64_t* seen;
     };
     Range ranges[3]{};
+#ifdef AW_AOT_CLIENT
+    // The host owns the active rollback step. A second DLL-local TLS slot would
+    // silently lose the first writes performed by translated SH-4 code.
+    static WriteWatch* current() noexcept { return aw_active_write_watch(); }
+#else
     inline static thread_local WriteWatch* active = nullptr;
+    static WriteWatch* current() noexcept { return active; }
+#endif
     bool audio_sampled = false;
     virtual void capture(Bank bank, unsigned index) = 0;
     virtual void upload(unsigned) {}
 
     static __forceinline void before(Bank bank, const std::uint8_t* base, std::size_t off,
                                      std::size_t len) {
-        auto* log = active;
+        auto* log = current();
         if (!log || !len)
             return;
         const auto& range = log->ranges[static_cast<unsigned>(bank)];

@@ -16,9 +16,32 @@
 namespace dream::render::gl {
 namespace {
 
-// OpenGL 1.1 entry points come from the system library on Windows. The renderer
-// loads the 3.3 entry points against the SDL context it uses for drawing.
+// Resolve every entry point through the current SDL context. This keeps OpenGL
+// optional even on linkers without support for delay-loading opengl32.dll.
 #define DREAM_GL_FUNCTIONS(X)                                    \
+    X(BindTexture, decltype(&::glBindTexture))                   \
+    X(BlendFunc, decltype(&::glBlendFunc))                       \
+    X(Clear, decltype(&::glClear))                               \
+    X(ClearColor, decltype(&::glClearColor))                     \
+    X(ClearDepth, decltype(&::glClearDepth))                     \
+    X(CullFace, decltype(&::glCullFace))                         \
+    X(DeleteTextures, decltype(&::glDeleteTextures))             \
+    X(DepthFunc, decltype(&::glDepthFunc))                       \
+    X(DepthMask, decltype(&::glDepthMask))                       \
+    X(Disable, decltype(&::glDisable))                           \
+    X(DrawArrays, decltype(&::glDrawArrays))                     \
+    X(Enable, decltype(&::glEnable))                             \
+    X(FrontFace, decltype(&::glFrontFace))                       \
+    X(GenTextures, decltype(&::glGenTextures))                   \
+    X(GetError, decltype(&::glGetError))                         \
+    X(GetIntegerv, decltype(&::glGetIntegerv))                   \
+    X(GetString, decltype(&::glGetString))                       \
+    X(ReadBuffer, decltype(&::glReadBuffer))                     \
+    X(ReadPixels, decltype(&::glReadPixels))                     \
+    X(TexImage2D, decltype(&::glTexImage2D))                     \
+    X(TexParameteri, decltype(&::glTexParameteri))               \
+    X(TexSubImage2D, decltype(&::glTexSubImage2D))               \
+    X(Viewport, decltype(&::glViewport))                         \
     X(ActiveTexture, PFNGLACTIVETEXTUREPROC)                     \
     X(AttachShader, PFNGLATTACHSHADERPROC)                       \
     X(BindBuffer, PFNGLBINDBUFFERPROC)                           \
@@ -128,7 +151,7 @@ GLuint link_program(const char* vs, const char* fs, std::string& error) {
 void delete_target(Target& target) {
     api.DeleteFramebuffers(1, &target.framebuffer);
     api.DeleteRenderbuffers(1, &target.depth);
-    glDeleteTextures(1, &target.colour);
+    api.DeleteTextures(1, &target.colour);
     target = {};
 }
 
@@ -143,13 +166,13 @@ GLint address_mode(bool clamp, bool flip, bool tiled) {
 }
 
 void texture_storage(GLsizei width, GLsizei height, const void* rgba) {
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    api.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 }
 
 void index_texture_storage(GLsizei width, GLsizei height, const void* indices) {
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, width, height, 0, GL_RED, GL_UNSIGNED_BYTE, indices);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    api.TexImage2D(GL_TEXTURE_2D, 0, GL_R8, width, height, 0, GL_RED, GL_UNSIGNED_BYTE, indices);
+    api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 }
 
 struct FogConstants {
@@ -181,22 +204,22 @@ bool Renderer::create(SDL_Window* window, bool vsync, bool validation) {
     if (!load_functions(error_))
         return false;
     GLint major = 0, minor = 0;
-    glGetIntegerv(GL_MAJOR_VERSION, &major);
-    glGetIntegerv(GL_MINOR_VERSION, &minor);
+    api.GetIntegerv(GL_MAJOR_VERSION, &major);
+    api.GetIntegerv(GL_MINOR_VERSION, &minor);
     if (major < 3 || (major == 3 && minor < 3)) {
         error_ = "OpenGL 3.3 is required";
         return false;
     }
     if (!SDL_GL_SetSwapInterval(vsync ? 1 : 0))
         std::fprintf(stderr, "OpenGL swap interval: %s\n", SDL_GetError());
-    std::printf("window: OpenGL %s on %s\n", reinterpret_cast<const char*>(glGetString(GL_VERSION)),
-                reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
+    std::printf("window: OpenGL %s on %s\n", reinterpret_cast<const char*>(api.GetString(GL_VERSION)),
+                reinterpret_cast<const char*>(api.GetString(GL_RENDERER)));
     if (!create_shaders())
         return false;
-    glDisable(GL_DITHER);
-    glClearColor(0, 0, 0, 1);
-    glClearDepth(0.0);
-    glFrontFace(GL_CCW);
+    api.Disable(GL_DITHER);
+    api.ClearColor(0, 0, 0, 1);
+    api.ClearDepth(0.0);
+    api.FrontFace(GL_CCW);
     api.ActiveTexture(GL_TEXTURE0);
     api.GenVertexArrays(1, &vao_);
     api.BindVertexArray(vao_);
@@ -213,7 +236,7 @@ bool Renderer::create(SDL_Window* window, bool vsync, bool validation) {
     for (GLuint i = 0; i < 4; ++i) api.EnableVertexAttribArray(i);
     api.GenBuffers(1, &fog_buffer_);
     api.BindBufferBase(GL_UNIFORM_BUFFER, 0, fog_buffer_);
-    if (validation && glGetError() != GL_NO_ERROR) {
+    if (validation && api.GetError() != GL_NO_ERROR) {
         error_ = "OpenGL initialization generated an API error";
         return false;
     }
@@ -252,8 +275,8 @@ bool Renderer::resize_target(Target& target, std::uint32_t width, std::uint32_t 
     const auto h = static_cast<GLsizei>(height);
     api.GenFramebuffers(1, &next.framebuffer);
     api.BindFramebuffer(GL_FRAMEBUFFER, next.framebuffer);
-    glGenTextures(1, &next.colour);
-    glBindTexture(GL_TEXTURE_2D, next.colour);
+    api.GenTextures(1, &next.colour);
+    api.BindTexture(GL_TEXTURE_2D, next.colour);
     texture_storage(w, h, nullptr);
     api.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, next.colour, 0);
     api.GenRenderbuffers(1, &next.depth);
@@ -330,7 +353,7 @@ void Renderer::evict_textures(std::size_t target, bool force) {
     const auto erase_key = [&](std::uint64_t key) {
         if (auto it = textures_.find(key); it != textures_.end()) {
             if (it->second.image)
-                glDeleteTextures(1, &it->second.image);
+                api.DeleteTextures(1, &it->second.image);
             textures_.erase(it);
         }
     };
@@ -409,16 +432,16 @@ Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
             const auto w = static_cast<GLsizei>(info.width);
             const auto h = static_cast<GLsizei>(info.height);
             if (entry.image) {
-                glBindTexture(GL_TEXTURE_2D, entry.image);
+                api.BindTexture(GL_TEXTURE_2D, entry.image);
                 if (entry.gpu_palette)
-                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RED, GL_UNSIGNED_BYTE,
+                    api.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RED, GL_UNSIGNED_BYTE,
                                     decoded_indices_.data());
                 else
-                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE,
+                    api.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE,
                                     decoded_pixels_.data());
             } else {
-                glGenTextures(1, &entry.image);
-                glBindTexture(GL_TEXTURE_2D, entry.image);
+                api.GenTextures(1, &entry.image);
+                api.BindTexture(GL_TEXTURE_2D, entry.image);
                 if (entry.gpu_palette)
                     index_texture_storage(w, h, decoded_indices_.data());
                 else
@@ -453,13 +476,13 @@ void Renderer::prepare_textures(const Frame& frame) {
             i < atlas_.page_count() ? atlas_.page(i) : linear_atlas_.page(i - atlas_.page_count());
         if (i == atlas_images_.size()) {
             GLuint image = 0;
-            glGenTextures(1, &image);
-            glBindTexture(GL_TEXTURE_2D, image);
+            api.GenTextures(1, &image);
+            api.BindTexture(GL_TEXTURE_2D, image);
             texture_storage(side, side, pixels.data());
             atlas_images_.push_back(image);
         } else {
-            glBindTexture(GL_TEXTURE_2D, atlas_images_[i]);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, side, side, GL_RGBA, GL_UNSIGNED_BYTE,
+            api.BindTexture(GL_TEXTURE_2D, atlas_images_[i]);
+            api.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, side, side, GL_RGBA, GL_UNSIGNED_BYTE,
                             pixels.data());
         }
     }
@@ -495,10 +518,10 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
     if (textures_ready)
         textures_ready();
     api.BindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
-    glViewport(0, 0, static_cast<GLsizei>(target.width), static_cast<GLsizei>(target.height));
-    glDisable(GL_SCISSOR_TEST);
-    glDepthMask(GL_TRUE);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    api.Viewport(0, 0, static_cast<GLsizei>(target.width), static_cast<GLsizei>(target.height));
+    api.Disable(GL_SCISSOR_TEST);
+    api.DepthMask(GL_TRUE);
+    api.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     if (frame.vertices.empty())
         return true;
 
@@ -551,31 +574,31 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
                                    GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR,
                                    GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
                                    GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA};
-    glEnable(GL_DEPTH_TEST);
-    glDisable(GL_BLEND);
-    glDisable(GL_CULL_FACE);
+    api.Enable(GL_DEPTH_TEST);
+    api.Disable(GL_BLEND);
+    api.Disable(GL_CULL_FACE);
     api.BlendEquation(GL_FUNC_ADD);
     api.ActiveTexture(GL_TEXTURE1);
     if (!palette_texture_) {
-        glGenTextures(1, &palette_texture_);
-        glBindTexture(GL_TEXTURE_2D, palette_texture_);
+        api.GenTextures(1, &palette_texture_);
+        api.BindTexture(GL_TEXTURE_2D, palette_texture_);
         texture_storage(1024, 1, palette_.data());
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         palette_dirty_ = false;
     } else {
-        glBindTexture(GL_TEXTURE_2D, palette_texture_);
+        api.BindTexture(GL_TEXTURE_2D, palette_texture_);
         if (palette_dirty_) {
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1024, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+            api.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1024, 1, GL_RGBA, GL_UNSIGNED_BYTE,
                             palette_.data());
             palette_dirty_ = false;
         }
     }
     api.BindSampler(1, 0);
     api.ActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, 0);
+    api.BindTexture(GL_TEXTURE_2D, 0);
     api.BindSampler(0, 0);
     GLuint bound_image = 0, bound_sampler = 0;
     GLuint depth_func = 8, cull_mode = 0, blend_factors = 64, mode = ~0u, clip_mode = ~0u;
@@ -591,28 +614,28 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
         const bool next_depth_write = !item.translucent && (p.isp & (1u << 26)) == 0;
         if (depth_func != next_depth_func) {
             depth_func = next_depth_func;
-            glDepthFunc(GL_NEVER + depth_func);
+            api.DepthFunc(GL_NEVER + depth_func);
         }
         if (depth_write != next_depth_write) {
             depth_write = next_depth_write;
-            glDepthMask(depth_write ? GL_TRUE : GL_FALSE);
+            api.DepthMask(depth_write ? GL_TRUE : GL_FALSE);
         }
         const GLuint next_cull = (p.isp >> 27) & 3u;
         if (cull_mode != next_cull) {
             cull_mode = next_cull;
             if (cull_mode < 2) {
-                glDisable(GL_CULL_FACE);
+                api.Disable(GL_CULL_FACE);
             } else {
-                glEnable(GL_CULL_FACE);
-                glCullFace(cull_mode == 2 ? GL_FRONT : GL_BACK);
+                api.Enable(GL_CULL_FACE);
+                api.CullFace(cull_mode == 2 ? GL_FRONT : GL_BACK);
             }
         }
         if (blended != item.translucent) {
             blended = item.translucent;
             if (blended)
-                glEnable(GL_BLEND);
+                api.Enable(GL_BLEND);
             else
-                glDisable(GL_BLEND);
+                api.Disable(GL_BLEND);
         }
         if (blended) {
             const auto src = tsp_src_instr(p.tsp);
@@ -620,7 +643,7 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
             const auto factors = src * 8u + dst;
             if (blend_factors != factors) {
                 blend_factors = factors;
-                glBlendFunc(src_factors[src], dst_factors[dst]);
+                api.BlendFunc(src_factors[src], dst_factors[dst]);
             }
         }
         Binding binding{};
@@ -641,7 +664,7 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
         }
         if (bound_image != binding.image) {
             bound_image = binding.image;
-            glBindTexture(GL_TEXTURE_2D, bound_image);
+            api.BindTexture(GL_TEXTURE_2D, bound_image);
         }
         if (bound_sampler != next_sampler) {
             bound_sampler = next_sampler;
@@ -679,7 +702,7 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
                 api.Uniform4fv(geometry_clip_, 1, clip.data());
             }
         }
-        glDrawArrays(GL_TRIANGLE_STRIP, static_cast<GLint>(p.first), static_cast<GLsizei>(p.count));
+        api.DrawArrays(GL_TRIANGLE_STRIP, static_cast<GLint>(p.first), static_cast<GLsizei>(p.count));
     }
     return true;
 }
@@ -690,11 +713,11 @@ bool Renderer::begin_present(std::uint32_t width, std::uint32_t height) {
     width_ = width;
     height_ = height;
     api.BindFramebuffer(GL_FRAMEBUFFER, 0);
-    glDisable(GL_SCISSOR_TEST);
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_CULL_FACE);
-    glDisable(GL_BLEND);
-    glClear(GL_COLOR_BUFFER_BIT);
+    api.Disable(GL_SCISSOR_TEST);
+    api.Disable(GL_DEPTH_TEST);
+    api.Disable(GL_CULL_FACE);
+    api.Disable(GL_BLEND);
+    api.Clear(GL_COLOR_BUFFER_BIT);
     return true;
 }
 
@@ -704,11 +727,11 @@ void Renderer::present_image(const Target* target, const std::uint32_t* pixels, 
         return;
     api.ActiveTexture(GL_TEXTURE0);
     if (target) {
-        glBindTexture(GL_TEXTURE_2D, target->colour);
+        api.BindTexture(GL_TEXTURE_2D, target->colour);
     } else {
         if (!uploaded_)
-            glGenTextures(1, &uploaded_);
-        glBindTexture(GL_TEXTURE_2D, uploaded_);
+            api.GenTextures(1, &uploaded_);
+        api.BindTexture(GL_TEXTURE_2D, uploaded_);
         const auto w = static_cast<GLsizei>(width);
         const auto h = static_cast<GLsizei>(height);
         if (width != uploaded_width_ || height != uploaded_height_) {
@@ -716,13 +739,13 @@ void Renderer::present_image(const Target* target, const std::uint32_t* pixels, 
             uploaded_width_ = width;
             uploaded_height_ = height;
         } else {
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            api.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         }
     }
     const auto rect = presentation.viewport(width_, height_);
     if (!rect.width || !rect.height)
         return;
-    glViewport(static_cast<GLint>(rect.x), static_cast<GLint>(height_ - rect.y - rect.height),
+    api.Viewport(static_cast<GLint>(rect.x), static_cast<GLint>(height_ - rect.y - rect.height),
                static_cast<GLsizei>(rect.width), static_cast<GLsizei>(rect.height));
     api.BindVertexArray(vao_);
     api.UseProgram(present_program_);
@@ -739,12 +762,12 @@ void Renderer::present_image(const Target* target, const std::uint32_t* pixels, 
     api.Uniform2i(present_taps_,
                   static_cast<GLint>(std::clamp(std::ceil(taps_x - 0.05f), 1.0f, 4.0f)),
                   static_cast<GLint>(std::clamp(std::ceil(taps_y - 0.05f), 1.0f, 4.0f)));
-    glDrawArrays(GL_TRIANGLES, 0, 3);
+    api.DrawArrays(GL_TRIANGLES, 0, 3);
 }
 
 bool Renderer::end_present(bool capture) {
     if (capture) {
-        glReadBuffer(GL_BACK);
+        api.ReadBuffer(GL_BACK);
         read_pixels(width_, height_, presented_pixels_);
         presented_width_ = width_;
         presented_height_ = height_;
@@ -758,7 +781,7 @@ bool Renderer::end_present(bool capture) {
 void Renderer::read_pixels(std::uint32_t width, std::uint32_t height,
                            std::vector<std::uint32_t>& pixels) {
     pixels.resize(static_cast<std::size_t>(width) * height);
-    glReadPixels(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height), GL_RGBA,
+    api.ReadPixels(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height), GL_RGBA,
                  GL_UNSIGNED_BYTE, pixels.data());
     for (std::uint32_t y = 0; y < height / 2; ++y) {
         auto* top = pixels.data() + static_cast<std::size_t>(y) * width;

@@ -1,4 +1,4 @@
-"""Check known Windows loader regressions in a locally built launcher and SDL DLL.
+"""Check known Windows loader regressions in the launcher, framework and SDL.
 
 Only inspect the normal PE import directory. Delay-loaded graphics drivers may
 be absent at launch. This check does not certify OS or driver compatibility.
@@ -45,10 +45,10 @@ def imports(image):
         desc += 20
 
 
-def check(path, xp):
+def check(path, xp, *, x86=False, standalone=False):
     machine, subsystem, symbols = imports(path.read_bytes())
     target = (5, 1) if xp else (6, 1)
-    if machine != (0x14C if xp else 0x8664) or subsystem > target:
+    if machine != (0x14C if xp or x86 else 0x8664) or subsystem > target:
         raise SystemExit(f"{path}: wrong architecture {machine:#x} or subsystem {subsystem}")
     blocked = {
         "CreateFile2", "CopyFile2", "GetSystemTimePreciseAsFileTime", "WaitOnAddress",
@@ -56,6 +56,8 @@ def check(path, xp):
         "d3d11.dll", "d3d9.dll", "dxgi.dll", "d3dcompiler_47.dll", "vulkan-1.dll",
     }
     if xp:
+        if "msvcrt.dll" in symbols:
+            blocked.update({"_wfopen_s", "_wfreopen_s"})
         blocked.update({
             "inet_pton", "inet_ntop", "InetPtonW", "InetNtopW", "ConvertThreadToFiberEx",
             "InitializeCriticalSectionEx", "CreateEventExW", "GetTickCount64", "FlsAlloc",
@@ -65,6 +67,13 @@ def check(path, xp):
         })
         blocked.update(s for s in symbols if "SRWLock" in s or "ConditionVariable" in s)
     blocked.update(s for s in symbols if s.startswith(("api-ms-win-", "msvcp14", "vcruntime14")))
+    if standalone:
+        # The release package does not ship compiler or compression runtimes.
+        blocked.update({
+            "libgcc_s_dw2-1.dll", "libgcc_s_sjlj-1.dll", "libgcc_s_seh-1.dll",
+            "libstdc++-6.dll", "libwinpthread-1.dll", "libc++.dll", "libc++abi.dll",
+            "libunwind.dll", "libzstd.dll", "libzstd-1.dll", "zstd.dll", "zlib1.dll",
+        })
     if found := sorted(symbols & blocked):
         raise SystemExit(f"{path}: unsupported direct imports: {', '.join(found)}")
     print(f"{path.name}: machine={machine:#x}, subsystem={subsystem[0]}.{subsystem[1]:02d}, imports OK")
@@ -72,8 +81,11 @@ def check(path, xp):
 
 if __name__ == "__main__":
     args = argparse.ArgumentParser(description=__doc__)
-    args.add_argument("target", choices=("win7", "xp"))
+    args.add_argument("--standalone", action="store_true",
+                      help="reject direct dependencies on unpackaged compiler and compression DLLs")
+    args.add_argument("target", choices=("win7", "win7-x86", "xp"))
     args.add_argument("files", nargs="+", type=Path)
     options = args.parse_args()
     for file in options.files:
-        check(file, options.target == "xp")
+        check(file, options.target == "xp", x86=options.target == "win7-x86",
+              standalone=options.standalone)

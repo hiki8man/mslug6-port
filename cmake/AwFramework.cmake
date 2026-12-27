@@ -1,0 +1,165 @@
+# Both the launcher icon and the DLL's compressed program use windres.
+function(aw_configure_resource rc)
+  if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    # windres may be invoked by absolute path while gcc is not on PATH.
+    set_source_files_properties("${rc}" PROPERTIES COMPILE_OPTIONS
+      "--preprocessor=${CMAKE_C_COMPILER};--preprocessor-arg=-E;--preprocessor-arg=-xc;--preprocessor-arg=-DRC_INVOKED")
+  endif()
+endfunction()
+
+# The host exports SH-4 services, native replacements and game hooks. All
+# translated functions, resume routes and linker tables belong to core.aot.
+function(aw_external_module host)
+  set(_entry "${DREAM_ROOT}/framework/boot/prebuilt")
+  target_sources(${host} PRIVATE "${_entry}/external.cpp")
+  set(_adapter "$<TARGET_OBJECTS:aw_game_support>")
+  foreach(_lib IN LISTS ARGN)
+    if(TARGET "${_lib}" AND NOT _lib STREQUAL "dream_netplay_headless")
+      get_target_property(_kind "${_lib}" TYPE)
+      if(_kind STREQUAL "STATIC_LIBRARY")
+        list(APPEND _adapter "$<TARGET_FILE:${_lib}>")
+      elseif(_kind STREQUAL "OBJECT_LIBRARY")
+        list(APPEND _adapter "$<TARGET_OBJECTS:${_lib}>")
+      endif()
+    endif()
+  endforeach()
+  set(_def "${CMAKE_CURRENT_BINARY_DIR}/aw_host.def")
+  set(_exporter "${DREAM_ROOT}/tools/aot/exports.py")
+  set(_arch "")
+  if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    set(_arch --x86)
+    # i686 DWARF2 uses a process-wide frame registry. Static libgcc would
+    # otherwise give the host and the core two disjoint unwind tables.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+      execute_process(COMMAND "${CMAKE_CXX_COMPILER}" -no-canonical-prefixes -print-file-name=libgcc_eh.a
+                      OUTPUT_VARIABLE _eh_archive OUTPUT_STRIP_TRAILING_WHITESPACE)
+      execute_process(COMMAND "${CMAKE_NM}" -g --defined-only "${_eh_archive}"
+                      OUTPUT_VARIABLE _eh_symbols COMMAND_ERROR_IS_FATAL ANY)
+      if(_eh_symbols MATCHES "___register_frame_info" AND _eh_symbols MATCHES "__Unwind_Find_FDE")
+        # Resume, personality helpers and the frame registry must all agree
+        # on the unwinder's private state when a guest return crosses the DLL.
+        string(REGEX MATCHALL " T __Unwind_[A-Za-z_0-9]+" _names "${_eh_symbols}")
+        set(_unwind __register_frame_info __deregister_frame_info)
+        foreach(_name IN LISTS _names)
+          string(SUBSTRING "${_name}" 4 -1 _service)
+          list(APPEND _unwind "${_service}")
+        endforeach()
+        foreach(_service IN LISTS _unwind)
+          list(APPEND _arch --unwind "${_service}")
+        endforeach()
+      endif()
+    endif()
+  endif()
+  add_custom_command(OUTPUT "${_def}"
+    COMMAND "${Python3_EXECUTABLE}" -B "${_exporter}" --nm "${CMAKE_NM}" ${_arch}
+            --out "${_def}" --runtime "$<TARGET_FILE:dream_runtime>" ${_adapter}
+    DEPENDS "${_exporter}" dream_runtime aw_game_support ${_adapter}
+    COMMENT "Exporting host services for the external game core"
+    VERBATIM COMMAND_EXPAND_LISTS)
+  target_sources(${host} PRIVATE "${_def}")
+  add_library(aw_external_core MODULE "${_entry}/core_entry.cpp")
+  set_target_properties(aw_external_core PROPERTIES PREFIX "" OUTPUT_NAME core SUFFIX ".aot"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/data"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/data")
+  target_link_libraries(aw_external_core PRIVATE ${host})
+  foreach(_service IN LISTS _unwind)
+    target_link_options(aw_external_core PRIVATE "-Wl,-u,_${_service}")
+  endforeach()
+  dream_target_defaults(aw_external_core)
+endfunction()
+
+# Both launchers use the same game-specific host.
+function(aw_add_framework boot lan count)
+  set(_dir "${DREAM_ROOT}/framework/boot/prebuilt")
+  set(_identity "AW_FRAMEWORK_GAME_ID=\"${AW_GAME_ID}\"")
+  if(AW_EXTERNAL_AOT)
+    list(APPEND _identity AW_EXTERNAL_AOT=1)
+  endif()
+  add_library(aw_framework SHARED "${_dir}/entry.cpp")
+  target_compile_definitions(aw_framework PRIVATE ${_identity} AW_FRAMEWORK_PROGRAM_CRC32=${_payload_crc}u)
+  set_target_properties(aw_framework PROPERTIES PREFIX "" OUTPUT_NAME framework)
+  target_link_libraries(aw_framework PRIVATE aw_game_support)
+  target_link_options(aw_framework PRIVATE -s)
+  dream_target_defaults(aw_framework)
+
+  set(_compat win7)
+  if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    set(_compat win7-x86)
+  endif()
+  set(_checker "${DREAM_ROOT}/tools/check_windows_imports.py")
+  set(_check "${Python3_EXECUTABLE}" -B "${_checker}" --standalone ${_compat})
+  set(_check_files "$<TARGET_FILE:aw_framework>")
+  if(TARGET dream::render_window AND NOT TARGET SDL3::SDL3-shared)
+    message(FATAL_ERROR "The window package requires shared SDL3")
+  endif()
+  if((TARGET dream::render_window OR TARGET dream_audio) AND TARGET SDL3::SDL3-shared)
+    set(_sdl "$<TARGET_FILE_DIR:aw_framework>/SDL3.dll")
+    add_custom_command(TARGET aw_framework POST_BUILD
+      BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/SDL3.dll"
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:SDL3::SDL3-shared>" "${_sdl}" VERBATIM)
+    list(APPEND _check_files "${_sdl}")
+  endif()
+  set(_stamp "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/FrameworkStamp.cmake")
+  set_property(TARGET aw_framework APPEND PROPERTY LINK_DEPENDS "${_stamp}" "${_checker}")
+  add_custom_command(TARGET aw_framework POST_BUILD
+    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/framework.sha256"
+    COMMAND ${_check} ${_check_files}
+    COMMAND "${CMAKE_COMMAND}" "-DDIR=$<TARGET_FILE_DIR:aw_framework>" "-DEXTERNAL=${AW_EXTERNAL_AOT}" -P "${_stamp}"
+    VERBATIM)
+
+  set(AW_FRAMEWORK_ICON "" CACHE FILEPATH "Optional Windows application icon (.ico)")
+  set(AW_ICON_RESOURCE "")
+  if(AW_FRAMEWORK_ICON)
+    if(NOT EXISTS "${AW_FRAMEWORK_ICON}")
+      message(FATAL_ERROR "Could not find AW_FRAMEWORK_ICON")
+    endif()
+    set(AW_ICON_RESOURCE "1 ICON \"${AW_FRAMEWORK_ICON}\"")
+  endif()
+  set(_rc "${CMAKE_CURRENT_BINARY_DIR}/launcher.rc")
+  configure_file("${_dir}/launcher.rc.in" "${_rc}" @ONLY)
+  aw_configure_resource("${_rc}")
+  if(AW_FRAMEWORK_ICON)
+    set_source_files_properties("${_rc}" PROPERTIES OBJECT_DEPENDS "${AW_FRAMEWORK_ICON}")
+  endif()
+
+  foreach(_mode IN ITEMS boot lan)
+    if(NOT TARGET aw_${_mode}_entry)
+      continue()
+    endif()
+    string(TOUPPER "${_mode}" _upper)
+    set(_exe "${${_mode}}")
+    target_sources(aw_framework PRIVATE $<TARGET_OBJECTS:aw_${_mode}_entry>)
+    target_compile_definitions(aw_framework PRIVATE AW_HAS_${_upper}_DRIVER)
+    if(_mode STREQUAL "boot")
+      target_compile_definitions(aw_boot_entry PRIVATE main=aw_offline_main)
+    else()
+      target_compile_definitions(aw_lan_entry PRIVATE main=aw_game_main)
+    endif()
+    add_executable(${_exe} "${_dir}/launcher.c" "${_rc}")
+    add_dependencies(${_exe} aw_framework)
+    target_compile_definitions(${_exe} PRIVATE ${_identity} AW_DRIVER=AW_${_upper}_DRIVER)
+    if(_mode STREQUAL "boot" AND DREAM_WIN32_GUI)
+      target_compile_definitions(${_exe} PRIVATE AW_WINDOW_LAUNCHER)
+    endif()
+    target_link_options(${_exe} PRIVATE -s)
+    if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+      target_link_options(${_exe} PRIVATE -Wl,--stack,16777216)
+    endif()
+    add_custom_command(TARGET ${_exe} POST_BUILD COMMAND ${_check} "$<TARGET_FILE:${_exe}>" VERBATIM)
+  endforeach()
+
+  include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/AwAot.cmake")
+  if(AW_EXTERNAL_AOT)
+    aw_external_module(aw_framework ${G_LIBRARIES})
+    aw_add_framework_core(aw_external_core ${count})
+    add_custom_command(TARGET aw_external_core POST_BUILD
+      COMMAND ${_check} "$<TARGET_FILE:aw_external_core>" VERBATIM)
+    foreach(_exe IN ITEMS "${boot}" "${lan}")
+      if(TARGET ${_exe})
+        add_dependencies(${_exe} aw_external_core)
+      endif()
+    endforeach()
+  else()
+    aw_add_framework_core(aw_framework ${count})
+  endif()
+endfunction()

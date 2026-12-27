@@ -66,6 +66,9 @@ struct FnCacheEntry {
     std::uint32_t phys;
     GuestFn fn;
 };
+#ifdef AW_AOT_CLIENT
+__declspec(dllimport)
+#endif
 extern FnCacheEntry g_fn_cache[kFnCacheSize];
 
 // Control transfers whose target is only known at run time.

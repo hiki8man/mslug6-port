@@ -1,5 +1,10 @@
+# The legacy XP preset selects the same non-Vulkan drivers as the Win7 x86 build.
+if(DREAM_XP_WINDOW)
+  set(DREAM_WINDOWS_DX_GL ON)
+endif()
+
 # Audio, the window, the cartridge prompt and Windows packaging share one SDL target.
-if(DREAM_RENDERER AND (DREAM_NETPLAY OR (DREAM_WINDOWS_THUNK AND (DREAM_VULKAN_DX11 OR DREAM_XP_WINDOW))))
+if(DREAM_RENDERER AND (DREAM_NETPLAY OR DREAM_VULKAN_DX11 OR DREAM_WINDOWS_DX_GL))
   find_package(SDL3 CONFIG REQUIRED GLOBAL)
 else()
   find_package(SDL3 QUIET CONFIG GLOBAL)

@@ -4,7 +4,9 @@ add_library(dream_gekko STATIC ${_sources})
 target_include_directories(dream_gekko SYSTEM PUBLIC "${_gekko}/include"
   PRIVATE "${_gekko}/include/private" "${_gekko}/thirdparty")
 target_compile_definitions(dream_gekko PUBLIC GEKKONET_STATIC GEKKONET_NO_ASIO PRIVATE NOMINMAX)
-target_compile_options(dream_gekko PRIVATE /Zc:__cplusplus /utf-8)
+if(MSVC)
+  target_compile_options(dream_gekko PRIVATE /Zc:__cplusplus /utf-8)
+endif()
 
 add_library(dream_netplay STATIC history.cpp machine.cpp driver.cpp compatibility.cpp)
 target_link_libraries(dream_netplay PUBLIC dream::boot dream::translator dream_gekko)

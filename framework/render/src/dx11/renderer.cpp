@@ -26,6 +26,7 @@ namespace {
 
 constexpr float kBlack[] = {0, 0, 0, 1};
 constexpr DXGI_FORMAT kColourFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+constexpr UINT kAllowTearing = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
 constexpr std::size_t kMaxTextures = 8192;
 constexpr std::size_t kEvictThreshold = kMaxTextures * 3 / 4;
 constexpr std::uint64_t kEvictGraceFrames = 120;
@@ -99,8 +100,8 @@ bool Renderer::create(SDL_Window* window, bool vsync, bool validation) {
         return false;
     }
     constexpr D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-    if (!check(create_device(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                             validation ? D3D11_CREATE_DEVICE_DEBUG : 0u, &level, 1,
+    const UINT flags = validation ? static_cast<UINT>(D3D11_CREATE_DEVICE_DEBUG) : 0u;
+    if (!check(create_device(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, &level, 1,
                              D3D11_SDK_VERSION, &device_, nullptr, &context_),
                "D3D11CreateDevice"))
         return false;
@@ -136,7 +137,7 @@ bool Renderer::create(SDL_Window* window, bool vsync, bool validation) {
         desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
         desc.BufferCount = 2;
         desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-        desc.Flags = allow_tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
+        desc.Flags = allow_tearing_ ? kAllowTearing : 0u;
         flip_result =
             factory2->CreateSwapChainForHwnd(device_.Get(), hwnd, &desc, nullptr, nullptr, &flip);
     }
@@ -1098,7 +1099,7 @@ bool Renderer::begin_present(std::uint32_t width, std::uint32_t height) {
         back_buffer_.Reset();
         if (!check(
                 swapchain_->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN,
-                                          allow_tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u),
+                                          allow_tearing_ ? kAllowTearing : 0u),
                 "ResizeBuffers") ||
             !check(swapchain_->GetBuffer(0, IID_PPV_ARGS(&back_buffer_)), "swapchain buffer") ||
             !check(device_->CreateRenderTargetView(back_buffer_.Get(), nullptr, &back_rtv_),
@@ -1157,6 +1158,9 @@ void Renderer::present_image(const Target* target, const std::uint32_t* pixels, 
         0,
         0,
         {},
+        {},
+        {},
+        0,
         {}};
     update_constants(draw_constants_.Get(), &draw, sizeof draw);
     ID3D11Buffer* buffers[] = {frame_constants_.Get(), draw_constants_.Get()};
