@@ -638,11 +638,11 @@ void TextureCache::flush_uploads(VkCommandBuffer cmd) {
     pending_uploads_.clear();
 }
 
-bool TextureCache::decode(const TextureInfo& info, std::uint64_t content_hash) {
-    if (!decode_texture(info, vram_, vram_size_, palette_, g_decode_scratch))
+bool TextureCache::decode(const SpriteAtlas::Entry& source, std::uint64_t content_hash) {
+    if (!decode_texture(source.info, vram_, vram_size_, palette_, g_decode_scratch))
         return false;
-    if (texture_transform_)
-        texture_transform_(info, content_hash, g_decode_scratch);
+    if (source.needs_transform)
+        texture_transform_.apply(source.info, content_hash, g_decode_scratch);
     return true;
 }
 
@@ -1065,7 +1065,7 @@ TextureCache::Binding TextureCache::get(VkCommandBuffer cmd, const SpriteAtlas::
     if (!vram_ || !ctx_)
         return {};
     const bool gpu_pal =
-        source.valid && is_gpu_palette_eligible(source.info, static_cast<bool>(texture_transform_));
+        source.valid && is_gpu_palette_eligible(source.info, source.needs_transform);
     const std::uint64_t key = gpu_pal
                                   ? gpu_palette_cache_key(source.tcw, source.tsp, source.info.stride)
                                   : source.cache_key();
@@ -1093,7 +1093,7 @@ TextureCache::Binding TextureCache::get(VkCommandBuffer cmd, const SpriteAtlas::
                                                  g_16bit_scratch.data()),
                                              g_16bit_scratch.size() * sizeof(std::uint16_t)},
                                             e.vk_format))
-                              : (decode(e.info, chash) && upload(e, g_decode_scratch));
+                              : (decode(source, chash) && upload(e, g_decode_scratch));
                 if (ok) {
                     e.content_hash = chash;
                     ++decoded;
@@ -1115,7 +1115,7 @@ TextureCache::Binding TextureCache::get(VkCommandBuffer cmd, const SpriteAtlas::
 
     const VkFormat native16_fmt =
         (!gpu_pal && source.valid &&
-         is_native_16bit_eligible(source.info, static_cast<bool>(texture_transform_)))
+         is_native_16bit_eligible(source.info, source.needs_transform))
             ? native16_formats_[static_cast<unsigned>(source.info.format)]
             : VK_FORMAT_UNDEFINED;
     const bool native16 = native16_fmt != VK_FORMAT_UNDEFINED;
@@ -1140,7 +1140,7 @@ TextureCache::Binding TextureCache::get(VkCommandBuffer cmd, const SpriteAtlas::
     const bool decoded_ok =
         gpu_pal ? decode_palette_indices(e.info, vram_, vram_size_, g_index_scratch)
                 : (native16 ? decode_texture_16bit(e.info, vram_, vram_size_, g_16bit_scratch)
-                            : decode(e.info, content_hash));
+                            : decode(source, content_hash));
     if (!decoded_ok) {
         if (std::getenv("DREAM_TEX_TRACE"))
             std::fprintf(stderr,

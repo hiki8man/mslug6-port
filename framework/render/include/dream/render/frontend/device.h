@@ -19,8 +19,7 @@ namespace dream::render::frontend {
 
 inline constexpr std::size_t kTargetCapacity = 8;
 using Slot = std::optional<std::size_t>;
-using TextureTransform =
-    std::function<void(const TextureInfo&, std::uint64_t, std::span<std::uint32_t>)>;
+using TextureTransform = ::dream::render::TextureTransform;
 using PresentResult = std::optional<ui::ImGuiOverlay::Actions>;
 
 struct Scanout {

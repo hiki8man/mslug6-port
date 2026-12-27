@@ -62,6 +62,9 @@ struct GameProfile {
 #ifdef DREAM_DEV_INTERPRETER
     std::uint32_t (*scene_id)(Memory&) = nullptr;
 #endif
+    // A stable superset of all texture types any registered patch may change.
+    // Omit it to keep dispatching every decoded texture to legacy patches.
+    TextureTransformFilter texture_transform_filter = nullptr;
 };
 
 #ifdef DREAM_WITH_RENDERER

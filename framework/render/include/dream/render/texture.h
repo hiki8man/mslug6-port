@@ -19,8 +19,11 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace dream::render {
@@ -57,6 +60,27 @@ struct TextureInfo {
     // Bytes the texture occupies, for the cache's invalidation range. Zero when unknown.
     std::uint32_t size_bytes() const noexcept;
     std::string describe() const;
+};
+
+// Decide once per texture, before choosing a cache key, upload format or atlas worker.
+// A callback without a selector needs CPU-decoded RGBA for all textures.
+struct TextureTransform {
+    using Callback = std::function<void(const TextureInfo&, std::uint64_t, std::span<std::uint32_t>)>;
+    using Filter = bool (*)(const TextureInfo&);
+
+    TextureTransform() = default;
+    template <class F>
+        requires (!std::is_same_v<std::remove_cvref_t<F>, TextureTransform> &&
+                  std::is_constructible_v<Callback, F>)
+    TextureTransform(F&& callback, Filter selector = nullptr)
+        : apply(std::forward<F>(callback)), filter(selector) {}
+
+    bool matches(const TextureInfo& info) const {
+        return apply && (!filter || filter(info));
+    }
+
+    Callback apply;
+    Filter filter = nullptr;
 };
 
 // TEXT_CONTROL bits 0..4 count blocks of 32 texels.

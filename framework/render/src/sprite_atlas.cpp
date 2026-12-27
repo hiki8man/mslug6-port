@@ -182,6 +182,7 @@ void SpriteAtlas::prepare(const Frame& frame, std::span<const std::uint8_t> vram
     for (auto& [id, entry] : entries_) {
         auto& info = entry.info;
         entry.valid = describe_texture(entry.tcw, entry.tsp, frame.texture_stride, info);
+        entry.needs_transform = entry.valid && transform.matches(info);
         if (!entry.valid || entry.tiled || info.width != kTile || info.height != kTile ||
             info.format != PixelFormat::Palette4 || !info.twiddled || info.vq || info.mipmapped ||
             static_cast<std::size_t>(info.address) + (kTile * kTile) / 2 > vram.size())
@@ -193,10 +194,10 @@ void SpriteAtlas::prepare(const Frame& frame, std::span<const std::uint8_t> vram
             const std::size_t slot = it->second;
             auto& state = slots_[slot];
             state.used_this_frame = true;
-            const bool reuse = !transform && state.hash == entry.hash && !state.transformed;
+            const bool reuse = !entry.needs_transform && state.hash == entry.hash && !state.transformed;
             if (!reuse) {
                 state.hash = entry.hash;
-                state.transformed = static_cast<bool>(transform);
+                state.transformed = entry.needs_transform;
                 page_dirty_[slot / kCapacity] = 1;
                 to_decode.push_back({&entry, slot});
             }
@@ -204,6 +205,34 @@ void SpriteAtlas::prepare(const Frame& frame, std::span<const std::uint8_t> vram
         } else {
             to_allocate.push_back(&entry);
         }
+    }
+
+    // Double-buffered sprite lists can move a whole set of tiles to new VRAM
+    // addresses. Rebind unused slots with the same texels and palette bank before
+    // reclaiming them. A patch can depend on the address even for identical bytes.
+    if (!to_allocate.empty() && packed.size() < key_to_slot_.size()) {
+        std::unordered_multimap<std::uint64_t, std::size_t> reusable;
+        for (std::size_t i = 0; i < slots_.size(); ++i) {
+            const auto& slot = slots_[i];
+            if (slot.occupied && !slot.used_this_frame && !slot.transformed)
+                reusable.emplace(slot.hash, i);
+        }
+        std::erase_if(to_allocate, [&](Entry* entry) {
+            if (entry->needs_transform)
+                return false;
+            const auto it = reusable.find(entry->hash);
+            if (it == reusable.end())
+                return false;
+            const auto index = it->second;
+            reusable.erase(it);
+            auto& slot = slots_[index];
+            key_to_slot_.erase(slot.key);
+            slot.key = entry->cache_key();
+            slot.used_this_frame = true;
+            key_to_slot_[slot.key] = index;
+            packed.push_back({entry, index});
+            return true;
+        });
     }
 
     // Reclaim slots no longer referenced in this frame before allocating fresh slots/pages.
@@ -243,7 +272,7 @@ void SpriteAtlas::prepare(const Frame& frame, std::span<const std::uint8_t> vram
         }
         ensure_page_for(slot);
         const auto slot_key = entry->cache_key();
-        slots_[slot] = {slot_key, entry->hash, static_cast<bool>(transform), true, true};
+        slots_[slot] = {slot_key, entry->hash, entry->needs_transform, true, true};
         key_to_slot_[slot_key] = slot;
         page_dirty_[slot / kCapacity] = 1;
         packed.push_back({entry, slot});
@@ -252,7 +281,12 @@ void SpriteAtlas::prepare(const Frame& frame, std::span<const std::uint8_t> vram
 
     // Batch pure-CPU decoding into disjoint atlas slots. GPU uploads stay single-threaded.
     if (!to_decode.empty()) {
-        if (!transform && to_decode.size() >= kParallelDecodeThreshold) {
+        // Patch callbacks run only on the video thread. A selector that excludes
+        // all dirty atlas tiles keeps parallel decoding available.
+        const bool parallel = to_decode.size() >= kParallelDecodeThreshold &&
+                              std::none_of(to_decode.begin(), to_decode.end(),
+                                           [](const auto& job) { return job.entry->needs_transform; });
+        if (parallel) {
             if (!workers_) {
                 const unsigned hw = std::thread::hardware_concurrency();
                 const unsigned count = std::min(hw > 1 ? hw - 1 : 0u, kMaxWorkerThreads);
@@ -266,13 +300,12 @@ void SpriteAtlas::prepare(const Frame& frame, std::span<const std::uint8_t> vram
                 const auto& job = to_decode[i];
                 const auto& info = job.entry->info;
                 decode_tile(vram.data() + info.address, palette.data() + info.palette_base, pixels);
-                if (transform)
-                    transform(info, job.entry->hash, pixels);
+                if (job.entry->needs_transform)
+                    transform.apply(info, job.entry->hash, pixels);
                 write_slot_pixels(pages_[job.slot / kCapacity], job.slot % kCapacity, pixels);
             }
         };
-        if (!transform && to_decode.size() >= kParallelDecodeThreshold && workers_ &&
-            workers_->worker_count() > 0)
+        if (parallel && workers_ && workers_->worker_count() > 0)
             workers_->run_parallel(to_decode.size(), run_range);
         else
             run_range(0, to_decode.size());

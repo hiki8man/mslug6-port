@@ -67,6 +67,100 @@ TEST_CASE("sprite atlas: palette bank, Morton order and pre-transform hash match
             CHECK(atlas.page(0)[y * kSide + x] == expected[y * 16 + x]);
 }
 
+TEST_CASE("sprite atlas: texture selectors keep unrelated standalone uploads eligible") {
+    Frame frame;
+    const auto indexed = add_draw(frame, kPal4, 0);
+    const auto rgb = add_draw(frame, 1u << 27);
+    const auto compressed = add_draw(frame, (1u << 27) | (1u << 30));
+    const auto hook = [](const TextureInfo&, std::uint64_t, std::span<u32>) {};
+    const auto select = [](const TextureInfo& info) {
+        return info.format == PixelFormat::Rgb565 && info.vq;
+    };
+    SpriteAtlas atlas;
+    const auto check = [&](TextureTransform transform, bool indexed_ok, bool native_ok, bool vq_hook) {
+        atlas.prepare(frame, {}, Palette{}, transform);
+        const auto& a = atlas.entries().at(SpriteAtlas::key(indexed));
+        const auto& b = atlas.entries().at(SpriteAtlas::key(rgb));
+        const auto& c = atlas.entries().at(SpriteAtlas::key(compressed));
+        CHECK(is_gpu_palette_eligible(a.info, a.needs_transform) == indexed_ok);
+        CHECK(is_native_16bit_eligible(b.info, b.needs_transform) == native_ok);
+        CHECK(c.needs_transform == vq_hook);
+        CHECK_FALSE(is_native_16bit_eligible(c.info, c.needs_transform));
+    };
+    check({}, true, true, false);
+    check(hook, false, false, true);  // Unfiltered legacy callback.
+    check({hook, select}, true, true, true);
+    check({hook, [](const TextureInfo& t) { return t.indexed(); }}, false, true, false);
+}
+
+TEST_CASE("sprite atlas: callbacks touch only selected slots and clean slots remain reusable") {
+    Frame frame;
+    const auto selected = add_draw(frame, kPal4);
+    add_draw(frame, kPal4 | 16u);
+    std::array<std::uint8_t, 256> vram{};
+    Palette palette{};
+    palette[0] = 0xff223344u;
+    SpriteAtlas atlas;
+    unsigned calls = 0;
+    const auto hook = [&](const TextureInfo& t, std::uint64_t, std::span<u32> pixels) {
+        ++calls;
+        CHECK(t.address == 0u);
+        pixels.front() = 0xff112233u;
+    };
+    const auto first_pixel = [&] {
+        const auto& e = atlas.entries().at(SpriteAtlas::key(selected));
+        return atlas.page(e.page)[static_cast<unsigned>(e.tile[1]) * kSide +
+                                  static_cast<unsigned>(e.tile[0])];
+    };
+    const TextureTransform selective{hook, [](const TextureInfo& t) { return t.address == 0u; }};
+    const TextureTransform excluded{hook, [](const TextureInfo& t) { return t.vq; }};
+    atlas.prepare(frame, vram, palette, selective);
+    CHECK(calls == 1u);
+    CHECK(first_pixel() == 0xff112233u);
+    atlas.prepare(frame, vram, palette, excluded);
+    CHECK(atlas.page_dirty(0));
+    CHECK(first_pixel() == palette[0]);
+    atlas.prepare(frame, vram, palette, excluded);
+    CHECK_FALSE(atlas.page_dirty(0));
+    CHECK(calls == 1u);
+}
+
+TEST_CASE("sprite atlas: alternating addresses reuse identical unmodified tiles once each") {
+    Frame a, b;
+    std::array<std::uint8_t, 6 * 128> vram{};
+    Palette palette{};
+    palette[0] = 0xff010203u;
+    palette[1] = 0xffeeeeeeu;
+    for (unsigned i = 0; i < 3; ++i) {
+        add_draw(a, kPal4 | (16u * i));
+        add_draw(b, kPal4 | (16u * (i + 3)));
+    }
+    // Two equal tiles and one distinct tile, in a different order.
+    vram[0] = vram[5 * 128] = 1;
+    SpriteAtlas atlas;
+    const auto tile = [&](const Frame& frame, unsigned i) {
+        return atlas.entries().at(SpriteAtlas::key(frame.lists[0][i])).tile;
+    };
+    atlas.prepare(a, vram, palette, {});
+    const auto distinct = tile(a, 0);
+    atlas.prepare(b, vram, palette, {});
+    CHECK_FALSE(atlas.page_dirty(0));
+    CHECK(tile(b, 2) == distinct);
+    CHECK(tile(b, 0) != tile(b, 1));
+    atlas.prepare(a, vram, palette, {});
+    CHECK_FALSE(atlas.page_dirty(0));
+    palette[1] ^= 1u;
+    atlas.prepare(b, vram, palette, {});
+    CHECK(atlas.page_dirty(0));
+    unsigned calls = 0;
+    atlas.prepare(a, vram, palette,
+                  [&](const TextureInfo&, std::uint64_t, std::span<u32>) { ++calls; });
+    CHECK(calls == 3);
+    CHECK(atlas.page_dirty(0));
+    atlas.prepare(b, vram, palette, {});
+    CHECK(atlas.page_dirty(0));
+}
+
 TEST_CASE("sprite atlas: skipping a filtered draw preserves a same-key fallback") {
     Frame frame;
     const auto filtered = add_draw(frame, kPal4);
@@ -218,6 +312,8 @@ TEST_CASE("sprite atlas: stable slots keep surviving pages clean and parallel de
     }
     const auto old_p1_key = SpriteAtlas::key(frame.lists[0][page1_idx]);
     const auto old_p1_tile = atlas.entries().at(old_p1_key).tile;
+    // Change the content too. A pure address swap can reuse a clean slot.
+    vram[258u * 128] ^= 1u;
     frame.lists[0][page1_idx].tcw = kPal4 | (258u * 16);
     atlas.prepare(frame, vram, palette, {});
     REQUIRE(atlas.page_count() == 2u);

@@ -393,7 +393,7 @@ void Renderer::evict_textures(std::size_t target, bool force) {
 Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
     constexpr std::size_t kMaxTextures = 8192;
     const bool gpu_pal =
-        source.valid && is_gpu_palette_eligible(source.info, static_cast<bool>(transform_));
+        source.valid && is_gpu_palette_eligible(source.info, source.needs_transform);
     const auto key =
         gpu_pal ? gpu_palette_cache_key(source.tcw, source.tsp, source.info.stride)
                 : source.cache_key();
@@ -427,8 +427,8 @@ Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
                 ++failed;
                 return {};
             }
-            if (!entry.gpu_palette && transform_)
-                transform_(info, hash, decoded_pixels_);
+            if (source.needs_transform)
+                transform_.apply(info, hash, decoded_pixels_);
             const auto w = static_cast<GLsizei>(info.width);
             const auto h = static_cast<GLsizei>(info.height);
             if (entry.image) {

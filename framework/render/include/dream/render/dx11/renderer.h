@@ -36,8 +36,7 @@ struct Target {
 
 class Renderer {
 public:
-    using TextureTransform =
-        std::function<void(const TextureInfo&, std::uint64_t, std::span<std::uint32_t>)>;
+    using TextureTransform = ::dream::render::TextureTransform;
 
     bool create(SDL_Window* window, bool vsync, bool validation);
     bool resize_target(Target& target, std::uint32_t width, std::uint32_t height);

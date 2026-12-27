@@ -3,6 +3,7 @@
 #include "aw_project.h"
 #ifdef DREAM_WITH_RENDERER
 #include "dream/render/sprite_filter.h"
+#include "dream/render/texture.h"
 #endif
 #include "game/audio/sources.h"
 #include "game/i18n/translations.h"
@@ -30,6 +31,10 @@ dream::boot::GameProfile game::profile() {
     result.enable_sprite_tags = dream::mslug6::enable_sprite_tags;
     result.capture_sprite_tags = dream::mslug6::capture_sprite_tags;
     result.capture_state = dream::mslug6::capture_sprite_state;
+    result.texture_transform_filter = [](const dream::render::TextureInfo& t) {
+        return t.width == 256 && t.height == 256 && t.vq && !t.mipmapped &&
+               t.format == dream::render::PixelFormat::Rgb565;
+    };
     // The Mission 5-06 translation entry changed the embedded profile. The x64
     // disk layout is unchanged. Pin both ends to the tested MSVC builds.
     result.accept_legacy_slot = [](std::uint64_t stored, std::uint64_t current) {

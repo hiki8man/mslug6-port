@@ -5,7 +5,8 @@
 
 namespace dream::boot {
 
-Patches::Patches(std::span<const PatchFactory> factories) {
+Patches::Patches(std::span<const PatchFactory> factories, TextureTransformFilter texture_filter)
+    : texture_filter_(texture_filter) {
     patches_.reserve(factories.size());
     for (const auto create : factories) {
         auto& patch = patches_.emplace_back(create());

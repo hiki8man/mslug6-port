@@ -71,7 +71,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
     }
     const auto& cfg = profile.config;
     std::string err;
-    Patches patches(game.patches);
+    Patches patches(game.patches, game.texture_transform_filter);
     const PatchOptions patch_options{cfg.id, cfg.atomiswave.has_value(), opt.accurate_load,
                                      opt.window_mode && !opt.writeback};
     if (!patches.configure(profile.settings_path, profile.profile_dir, patch_options, err)) {

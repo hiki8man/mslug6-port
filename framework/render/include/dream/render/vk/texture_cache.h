@@ -38,8 +38,7 @@ public:
     };
     using SpriteFilter = render::SpriteFilter;
     using SpriteCacheStats = render::SpriteCacheStats;
-    using TextureTransform =
-        std::function<void(const TextureInfo&, std::uint64_t, std::span<std::uint32_t>)>;
+    using TextureTransform = ::dream::render::TextureTransform;
 
     TextureCache() = default;
     ~TextureCache();
@@ -161,7 +160,7 @@ private:
     VkDescriptorSet ensure_sampler_set(Entry& entry, std::uint32_t tsp, bool tiled);
     bool upload_page(VkCommandBuffer cmd, std::size_t index);
     VkSampler sampler_for(std::uint32_t tsp, bool tiled);
-    bool decode(const TextureInfo& info, std::uint64_t content_hash);
+    bool decode(const SpriteAtlas::Entry& source, std::uint64_t content_hash);
     bool upload(Entry& entry, std::span<const std::uint32_t> pixels);
     bool upload_raw(Entry& entry, std::span<const std::uint8_t> data, VkFormat format);
     void flush_uploads(VkCommandBuffer cmd);

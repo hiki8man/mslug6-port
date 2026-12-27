@@ -30,10 +30,14 @@ bool Live::start(unsigned scale_steps, bool validation, const std::string& title
         return false;
     }
     imgui.set_crop_locked(patches.requires_full_height());
-    const auto transform = [&patches](const render::TextureInfo& texture, std::uint64_t hash,
-                                      std::span<std::uint32_t> texels) {
-        patches.on_texture_decoded(texture, hash, texels);
-    };
+    render::TextureTransform transform;
+    if (!patches.empty()) {
+        transform.filter = patches.texture_filter();
+        transform.apply = [&patches](const render::TextureInfo& texture, std::uint64_t hash,
+                                     std::span<std::uint32_t> texels) {
+            patches.on_texture_decoded(texture, hash, texels);
+        };
+    }
     device_ = render::frontend::make_device(backend, imgui);
     if (!device_ || !device_->start(window, validation, vram_, transform)) {
         error = device_ ? device_->error() : "backend not compiled";

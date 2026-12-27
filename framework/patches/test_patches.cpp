@@ -68,6 +68,18 @@ TEST_CASE("patch selection survives startup and live synchronization without boo
     std::filesystem::remove(path);
 }
 
+TEST_CASE("texture filtering is optional for both empty and legacy patch registries") {
+    const Patches empty({});
+    CHECK(empty.empty());
+    constexpr std::array factories{make_patch};
+    const Patches legacy(factories);
+    CHECK_FALSE(legacy.empty());
+    CHECK(legacy.texture_filter() == nullptr);
+    constexpr TextureTransformFilter filter = [](const render::TextureInfo&) { return false; };
+    const Patches selected(factories, filter);
+    CHECK(selected.texture_filter() == filter);
+}
+
 TEST_CASE("patch defaults, legacy keys and type checks are shared by the overlay and boot") {
     static constexpr std::array<std::string_view, 2> old{"a", "b"};
     const PatchMenuEntry flag{"enabled", "switch", "test", MenuOption::toggle(true), false, old};

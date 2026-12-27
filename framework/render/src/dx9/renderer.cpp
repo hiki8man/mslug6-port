@@ -353,7 +353,7 @@ void Renderer::evict_textures(std::size_t target, bool force) {
 Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
     const bool gpu_pal =
         supports_l8_ && source.valid &&
-        is_gpu_palette_eligible(source.info, static_cast<bool>(transform_));
+        is_gpu_palette_eligible(source.info, source.needs_transform);
     const auto key =
         gpu_pal ? gpu_palette_cache_key(source.tcw, source.tsp, source.info.stride)
                 : source.cache_key();
@@ -387,8 +387,8 @@ Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
                 ++failed;
                 return {};
             }
-            if (!entry.gpu_palette && transform_)
-                transform_(info, hash, decoded_pixels_);
+            if (source.needs_transform)
+                transform_.apply(info, hash, decoded_pixels_);
             const D3DFORMAT fmt = entry.gpu_palette ? D3DFMT_L8 : texture_format_;
             if (!entry.image && !check(device_->CreateTexture(info.width, info.height, 1,
                                                               D3DUSAGE_DYNAMIC, fmt, D3DPOOL_DEFAULT,

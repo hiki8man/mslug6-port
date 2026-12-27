@@ -411,10 +411,10 @@ void Renderer::evict_textures(std::size_t target, bool force) {
 
 Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
     const bool gpu_pal =
-        source.valid && is_gpu_palette_eligible(source.info, static_cast<bool>(transform_));
+        source.valid && is_gpu_palette_eligible(source.info, source.needs_transform);
     const DXGI_FORMAT native16_fmt =
         (!gpu_pal && source.valid &&
-         is_native_16bit_eligible(source.info, static_cast<bool>(transform_)))
+         is_native_16bit_eligible(source.info, source.needs_transform))
             ? native16_formats_[static_cast<unsigned>(source.info.format)]
             : DXGI_FORMAT_UNKNOWN;
     const bool native16 = native16_fmt != DXGI_FORMAT_UNKNOWN;
@@ -454,8 +454,8 @@ Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
                 ++failed;
                 return {};
             }
-            if (!entry.gpu_palette && !entry.native16 && transform_)
-                transform_(info, hash, decoded_pixels_);
+            if (source.needs_transform)
+                transform_.apply(info, hash, decoded_pixels_);
             const void* src = entry.gpu_palette
                                   ? static_cast<const void*>(decoded_indices_.data())
                                   : (entry.native16

@@ -35,7 +35,7 @@ the selected bindings and handles rebinding. The UI receives device snapshots.
    sprite annotations.
 
 The launcher reads `[video].backend` from `local/config.toml` when launched with
-`--config game/game.toml` and from `data/config.toml` in portable mode.
+`--config game/game.toml` and from `config.toml` beside the executable in portable mode.
 The default `auto` order is `dx11`,
 `vulkan`, `dx9`, then `opengl`. A command-line override takes priority over the saved preference.
 Each failed attempt releases its graphics resources and SDL window before the next attempt.
@@ -178,6 +178,15 @@ Worth knowing:
 The Vulkan texture cache uses the texture parameters to find entries. It tracks writes
 to VRAM and palette banks so a changed tile can be updated without discarding unrelated
 textures. See [`texture_cache.cpp`](../framework/render/src/vk/texture_cache.cpp).
+
+The [game profile](../game/game.cpp) limits CPU texture repair to 256×256
+VQ-compressed RGB565 textures without mipmaps. The [Stage 2 Boss Sky
+Fix](../game/patches/stage_2_boss_sky.cpp) checks a hash of the texture codebook and indices
+before repairing the decoded edges. The cache reuses the result until the source
+changes. Other eligible textures can still use GPU palette lookup on all
+four backends and native 16-bit uploads on Vulkan and Direct3D 11 where
+supported. This selector is separate from the sprite filters below. Include
+any additional formats a new texture patch needs in `texture_transform_filter`.
 
 How a texture and the vertex colour combine is the TSP word's shading instruction: decal replaces
 the colour, modulate multiplies it, and the two "alpha" variants also use the vertex colour's

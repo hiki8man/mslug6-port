@@ -32,8 +32,7 @@ struct Target {
 
 class Renderer {
 public:
-    using TextureTransform =
-        std::function<void(const TextureInfo&, std::uint64_t, std::span<std::uint32_t>)>;
+    using TextureTransform = ::dream::render::TextureTransform;
 
     bool create(SDL_Window* window, bool vsync, bool validation, bool classic = false);
 #ifdef DREAM_WITH_DX9_CLASSIC

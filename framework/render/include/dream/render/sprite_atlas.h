@@ -17,8 +17,7 @@ namespace dream::render {
 // Per-frame packing for small PVR textures. GPU pages belong to each backend.
 class SpriteAtlas {
 public:
-    using TextureTransform =
-        std::function<void(const TextureInfo&, std::uint64_t, std::span<std::uint32_t>)>;
+    using TextureTransform = ::dream::render::TextureTransform;
     static constexpr unsigned kSide = 256;
     static constexpr unsigned kTile = 16;
 
@@ -27,6 +26,7 @@ public:
         TextureInfo info;
         bool valid = false;
         bool tiled = false;
+        bool needs_transform = false;
         std::size_t page = 0;
         std::uint64_t hash = 0;
         // Pixel origin, inverse page side, tile side. Zero for standalone textures.

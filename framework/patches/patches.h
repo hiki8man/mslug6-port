@@ -41,6 +41,7 @@ struct PatchOptions {
 class Patch;
 using PatchFactory = std::unique_ptr<Patch> (*)();
 using TextureHash = std::function<std::uint64_t(const render::Polygon&)>;
+using TextureTransformFilter = bool (*)(const render::TextureInfo&);
 
 struct RenderBackgroundPatch {
     const Patch* patch;  // owned by Patches until the video worker exits
@@ -49,7 +50,8 @@ struct RenderBackgroundPatch {
 
 class Patches {
 public:
-    explicit Patches(std::span<const PatchFactory> factories);
+    explicit Patches(std::span<const PatchFactory> factories,
+                     TextureTransformFilter texture_filter = nullptr);
     ~Patches();
 
     bool configure(const std::filesystem::path& settings_path,
@@ -65,6 +67,8 @@ public:
     void on_guest_vblank(System& sys);
     void on_window_vblank(System& sys, const aica::Aica* aica);
     void on_display_render(std::uint64_t frame);
+    bool empty() const noexcept { return patches_.empty(); }
+    TextureTransformFilter texture_filter() const noexcept { return texture_filter_; }
     void on_texture_decoded(const render::TextureInfo& texture, std::uint64_t content_hash,
                             std::span<std::uint32_t> pixels) const;
     std::vector<RenderBackgroundPatch> capture_render_background(System& sys) const;
@@ -74,6 +78,7 @@ public:
     void on_run_stopped(System& sys);
 
 private:
+    TextureTransformFilter texture_filter_;
     std::vector<std::unique_ptr<Patch>> patches_;
     std::vector<std::pair<Patch*, std::optional<int>>> live_patches_;
 };

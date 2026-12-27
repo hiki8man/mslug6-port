@@ -48,7 +48,7 @@ void switch_fiber(void* target) {
 
 SessionProfile::SessionProfile(const char* executable, const boot::GameProfile& g,
                                const std::string& config, Adapter adapter)
-    : game(g), patches(g.patches), crop_enabled(adapter.crop_enabled) {
+    : game(g), patches(g.patches, g.texture_transform_filter), crop_enabled(adapter.crop_enabled) {
     boot::BootOptions options;
     options.config = config;
     const auto result = boot::load_boot_profile(executable, game, options, profile);
