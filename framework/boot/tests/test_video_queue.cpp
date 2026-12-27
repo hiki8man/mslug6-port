@@ -246,8 +246,9 @@ TEST_CASE("video: a disk frame retains all RGBA pixels and scanout metadata") {
     CHECK(restored.shown.concat == source.shown.concat);
 
     SlotBytes broken = *image;
+    REQUIRE(broken.size() >= 24);
     SUBCASE("short header") {
-        broken.resize(1);
+        broken.erase(broken.begin() + 1, broken.end());
     }
     SUBCASE("short payload") {
         broken.pop_back();

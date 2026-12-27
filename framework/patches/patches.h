@@ -51,7 +51,7 @@ struct RenderBackgroundPatch {
 class Patches {
 public:
     explicit Patches(std::span<const PatchFactory> factories,
-                     TextureTransformFilter texture_filter = nullptr);
+                     TextureTransformFilter filter = nullptr);
     ~Patches();
 
     bool configure(const std::filesystem::path& settings_path,

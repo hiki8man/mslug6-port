@@ -81,7 +81,7 @@ inline u64 mulhi_u64(u64 a, u64 b) noexcept {
     (void)_umul128(a, b, &hi);
     return hi;
 #elif defined(__SIZEOF_INT128__)
-    return static_cast<u64>((static_cast<unsigned __int128>(a) * b) >> 64);
+    return static_cast<u64>((static_cast<__uint128_t>(a) * b) >> 64);
 #else
     return mulhi_u64_constexpr(a, b);
 #endif
