@@ -58,6 +58,8 @@ std::string explain(std::string_view what) {
             return tw ? "雙方遊戲版本或卡帶資料不同。" : "双方游戏版本或卡带数据不同。";
         if (what == "netplay rules or patches mismatch")
             return tw ? "雙方聯機規則或補丁不同。" : "双方联机规则或补丁不同。";
+        if (what == "netplay translation plan or patches mismatch")
+            return tw ? "雙方翻譯設定、函式清單或補丁不同。" : "双方翻译设置、函数清单或补丁不同。";
         if (what == "build or session mismatch")
             return tw ? "雙方版本或設定不一致。" : "双方版本或设置不一致。";
     }

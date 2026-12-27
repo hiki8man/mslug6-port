@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "dream/runtime/fenv.h"
+#include "dream/runtime/sh4/dispatch_slice.h"
 
 #include "boot/boot.h"
 #include "boot/boot_debug.h"
@@ -18,12 +19,13 @@
 #include "boot/memory_slot.h"
 #include "netplay/session_profile.h"
 #include <windows.h>
-#ifdef _M_IX86
+#if defined(_M_IX86) && !defined(AW_AOT_DISPATCH_SLICE)
 #include <immintrin.h>
 #endif
 
 namespace dream::netplay {
 namespace {
+#ifndef AW_AOT_DISPATCH_SLICE
 #ifdef _M_IX86
 // XP does not support FIBER_FLAG_FLOAT_SWITCH. Each fiber keeps its own
 // x87 and SSE context on its stack, including the SH-4 rounding mode.
@@ -40,6 +42,7 @@ void switch_fiber(void* target) {
     SwitchToFiber(target);
 }
 #endif
+#endif
 }  // namespace
 
 SessionProfile::SessionProfile(const char* executable, const boot::GameProfile& g,
@@ -54,7 +57,7 @@ SessionProfile::SessionProfile(const char* executable, const boot::GameProfile& 
     }
     if (result != boot::ParseResult::Ok)
         throw std::runtime_error("could not load game profile");
-    verify_session_data(game, profile.config, adapter.compatibility);
+    verify_session_data(game, profile.config, adapter.compatibility, adapter.enabled_patches);
     // The window may read local controls and presentation preferences. The
     // simulated board never inherits personal NVRAM or local patch options.
     profile.config.atomiswave->flash_path.reset();
@@ -85,11 +88,18 @@ struct Machine::Impl {
     boot::GuestRun guest;
     boot::BootOptions options;
     decltype(machine.replayed) input_log;
+#ifdef AW_AOT_DISPATCH_SLICE
+    // GCC i686 tracks exception frames per thread. Returning through the
+    // dispatcher avoids sharing that chain between two Windows fiber stacks.
+    sh4::DispatchSlice slice;
+    std::uint32_t* resume_pc = &slice.pc;
+#else
     void* host = nullptr;
     void* fiber = nullptr;
-    std::uint32_t entry = 0;
     std::uint32_t* resume_pc = nullptr;
     bool stopping = false, finished = false;
+#endif
+    std::uint32_t entry = 0;
     unsigned first = 0;
     std::size_t boot_count = 0;
     std::uint64_t latched = 0;
@@ -103,6 +113,11 @@ struct Machine::Impl {
     explicit Impl(SessionProfile& session)
         : game(session.game), profile(session.profile), patches(session.patches) {}
     ~Impl() {
+#ifdef AW_AOT_DISPATCH_SLICE
+        if (slice.ready)
+            patches.on_run_stopped(machine.sys);
+    }
+#else
         if (fiber) {
             if (!finished) {
                 stopping = true;
@@ -121,12 +136,25 @@ struct Machine::Impl {
         self.finished = true;
         switch_fiber(self.host);
     }
+#endif
     void resume(std::uint64_t expected) {
+#ifdef AW_AOT_DISPATCH_SLICE
+        struct ResetFP {
+            fenv::Mode mode = fenv::current();
+            ~ResetFP() { fenv::apply(mode); }
+        } reset;
+        auto& sys = machine.sys;
+        fenv::apply(fenv::from_fpscr(sys.ctx.fpscr));
+        sh4::run_slice(sys.ctx, sys.memory, entry, slice);
+        if (!slice.paused)
+            throw std::runtime_error("guest returned before VBlank");
+#else
         if (!fiber || finished)
             throw std::logic_error("guest is not active");
         switch_fiber(fiber);
         if (finished)
             throw std::runtime_error(guest.stop);
+#endif
         if (latched != expected) {
             std::fprintf(stderr, "expected VBlank %llu, latched %llu\n", expected, latched);
             throw std::runtime_error("missed VBlank");
@@ -167,6 +195,9 @@ struct Machine::Impl {
         };
         // Capture only at the outer dispatcher, after the VBlank callbacks
         // have unwound. Never serialize a host stack or a fiber address.
+#ifdef AW_AOT_DISPATCH_SLICE
+        slice.ready = [this] { return machine.sys.take_vblank_dispatch(); };
+#else
         guest.on_dispatch = [this](std::uint32_t& pc) {
             if (!machine.sys.take_vblank_dispatch())
                 return;
@@ -178,6 +209,7 @@ struct Machine::Impl {
             if (stopping)
                 throw boot::StopRun{"rollback session finished"};
         };
+#endif
         m.pvr.on_render = [this, original = std::move(m.pvr.on_render)](const auto& words) {
             if (original)
                 original(words);
@@ -210,7 +242,7 @@ std::span<const Machine::BootInput> Machine::boot_inputs() const {
 void Machine::start(const Boot& args, std::span<const BootInput> prefix) {
     auto& p = *impl_;
     if (!args.first || !p.profile.config.atomiswave || p.profile.config.atomiswave->flash_path ||
-        p.host)
+        p.first)
         throw std::invalid_argument("invalid boot");
     p.first = args.first;
     p.adapter = args.adapter;
@@ -235,6 +267,7 @@ void Machine::start(const Boot& args, std::span<const BootInput> prefix) {
         p.input_log.assign(prefix.begin(), prefix.end());
     p.entry = cfg.entry;
     p.bind();
+#ifndef AW_AOT_DISPATCH_SLICE
 #ifdef _M_IX86
     p.host = ConvertThreadToFiber(nullptr);
 #else
@@ -245,6 +278,7 @@ void Machine::start(const Boot& args, std::span<const BootInput> prefix) {
     p.fiber = CreateFiberEx(65536, 16u << 20, fiber_flags, Impl::execute, &p);
     if (!p.fiber)
         throw std::runtime_error("cannot create guest fiber");
+#endif
     p.resume(args.first - 1);
     p.boot_count = p.machine.replay_next;
     p.machine.replay_next = 0;

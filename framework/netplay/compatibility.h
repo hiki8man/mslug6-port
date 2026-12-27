@@ -19,6 +19,7 @@ namespace netplay {
 struct Compatibility {
     std::uint32_t protocol = 2, core = 4;  // Guest netplay skips AICA mix/DSP output.
     std::uint32_t game = 0, rules = 0, program_crc = 0, mode = 0;
+    // With interpreter fallback, patches also covers the linked translation plan.
     std::uint64_t cartridge = 0, patches = 0;
 
     bool operator==(const Compatibility&) const = default;
@@ -28,7 +29,7 @@ Compatibility linked_compatibility(const boot::GameProfile& game, std::uint32_t 
                                    std::uint32_t rules_revision, std::uint32_t program_crc,
                                    std::span<const std::string_view> patches);
 void verify_session_data(const boot::GameProfile& game, const translator::GameConfig& config,
-                         const Compatibility& expected);
+                         const Compatibility& expected, std::span<const std::string_view> patches);
 void require_compatible(const Compatibility& local, const Compatibility& peer);
 
 }  // namespace netplay

@@ -13,6 +13,8 @@
 #include "dream/runtime/sh4/abi.h"
 #include "dream/runtime/sh4/deferred_rte.h"
 #include "dream/runtime/sh4/dispatch.h"
+#include "dream/runtime/sh4/dispatch_slice.h"
+#include "dream/runtime/sh4/translation_plan.h"
 #ifdef DREAM_DEV_INTERPRETER
 #include "dream/runtime/devinterp/replay.h"
 #endif
@@ -22,6 +24,8 @@
 
 namespace dream::sh4 {
 namespace {
+
+unsigned translation_pins = 0;
 
 std::vector<FunctionEntry>& table() {
     static std::vector<FunctionEntry> t;
@@ -61,6 +65,8 @@ void flush_fn_cache() noexcept {
 }  // namespace
 
 void register_functions(const FunctionEntry* entries, std::size_t count) noexcept {
+    if (translation_pins && count && std::any_of(entries, entries + count, is_translation))
+        return;
     flush_fn_cache();
     // Keyed by physical address so every RAM alias (P0/P1/P2/P3) of an entry resolves in O(log n).
     auto& t = table();
@@ -78,6 +84,8 @@ void register_functions(const FunctionEntry* entries, std::size_t count) noexcep
 }
 
 void register_resume_routes(const ResumeRoute* routes, std::size_t count) {
+    if (translation_pins)
+        return;
     auto& index = resume_routes();
     for (std::size_t i = 0; i < count; ++i) {
         const auto [pc, owner] = routes[i];
@@ -132,13 +140,28 @@ ReplayScope::~ReplayScope() {
 #endif
 }
 
+TranslationPlan translation_plan() noexcept {
+    return {table(), resume_routes(), g_interp_lo, g_interp_hi, g_interp_set};
+}
+
+TranslationPin::TranslationPin() noexcept {
+    ++translation_pins;
+}
+TranslationPin::~TranslationPin() {
+    --translation_pins;
+}
+
 void set_interpret_range(std::uint32_t lo, std::uint32_t hi) noexcept {
+    if (translation_pins)
+        return;
     g_interp_lo = lo & 0x1FFFFFFFu;
     g_interp_hi = hi & 0x1FFFFFFFu;
     flush_fn_cache();  // hiding a function changes what find_function answers for it
 }
 
 void set_interpret_functions(const std::vector<std::pair<std::uint32_t, std::uint32_t>>& fns) {
+    if (translation_pins)
+        return;
     g_interp_set.clear();
     g_interp_set.reserve(fns.size());
     for (const auto& [lo, hi] : fns)
@@ -367,13 +390,15 @@ struct DispatchScope {
 #endif
 
 template <typename Start>
-void run_guest_impl(Ctx& c, ::dream::Memory& m, Start start, const DispatchHook* hook = nullptr) {
+void run_guest_impl(Ctx& c, ::dream::Memory& m, Start start, const DispatchHook* hook = nullptr,
+                    DispatchSlice* slice = nullptr) {
 #ifdef DREAM_NETPLAY
-    DispatchScope dispatch(hook ? &c : nullptr);
+    DispatchScope dispatch(hook || slice ? &c : nullptr);
 #endif
-    const std::uint32_t stop_pr = c.pr;
-    std::uint32_t pc = 0;
-    bool resumed = false;
+    bool resumed = slice && std::exchange(slice->paused, false);
+    const std::uint32_t stop_pr = resumed ? slice->stop_pr : c.pr;
+    std::uint32_t pc = resumed ? slice->pc : 0;
+    bool at_boundary = resumed;
     for (;;) {
         try {
             if (!resumed) {
@@ -384,6 +409,13 @@ void run_guest_impl(Ctx& c, ::dream::Memory& m, Start start, const DispatchHook*
             // comes back here and continues at PR.
             if (hook)
                 (*hook)(pc);
+            if (slice && !at_boundary && slice->ready()) {
+                slice->stop_pr = stop_pr;
+                slice->pc = pc;
+                slice->paused = true;
+                return;
+            }
+            at_boundary = false;
             if (resume_with_rte_scope(c, m, pc)) {
                 pc = c.pc;
                 if (pc == stop_pr)
@@ -427,6 +459,10 @@ void run_guest(Ctx& c, ::dream::Memory& m, GuestFn entry) {
 
 void run_with_dispatch(Ctx& c, Memory& memory, std::uint32_t entry, const DispatchHook& hook) {
     run_guest_impl(c, memory, [&] { call_indirect(c, memory, entry); }, hook ? &hook : nullptr);
+}
+
+void run_slice(Ctx& c, Memory& memory, std::uint32_t entry, DispatchSlice& slice) {
+    run_guest_impl(c, memory, [&] { call_indirect(c, memory, entry); }, nullptr, &slice);
 }
 
 #ifdef DREAM_NETPLAY

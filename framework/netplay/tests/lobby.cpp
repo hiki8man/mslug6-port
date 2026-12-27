@@ -5,10 +5,13 @@
 #include <chrono>
 #include <future>
 #include <random>
+#include <string>
 #include <thread>
 #include <vector>
 
 #include "dream/runtime/pvr/spg.h"
+#include "dream/runtime/sh4/translation_plan.h"
+#include "dream/translator/config/game_config.h"
 
 #include "boot/boot.h"
 #include "doctest.h"
@@ -165,6 +168,74 @@ TEST_CASE("compatibility ignores paths and formatting but preserves game and pat
                            "[binary]\npath='test.bin'\nload_address=0x8C010000\nentry=0x8C010000\n"
                            "[atomiswave]\ncart='local/cart'\n";
     CHECK(identify().cartridge != id.cartridge);
+}
+
+TEST_CASE("netplay pins the linked dispatch plan until the last session leaves") {
+    const auto before = sh4::translation_plan();
+    constexpr auto pc = 0x8cffff00u;
+    {
+        sh4::TranslationPin session;
+        {
+            auto nested = session;
+            sh4::set_interpret_range(pc, pc + 4);
+        }
+        sh4::set_interpret_functions({{pc, pc + 4}});
+        const sh4::FunctionEntry entry{pc, nullptr, nullptr, 0, pc + 4};
+        const sh4::ResumeRoute route{pc + 2, pc};
+        sh4::register_functions(&entry, 1);
+        sh4::register_resume_routes(&route, 1);
+        const auto pinned = sh4::translation_plan();
+        CHECK(pinned.hidden_lo == before.hidden_lo);
+        CHECK(pinned.hidden_hi == before.hidden_hi);
+        CHECK(pinned.hidden.empty());
+        CHECK(pinned.entries.size() == before.entries.size());
+        CHECK_FALSE(pinned.routes.contains(pc + 2));
+    }
+    sh4::set_interpret_range(pc, pc + 4);
+    CHECK(sh4::translation_plan().hidden_lo == (pc & 0x1fffffffu));
+    sh4::set_interpret_range(0, 0);
+}
+
+TEST_CASE("fallback netplay compares semantic discovery rules and dispatch overrides") {
+    rom::ChipSpec chips[] = {{{"chip", 0, 4096}, 1234}};
+    rom::Cartridge cart{chips, 1, 8, 256, "game.bin"};
+    boot::GameProfile game{};
+    game.id = "example";
+    game.cartridge = &cart;
+    const std::string config = "[game]\nid='example'\ntitle='Test'\nregion='JP'\n"
+                               "[binary]\npath='test.bin'\nload_address=0x8C010000\n"
+                               "entry=0x8C010000\n[atomiswave]\ncart='local/cart'\n[functions]\n";
+    auto identify = [&](const std::string& rules) {
+        const auto text = config + rules;
+        auto profile = game;
+        profile.embedded_config = text.c_str();
+        return linked_compatibility(profile, 1, 1, 42, {});
+    };
+    const auto id = identify("");
+#if defined(DREAM_RUNTIME_INTERPRETER) || defined(DREAM_DEV_INTERPRETER)
+    CHECK((id.mode & 2u) != 0);
+    const auto seeded = identify("extra=[0x8c010008, 0x8c010010]");
+    CHECK(seeded == identify("extra=[0x8c010010, 0x8c010008, 0x8c010008]"));
+    CHECK_THROWS_WITH(require_compatible(id, seeded), "netplay translation plan or patches mismatch");
+    CHECK(id != identify("exclude=[0x8c010008]"));
+    CHECK(id != identify("sweep=false"));
+    CHECK(id != identify("[hooks]\n'0x8c010008'='foo'"));
+    CHECK(id != identify("[[relocations]]\nsource=0x8c010000\nsize=8\ndest=0x8c020000"));
+    sh4::set_interpret_functions({{0x8c010008, 0x8c01000c}});
+    const auto masked = identify("");
+    sh4::set_interpret_functions({});
+    CHECK(masked != id);
+    CHECK(identify("") == id);
+    translator::GameConfig local;
+    std::string error;
+    game.embedded_config = config.c_str();
+    REQUIRE(translator::parse_game_config(config + "pointers=false", {}, local, error));
+    CHECK_THROWS_WITH(verify_session_data(game, local, id, {}),
+                      "netplay translation plan or patches mismatch");
+#else
+    CHECK((id.mode & 2u) == 0);
+    CHECK(id.patches == 14695981039346656037ull);  // Original empty patch fingerprint.
+#endif
 }
 
 TEST_CASE("netplay checks every compatibility field independently") {
