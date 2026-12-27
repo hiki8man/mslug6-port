@@ -330,8 +330,11 @@ struct Room::Link {
                 if (n > static_cast<int>(sizeof(Header))) {
                     if (inputs.size() < 256)
                         inputs.emplace_back(buf.data() + sizeof(Header), buf.data() + n);
-                    else
+                    else {
                         ++input_drops;
+                        if (worker)
+                            worker->drop_input();
+                    }
                 }
                 continue;
             }
@@ -754,6 +757,8 @@ void Room::negotiate(Boot& boot, Parameters& p, unsigned steps) {
 // the speculative frontier. Agree on the trigger before choosing a common
 // comparison point. Neither side can request arbitrary future steps.
 int Room::align_load(int marker, Load kind, int simulated, const std::function<void()>& pump) {
+    // Called only for a confirmed trigger, never for a speculative load marker.
+    link_->worker->set_phase(ReceiveStats::Load);
     const std::array<int, 3> local{marker, static_cast<int>(kind), simulated};
     const auto other = link_->swap(local, pump);
     check(other[0] == marker && other[1] == local[1], "different confirmed loading triggers");
@@ -769,6 +774,10 @@ int Room::align_load(int marker, Load kind, int simulated, const std::function<v
 
 void Room::barrier(unsigned kind, int frame, std::uint64_t state, std::uint64_t inputs,
                    const Output& output, const std::function<void()>& pump) {
+    if (kind == 0)
+        link_->worker->set_phase(ReceiveStats::Sync);
+    else if (kind == 3)
+        link_->worker->set_phase(ReceiveStats::Finish);
     const Point local{state, inputs, output.ta, output.pcm, frame, kind};
     const auto started = Clock::now();
     const auto peer = link_->swap(local, pump);
@@ -782,6 +791,9 @@ void Room::barrier(unsigned kind, int frame, std::uint64_t state, std::uint64_t 
     check(peer.ta == output.ta, "confirmed draw commands differ");
     check(peer.pcm == output.pcm, "confirmed guest PCM differs");
     check(peer.state == state, "board memory or devices differ");
+    // Load entry (1) stays in lockstep until the matching exit (2) passes.
+    if (kind == 0 || kind == 2)
+        link_->worker->set_phase(ReceiveStats::Play);
     DREAM_LOG_INFO(Netplay, "Barrier passed kind=%u frame=%d wait_ms=%.2f", kind, frame,
                    std::chrono::duration<double, std::milli>(Clock::now() - started).count());
 }

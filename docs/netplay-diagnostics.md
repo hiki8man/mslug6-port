@@ -20,7 +20,10 @@ The lobby and game keep the same IPv4 UDP socket. After the Hello exchange a Win
 | `last_sample_idle_ms` | Receive silence at the last half-second timing sample. Gekko clears the live reading on disconnect. |
 | `Input waits` | Number of failed advances with exhausted prediction, total and longest wait, peak unacknowledged frames and longest sample gap outside loading. Repeated polls during a single wait count once. |
 | `UDP` | Per-process packet counts, queue peaks, full transmit queue attempts, receive drops, longest packet gaps and socket errors. Queue pressure alone cannot measure Internet packet loss. |
+| `UDP phase` | Local phase at the time of each queue operation. `packets` includes all received datagrams, `peak` counts queued datagrams, and `dropped` counts arrivals discarded by a full receive ring. The five drop counts sum to `rx_dropped`. `input_dropped` counts overflows of the separate queue for validated Gekko packets. |
 | `Corrections` | Number and cost of rollback corrections, first-step reuse and corrections above one VBlank. |
+
+Read the five phase rows on each peer separately. `boot` covers pre-run and initial hashing. `sync` covers the first barrier. `play` includes predictions and corrections. `load` starts when the peers align a confirmed load and lasts through its exit barrier. `finish` covers the final barrier and drain. One peer can be in `sync` while the other is still in `boot`.
 
 See [runtime logging](logging.md) for verbosity and crash dump settings. Crash dumps remain off by default.
 

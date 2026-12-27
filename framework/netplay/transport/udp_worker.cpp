@@ -33,10 +33,19 @@ UdpWorker::~UdpWorker() {
     WSASetEvent(wake_);
     thread_.join();
     release();
+    constexpr const char* names[]{"boot", "sync", "play", "load", "finish"};
+    static_assert(std::size(names) == ReceiveStats::Count);
+    unsigned dropped = 0;
+    for (unsigned i = 0; i < ReceiveStats::Count; ++i) {
+        const auto& c = stats_.by_phase[i];
+        dropped += c.dropped;
+        DREAM_LOG_INFO(Netplay, "UDP phase=%s packets=%u peak=%u dropped=%u input_dropped=%u",
+                       names[i], c.packets, c.peak, c.dropped, c.input_dropped);
+    }
     DREAM_LOG_INFO(Netplay,
                    "UDP tx=%u rx=%u tx_peak=%u rx_peak=%u tx_busy=%u rx_dropped=%u "
                    "tx_gap_ms=%lld rx_gap_ms=%lld send_errors=%u recv_errors=%u error=%d",
-                   sent_.packets, received_.packets, tx_.peak(), rx_.peak(), full_, dropped_,
+                   sent_.packets, received_.packets, tx_.peak(), rx_.peak(), full_, dropped,
                    sent_.gap, received_.gap, sent_.errors, received_.errors, error_.load());
 }
 
@@ -122,12 +131,12 @@ bool UdpWorker::drain() noexcept {
         if (!n)
             continue;
         received_.record();
-        if (slot) {
+        // Snapshot the phase before publishing a packet that can advance it.
+        // A ring still full from the previous phase counts as full here too.
+        auto& phase = stats_.current();
+        if (slot)
             packet.size = n;
-            rx_.publish();
-        } else {
-            ++dropped_;
-        }
+        phase.record(slot ? rx_.publish() : rx_.capacity, !slot);
     }
     return true;
 }

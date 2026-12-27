@@ -82,6 +82,40 @@ TEST_CASE("bounded UDP queues preserve old datagrams and wrap in order") {
     CHECK(q.peak() == 4);
 }
 
+TEST_CASE("UDP queue drops and peaks follow the local phase at receipt") {
+    DatagramRing<2> ring;
+    ReceiveStats stats;
+    auto receive = [&] {
+        auto* slot = ring.next();
+        stats.current().record(slot ? ring.publish() : ring.capacity, !slot);
+    };
+    receive();
+    receive();
+    receive();
+    stats.phase = ReceiveStats::Sync;
+    ring.pop();
+    receive();
+    stats.phase = ReceiveStats::Play;
+    ++stats.current().input_dropped;
+    stats.phase = ReceiveStats::Load;
+    receive();
+    ring.pop();
+    ring.pop();
+    stats.phase = ReceiveStats::Play;
+    receive();
+    CHECK(stats.by_phase[ReceiveStats::Boot].packets == 3);
+    CHECK(stats.by_phase[ReceiveStats::Boot].peak == 2);
+    CHECK(stats.by_phase[ReceiveStats::Boot].dropped == 1);
+    CHECK(stats.by_phase[ReceiveStats::Sync].peak == 2);
+    CHECK(stats.by_phase[ReceiveStats::Sync].dropped == 0);
+    CHECK(stats.by_phase[ReceiveStats::Play].dropped == 0);
+    CHECK(stats.by_phase[ReceiveStats::Play].peak == 1);
+    CHECK(stats.by_phase[ReceiveStats::Play].input_dropped == 1);
+    CHECK(stats.by_phase[ReceiveStats::Load].dropped == 1);
+    CHECK(stats.by_phase[ReceiveStats::Load].peak == 2);
+    CHECK(stats.by_phase[ReceiveStats::Finish].packets == 0);
+}
+
 constexpr Compatibility test_id{2, 1, 1, 1, 0x12345678, 1, 456, 789};
 
 constexpr RoomRule test_rules[]{
