@@ -375,4 +375,29 @@ TEST_CASE("video: taking one machine's snapshot cannot consume another's dirty p
     CHECK((*(*new_a)[0])[0] == 1);
     CHECK((*(*new_b)[1])[0] == 2);
 }
+
+TEST_CASE("video: VBlank input poll wakes the window thread and requires a fresh ack") {
+    VideoQueue queue;
+    const auto stale_seq = queue.input_request_seq();
+    std::atomic<bool> done{false};
+    auto waiter = std::async(std::launch::async, [&] {
+        queue.request_input_poll(2000);
+        done = true;
+    });
+    queue.wait_for_input_poll(2000);
+    const auto fresh_seq = queue.input_request_seq();
+    REQUIRE(fresh_seq == stale_seq + 1);
+    // An acknowledgement captured before the request must not satisfy it.
+    queue.ack_input_poll(stale_seq);
+    CHECK_FALSE(done.load());
+    dream::maple::ControllerState pad{};
+    pad.buttons = static_cast<std::uint16_t>(~dream::maple::kA);
+    queue.publish_input(pad, {}, false, false);
+    queue.ack_input_poll(fresh_seq);
+    waiter.get();
+    CHECK(done.load());
+    dream::maple::ControllerState p2{};
+    bool coin1 = false, coin2 = false;
+    CHECK(queue.read_input(p2, coin1, coin2).buttons == pad.buttons);
+}
 }  // namespace

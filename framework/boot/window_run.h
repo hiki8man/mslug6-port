@@ -64,10 +64,12 @@ private:
     WindowRunState window_state;
     bool restart_renderer = false;
     bool attached = false;
+    bool sampled_this_vblank = false;
     bool audio_monitor = false;
     std::uint64_t last_underflows = 0, last_dropped = 0;
     std::function<void(const std::vector<std::uint32_t>&)> previous_render;
     std::function<void()> previous_vblank;
+    std::function<void()> previous_maple_read;
 
     using HostClock = std::chrono::steady_clock;
     HostClock::duration paused_for{};

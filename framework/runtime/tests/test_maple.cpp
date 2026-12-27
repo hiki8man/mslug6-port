@@ -146,3 +146,31 @@ TEST_CASE("a trigger keeps its travel") {
     CHECK(trigger_byte(-1.0f) == 0x00);
     CHECK(trigger_byte(2.0f) == 0xFF);
 }
+
+TEST_CASE("maple: before_condition_read runs once per DMA list and updates the reply") {
+    Rig r;
+    auto c2 = std::make_unique<maple::Controller>();
+    auto* pad2 = c2.get();
+    r.bus.attach(1, std::move(c2));
+    unsigned calls = 0;
+    r.bus.before_condition_read = [&] {
+        ++calls;
+        r.pad->state.buttons = static_cast<std::uint16_t>(~maple::kA);
+        pad2->state.buttons = static_cast<std::uint16_t>(~maple::kB);
+    };
+    auto& m = r.sys.memory;
+    // Two kGetCondition frames in one DMA list (port 0 then port 1).
+    m.write32(0x8C100000u, (0u << 16) | 1u);
+    m.write32(0x8C100004u, 0x8C100100u);
+    m.write32(0x8C100008u, maple::kGetCondition | (0x20u << 8) | (0x00u << 16) | (1u << 24));
+    m.write32(0x8C10000Cu, maple::kInput);
+    m.write32(0x8C100010u, 0x80000000u | (1u << 16) | 1u);
+    m.write32(0x8C100014u, 0x8C100200u);
+    m.write32(0x8C100018u, maple::kGetCondition | (0x60u << 8) | (0x40u << 16) | (1u << 24));
+    m.write32(0x8C10001Cu, maple::kInput);
+    r.kick(0x8C100000u);
+    r.sys.sched.advance(400'000);
+    CHECK(calls == 1u);
+    CHECK(m.read16(0x8C100108u) == static_cast<std::uint16_t>((~maple::kA) | 0xF901u));
+    CHECK(m.read16(0x8C100208u) == static_cast<std::uint16_t>((~maple::kB) | 0xF901u));
+}

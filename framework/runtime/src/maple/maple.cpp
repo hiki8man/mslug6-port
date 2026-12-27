@@ -360,6 +360,7 @@ void Bus::start_dma() {
     out_.clear();
     std::uint32_t addr = mdstar & 0x1FFFFFE0u;
     std::uint64_t bits_in = 0, bits_out = 0;
+    bool sampled = false;
     const bool swap = mmsel == 0;
     auto rd = [&](std::uint32_t a) {
         const std::uint32_t v = memory_.read32(a);
@@ -392,6 +393,11 @@ void Bus::start_dma() {
                     if (expansion_[port][slot])
                         sender |= static_cast<std::uint8_t>(1u << slot);
             if (dev) {
+                if (!sampled && command == kGetCondition) {
+                    sampled = true;
+                    if (before_condition_read)
+                        before_condition_read();
+                }
                 Payload out;
                 const Reply reply = dev->handle(command, args.data(), args.size(), out);
                 const auto& b = out.bytes();

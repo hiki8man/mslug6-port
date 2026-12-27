@@ -87,15 +87,56 @@ std::shared_ptr<const VideoPages> VideoSnapshots::capture(dream::mem::DcMemory& 
     if (pages_ && dirty.none())
         return pages_;
     auto next = pages_ ? std::make_shared<VideoPages>(*pages_) : std::make_shared<VideoPages>();
-    for (std::size_t i = 0; i < next->size(); ++i) {
-        if (pages_ && !dirty[i])
+    for (std::size_t c = 0; c < kVideoChunkCount; ++c) {
+        const std::size_t base = c * kVideoPagesPerChunk;
+        bool chunk_dirty = !pages_;
+        if (!chunk_dirty) {
+            for (std::size_t j = 0; j < kVideoPagesPerChunk; ++j) {
+                if (dirty[base + j]) {
+                    chunk_dirty = true;
+                    break;
+                }
+            }
+        }
+        if (!chunk_dirty)
             continue;
-        auto page = std::make_shared<VideoPage>();
-        std::memcpy(page->data(), memory.vram() + i * kVideoPageSize, kVideoPageSize);
-        (*next)[i] = std::move(page);
+        auto chunk = pages_ ? std::make_shared<VideoChunk>(*pages_->chunks[c])
+                            : std::make_shared<VideoChunk>();
+        for (std::size_t j = 0; j < kVideoPagesPerChunk; ++j) {
+            if (pages_ && !dirty[base + j])
+                continue;
+            auto page = std::make_shared<VideoPage>();
+            std::memcpy(page->data(), memory.vram() + (base + j) * kVideoPageSize, kVideoPageSize);
+            (*chunk)[j] = std::move(page);
+        }
+        next->chunks[c] = std::move(chunk);
     }
     pages_ = std::move(next);
     return pages_;
+}
+
+void VideoQueue::recycle_locked(std::vector<std::uint32_t>&& stream) {
+    constexpr std::size_t kMaxPooledStreams = 6;
+    if (stream.capacity() == 0 || stream_pool_.size() >= kMaxPooledStreams)
+        return;
+    stream.clear();
+    stream_pool_.push_back(std::move(stream));
+}
+
+std::vector<std::uint32_t> VideoQueue::acquire_stream() {
+    std::lock_guard lock(mutex_);
+    if (stream_pool_.empty())
+        return {};
+    auto stream = std::move(stream_pool_.back());
+    stream_pool_.pop_back();
+    return stream;
+}
+
+void VideoQueue::recycle_stream(std::vector<std::uint32_t>&& stream) {
+    if (stream.capacity() == 0)
+        return;
+    std::lock_guard lock(mutex_);
+    recycle_locked(std::move(stream));
 }
 
 bool VideoQueue::enqueue(VideoRender draw, DrawPolicy policy) {
@@ -112,10 +153,11 @@ bool VideoQueue::enqueue(VideoRender draw, DrawPolicy policy) {
         }
         for (auto i = jobs_.end(); i != jobs_.begin();) {
             --i;
-            const auto* older = std::get_if<VideoRender>(&*i);
+            auto* older = std::get_if<VideoRender>(&*i);
             if (!older || older->done)
                 break;
             if (policy == DrawPolicy::Latest || older->address == draw.address) {
+                recycle_locked(std::move(older->stream));
                 i = jobs_.erase(i);
                 ++skipped_renders;
                 if (policy == DrawPolicy::PerTarget)
@@ -130,6 +172,7 @@ bool VideoQueue::enqueue(VideoRender draw, DrawPolicy policy) {
             return render && !render->done;
         });
         if (discard != jobs_.end()) {
+            recycle_locked(std::move(std::get<VideoRender>(*discard).stream));
             jobs_.erase(discard);
             ++skipped_renders;
         }
@@ -156,12 +199,13 @@ void VideoQueue::scan_out(VideoState display) {
         auto end = retained.begin();
         for (auto i = jobs_.end(); i != jobs_.begin();) {
             --i;
-            const auto* draw = std::get_if<VideoRender>(&*i);
+            auto* draw = std::get_if<VideoRender>(&*i);
             if (!draw)
                 continue;
             if (draw->done)
                 break;
             if (std::find(retained.begin(), end, draw->address) != end) {
+                recycle_locked(std::move(draw->stream));
                 i = jobs_.erase(i);
                 ++skipped_renders;
             } else if (end < retained.end()) {
@@ -202,10 +246,18 @@ bool VideoQueue::take(VideoWork& work) {
 }
 
 void VideoQueue::close(bool discard) {
-    std::lock_guard lock(mutex_);
-    closed_ = true;
-    if (discard)
-        jobs_.clear();
+    {
+        std::lock_guard lock(mutex_);
+        closed_ = true;
+        if (discard)
+            jobs_.clear();
+    }
+    {
+        std::lock_guard ilock(input_mutex_);
+        input_poll_closed_ = true;
+    }
+    input_request_cv_.notify_all();
+    input_ready_cv_.notify_all();
     ready_.notify_one();
 }
 
@@ -255,6 +307,37 @@ bool VideoQueue::reset_for_load(SlotData from_disk) {
 
 void VideoQueue::clear_input() {
     publish_input({}, {}, false, false);
+}
+
+std::uint64_t VideoQueue::input_request_seq() const {
+    std::lock_guard lock(input_mutex_);
+    return input_request_seq_;
+}
+
+void VideoQueue::request_input_poll(int timeout_ms) {
+    std::unique_lock lock(input_mutex_);
+    if (input_poll_closed_)
+        return;
+    const auto target = ++input_request_seq_;
+    input_request_cv_.notify_one();
+    input_ready_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] {
+        return input_poll_closed_ || input_publish_seq_ >= target;
+    });
+}
+
+void VideoQueue::wait_for_input_poll(int timeout_ms) {
+    std::unique_lock lock(input_mutex_);
+    input_request_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] {
+        return input_poll_closed_ || input_request_seq_ > input_publish_seq_;
+    });
+}
+
+void VideoQueue::ack_input_poll(std::uint64_t seq) {
+    std::lock_guard lock(input_mutex_);
+    if (seq > input_publish_seq_) {
+        input_publish_seq_ = seq;
+        input_ready_cv_.notify_all();
+    }
 }
 
 void VideoQueue::publish_input(const dream::maple::ControllerState& pad1,

@@ -218,6 +218,7 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
                 const bool sample = measure(draw->state.frame);
                 const auto start = sample ? Clock::now() : Clock::time_point{};
                 const bool result = live.render(*draw);
+                video.recycle_stream(std::move(draw->stream));
                 if (sample && result)
                     render_times.push_back(
                         std::chrono::duration<double, std::milli>(Clock::now() - start).count());
@@ -334,6 +335,7 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
                 live.window.cancel_capture();
             if ((pending & Capture) && live.imgui.capture_pending())
                 live.window.begin_capture(live.imgui.capture_device());
+            const auto poll_seq = video.input_request_seq();
             if (!live.window.poll(menu_open.load())) {
                 request_close();
                 break;
@@ -406,6 +408,9 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
                 if (!menu_open.load())
                     live.read_controls(input1, input2, coin1, coin2);
                 video.publish_input(input1, input2, coin1, coin2);
+                video.ack_input_poll(poll_seq);
+            } else {
+                video.ack_input_poll(poll_seq);
             }
             if (on_window_thread) {
                 // Bound each batch so the event loop stays responsive under heavy load.
@@ -416,9 +421,9 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
                     did_work = true;
                 }
                 if (!did_work)
-                    render::sleep_precise_ns(1'000'000);
+                    video.wait_for_input_poll(1);
             } else {
-                render::sleep_precise_ns(2'000'000);
+                video.wait_for_input_poll(4);
             }
         }
         if (on_window_thread && !state.close_requested.load()) {

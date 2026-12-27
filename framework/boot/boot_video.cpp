@@ -62,19 +62,26 @@ void Live::update_presentation() {
 void Live::select_vram(const std::shared_ptr<const VideoPages>& pages) {
     if (pages == vram_pages_)
         return;
-    auto changed = [&](std::size_t i) { return !vram_pages_ || (*vram_pages_)[i] != (*pages)[i]; };
-    for (std::size_t i = 0; i < pages->size();) {
-        if (!changed(i)) {
-            ++i;
+    for (std::size_t c = 0; c < kVideoChunkCount; ++c) {
+        if (vram_pages_ && vram_pages_->chunks[c] == pages->chunks[c])
             continue;
+        const std::size_t base = c * kVideoPagesPerChunk;
+        const auto& next_chunk = *pages->chunks[c];
+        const auto* prev_chunk = vram_pages_ ? vram_pages_->chunks[c].get() : nullptr;
+        for (std::size_t j = 0; j < kVideoPagesPerChunk;) {
+            if (prev_chunk && (*prev_chunk)[j] == next_chunk[j]) {
+                ++j;
+                continue;
+            }
+            const auto first = base + j;
+            do {
+                std::memcpy(vram_.data() + (base + j) * kVideoPageSize, next_chunk[j]->data(),
+                            kVideoPageSize);
+                ++j;
+            } while (j < kVideoPagesPerChunk && (!prev_chunk || (*prev_chunk)[j] != next_chunk[j]));
+            invalidate_textures(static_cast<std::uint32_t>(first * kVideoPageSize),
+                                static_cast<std::uint32_t>((base + j) * kVideoPageSize));
         }
-        const auto first = i;
-        do {
-            std::memcpy(vram_.data() + i * kVideoPageSize, (*pages)[i]->data(), kVideoPageSize);
-            ++i;
-        } while (i < pages->size() && changed(i));
-        invalidate_textures(static_cast<std::uint32_t>(first * kVideoPageSize),
-                            static_cast<std::uint32_t>(i * kVideoPageSize));
     }
     vram_pages_ = pages;
 }
@@ -158,7 +165,7 @@ bool Live::render(VideoRender& job) {
         slot->address = target.address;
         slot->last_render = rendered;
         slot->guest_frame = job.state.frame;
-        slot->stream = std::move(job.stream);
+        std::swap(slot->stream, job.stream);
         slot->sprite_groups = std::move(job.sprite_groups);
         slot->width = result.width;
         slot->height = result.height;

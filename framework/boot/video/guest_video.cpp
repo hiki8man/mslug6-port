@@ -29,9 +29,16 @@ void WindowRun::attach() {
     update_audio_levels();
     previous_render = std::move(machine.pvr.on_render);
     previous_vblank = std::move(machine.sys.spg.on_vblank_out);
+    previous_maple_read = std::move(machine.maple.before_condition_read);
     attached = true;
     machine.pvr.on_render = [this](const auto& stream) { render_stream(stream); };
     machine.sys.spg.on_vblank_out = [this] { vblank(); };
+    machine.maple.before_condition_read = [this] {
+        if (previous_maple_read)
+            previous_maple_read();
+        sample_input();
+        sampled_this_vblank = true;
+    };
 }
 
 void WindowRun::detach() {
@@ -43,6 +50,7 @@ void WindowRun::detach() {
 #endif
     machine.pvr.on_render = std::move(previous_render);
     machine.sys.spg.on_vblank_out = std::move(previous_vblank);
+    machine.maple.before_condition_read = std::move(previous_maple_read);
     attached = false;
 }
 
@@ -56,9 +64,11 @@ VideoState VideoSnapshots::state(System& sys, const std::uint32_t* regs) {
 }
 
 VideoRender VideoSnapshots::draw(System& sys, const std::uint32_t* regs,
-                                 std::span<const std::uint32_t> stream, const Patches& patches) {
+                                 std::span<const std::uint32_t> stream, const Patches& patches,
+                                 std::vector<std::uint32_t> recycled) {
     VideoRender job;
     job.state = state(sys, regs);
+    job.stream = std::move(recycled);
     job.stream.assign(stream.begin(), stream.end());
     job.address = regs[0x060 / 4] & 0x00FFFFFFu;
     if (!(regs[0x060 / 4] & 0x01000000u))
@@ -77,7 +87,8 @@ void WindowRun::render_stream(const std::vector<std::uint32_t>& stream) {
     DREAM_LOG_TRACE(Video, "Draw frame=%llu words=%zu",
                     static_cast<unsigned long long>(machine.sys.spg.frames()), stream.size());
     const bool to_texture = (machine.pvr.reg(0x060) & 0x01000000u) != 0;
-    auto job = snapshots.draw(machine.sys, machine.pvr.reg_block(), stream, patches);
+    auto job = snapshots.draw(machine.sys, machine.pvr.reg_block(), stream, patches,
+                              video.acquire_stream());
     if (!to_texture && !opt.writeback && live->sprite_layout)
         job.sprite_groups = game.capture_sprite_tags(stream);
     std::future<bool> completed;
@@ -221,6 +232,13 @@ void WindowRun::vblank() {
         if (window_state.close_requested.load())
             throw StopRun{"the window was closed"};
     }
+    // Publish the finished frame and pace before previous_vblank() runs maple.vblank(),
+    // so hardware-triggered Maple DMA receives fresh post-pace input immediately.
+    video.scan_out(snapshots.state(machine.sys, machine.pvr.reg_block()));
+    pace();
+    if (window_state.close_requested.load())
+        throw StopRun{"the window was closed"};
+    sampled_this_vblank = false;
     if (previous_vblank)
         previous_vblank();
     patches.on_window_vblank(machine.sys, &machine.aica);
@@ -230,10 +248,8 @@ void WindowRun::vblank() {
     });
     if (arcade)
         live->imgui.sync_arcade_settings(arcade->update(machine.sys));
-    video.scan_out(snapshots.state(machine.sys, machine.pvr.reg_block()));
-
-    sample_input();
-    pace();
+    if (!sampled_this_vblank)
+        sample_input();
     if (live->stress.point != VideoStress::Point::None)
         measure_vblank(machine.sys.spg.frames());
 #ifdef DREAM_WITH_AUDIO
@@ -259,6 +275,10 @@ void WindowRun::vblank() {
 }
 
 void WindowRun::sample_input() {
+    if (window_state.close_requested.load())
+        return;
+    if (!opt.unthrottled && machine.replayed.empty())
+        video.request_input_poll(1);
     bool coin1 = false, coin2 = false;
     dream::maple::ControllerState input2{};
     auto input1 = video.read_input(input2, coin1, coin2);

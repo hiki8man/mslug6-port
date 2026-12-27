@@ -103,7 +103,8 @@ void Live::capture(const VideoState& display) {
         }
     }
     if (FILE* f = std::fopen((std::string(stem) + ".vram").c_str(), "wb")) {
-        for (const auto& page : *display.pages) std::fwrite(page->data(), 1, page->size(), f);
+        for (const auto& chunk : display.pages->chunks)
+            for (const auto& page : *chunk) std::fwrite(page->data(), 1, page->size(), f);
         std::fclose(f);
     }
     if (FILE* f = std::fopen((std::string(stem) + ".vram.regs").c_str(), "wb")) {

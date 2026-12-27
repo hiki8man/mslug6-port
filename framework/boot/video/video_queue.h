@@ -23,10 +23,22 @@
 namespace dream::boot {
 
 constexpr unsigned kVideoPageSize = dream::mem::DcMemory::kVramPage;
+constexpr std::size_t kVideoPageCount = dream::mem::DcMemory::kVramSize / kVideoPageSize;
+constexpr std::size_t kVideoPagesPerChunk = 64;
+constexpr std::size_t kVideoChunkCount = kVideoPageCount / kVideoPagesPerChunk;
+static_assert(kVideoPageCount % kVideoPagesPerChunk == 0);
 constexpr std::size_t kRenderTargetCount = 8;
 using VideoPage = std::array<std::uint8_t, kVideoPageSize>;
-using VideoPages =
-    std::array<std::shared_ptr<const VideoPage>, dream::mem::DcMemory::kVramSize / kVideoPageSize>;
+using VideoChunk = std::array<std::shared_ptr<const VideoPage>, kVideoPagesPerChunk>;
+// Two-level page table so a dirty snapshot copies 32 chunk pointers plus only
+// the touched 64-page chunks instead of 2048 individual shared_ptr refcounts.
+struct VideoPages {
+    std::array<std::shared_ptr<const VideoChunk>, kVideoChunkCount> chunks;
+    const std::shared_ptr<const VideoPage>& operator[](std::size_t i) const noexcept {
+        return (*chunks[i / kVideoPagesPerChunk])[i % kVideoPagesPerChunk];
+    }
+    static constexpr std::size_t size() noexcept { return kVideoPageCount; }
+};
 
 struct VideoState {
     std::array<std::uint32_t, 0x2000 / sizeof(std::uint32_t)> regs{};
@@ -52,7 +64,7 @@ public:
     std::shared_ptr<const VideoPages> capture(dream::mem::DcMemory& memory);
     VideoState state(System& sys, const std::uint32_t* regs);
     VideoRender draw(System& sys, const std::uint32_t* regs, std::span<const std::uint32_t> stream,
-                     const Patches& patches);
+                     const Patches& patches, std::vector<std::uint32_t> recycled = {});
 
 private:
     std::shared_ptr<const VideoPages> pages_;
@@ -110,6 +122,9 @@ public:
     enum Request : unsigned { ToggleFps = 1, Screenshot = 2, Capture = 4 };
     enum class TakeStatus { Work, Timeout, Closed };
 
+    // Reuse TA command stream buffers between guest producer and render consumer.
+    std::vector<std::uint32_t> acquire_stream();
+    void recycle_stream(std::vector<std::uint32_t>&& stream);
     // Latest is for a draw that will be presented immediately, with no separate scan-out.
     enum class DrawPolicy { PerTarget, Latest };
     bool enqueue(VideoRender draw, DrawPolicy policy = DrawPolicy::PerTarget);
@@ -139,6 +154,11 @@ public:
     SlotMessage<SlotNotice> take_slot_notice() { return notice_.exchange({}); }
 
     void clear_input();
+    std::uint64_t input_request_seq() const;
+    // Wakes the window thread to run a fresh poll before VBlank reads input.
+    void request_input_poll(int timeout_ms = 1);
+    void wait_for_input_poll(int timeout_ms);
+    void ack_input_poll(std::uint64_t seq);
     // Each poll replaces both panels. A stalled guest samples only the latest
     // switch positions, even if many polls ran between two VBlanks.
     void publish_input(const dream::maple::ControllerState& pad1,
@@ -151,14 +171,21 @@ public:
     std::atomic<unsigned> requests{0};
 
 private:
+    void recycle_locked(std::vector<std::uint32_t>&& stream);
     SlotData slot_barrier(SlotRequest request, SlotData from_disk);
     std::atomic<SlotMessage<SlotRequest>> slot_request_{};
     std::atomic<SlotMessage<SlotNotice>> notice_{};
     std::mutex mutex_;
     mutable std::mutex input_mutex_;
     std::condition_variable ready_;
+    std::condition_variable input_request_cv_;
+    std::condition_variable input_ready_cv_;
     std::deque<VideoWork> jobs_;
+    std::vector<std::vector<std::uint32_t>> stream_pool_;
     bool closed_ = false;
+    bool input_poll_closed_ = false;
+    std::uint64_t input_request_seq_ = 0;
+    std::uint64_t input_publish_seq_ = 0;
     dream::maple::ControllerState input_{};
     dream::maple::ControllerState input_p2_{};
     bool coin_ = false;
