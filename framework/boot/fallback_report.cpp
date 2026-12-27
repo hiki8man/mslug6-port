@@ -42,6 +42,12 @@ fs::path reserve_directory(const BootProfile& profile, std::uint64_t hash) {
 
 void FallbackReport::attach(System& sys, const BootProfile& profile, std::span<const char> image,
                             bool online) {
+#ifndef DREAM_DEV_INTERPRETER
+    // A portable release only needs the compact miss log. Keep detailed
+    // candidates for explicit developer configs.
+    if (profile.cartridge)
+        return;
+#endif
     if (sys_)
         return;
     decltype(previous_miss_) observe = [this](std::uint32_t target, std::uint32_t from,

@@ -4,9 +4,13 @@ The game and the netplay driver write to `logs/` beside the executable. Each lau
 
 By default the file contains startup information, the selected graphics backend, device and save errors, match settings, load barriers, rollback and audio totals. For a confirmed mismatch it includes the frame and the two input, draw-command, guest PCM and state digests. Each file is limited to 5 MiB. At startup the logger retains the latest ten matching files and skips active writers. An unwritable log directory does not prevent play.
 
+A missing SH-4 translation can also produce [`logs/miss_func.tsv`](discovery.md#player-diagnostic-file). This separate report lives under `logs/` beside the executable for portable runs and under `local/logs/` with `--config game/game.toml`.
+
+During a core 4 match, the guest PCM digest covers the simulation's silent output. It can reveal sample-count differences. Checking audible playback requires a separate capture of the confirmed mixer.
+
 ## Configuration
 
-Close the game before editing `data/config.toml` in a portable build or `local/config.toml` in a source checkout. The following optional settings enable extra netplay and rollback detail for the next launch. Omit the module section for normal use.
+Close the game before editing `config.toml` beside the executable in a portable build or `local/config.toml` in a source checkout. The following optional settings enable extra netplay and rollback detail for the next launch. Omit the module section for normal use.
 
 ```toml
 [logging]

@@ -17,6 +17,7 @@
 #endif
 #include "boot/guest_run.h"
 #include "boot/memory_slot.h"
+#include "boot/miss_log.h"
 #include "netplay/session_profile.h"
 #include <windows.h>
 #if defined(_M_IX86) && !defined(AW_AOT_DISPATCH_SLICE)
@@ -86,6 +87,7 @@ struct Machine::Impl {
 #ifdef DREAM_RUNTIME_INTERPRETER
     boot::FallbackReport fallback;
 #endif
+    std::optional<boot::TranslationMissLog> misses;
     boot::GuestRun guest;
     boot::BootOptions options;
     decltype(machine.replayed) input_log;
@@ -259,6 +261,7 @@ void Machine::start(const Boot& args, std::span<const BootInput> prefix) {
 #ifdef DREAM_RUNTIME_INTERPRETER
     p.fallback.attach(p.machine.sys, p.profile, p.machine.bytes, true);
 #endif
+    p.misses.emplace(p.machine.sys, p.profile, p.machine.bytes);
     const auto* skip = std::getenv("DREAM_SPIN_SKIP");
     p.machine.sys.memory.spin_skip = skip ? std::string_view(skip) != "0" : p.options.spin_skip;
     if (p.adapter.set_rules)

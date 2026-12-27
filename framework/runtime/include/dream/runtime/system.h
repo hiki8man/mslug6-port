@@ -87,9 +87,9 @@ public:
     // Keep the legacy call tag. Only calls are discovery seeds.
     static constexpr unsigned kMissingCall = 4, kMissingResume = 2;
     mem::FaultLog untranslated;
-#ifdef DREAM_RUNTIME_INTERPRETER
-    // Host diagnostics only. Called before interpreting a missing call or continuation.
+    // Host diagnostics only. Observe the same miss before either fallback or a fault.
     std::function<void(std::uint32_t target, std::uint32_t from, bool resume)> on_translation_miss;
+#ifdef DREAM_RUNTIME_INTERPRETER
     std::function<void(std::uint32_t target, bool resume, std::uint64_t instructions)>
         on_fallback_complete;
 #endif

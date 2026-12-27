@@ -271,10 +271,12 @@ void record_miss(System& sys, std::uint32_t target, std::uint32_t from, bool res
     sys.untranslated.record(target, resume ? System::kMissingResume : System::kMissingCall, false);
     if (sys.untranslated_sites.size() < 32)
         sys.untranslated_sites.emplace_back(target, from);
-#ifdef DREAM_RUNTIME_INTERPRETER
-    if (sys.on_translation_miss)
-        sys.on_translation_miss(target, from, resume);
-#endif
+    try {
+        if (sys.on_translation_miss)
+            sys.on_translation_miss(target, from, resume);
+    } catch (...) {
+        // Never replace the original guest fault or prevent fallback.
+    }
 }
 
 #ifdef DREAM_RUNTIME_INTERPRETER

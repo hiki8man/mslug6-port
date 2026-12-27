@@ -19,6 +19,7 @@
 #include "boot/boot_profile.h"
 #include "boot/execution_log.h"
 #include "boot/guest_run.h"
+#include "boot/miss_log.h"
 #include "boot/video/render_sequence.h"
 #ifdef DREAM_DEV_INTERPRETER
 #include "boot/discovery_log.h"
@@ -114,14 +115,6 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
                        session.rtc_seconds.has_value()))
         return 2;
 
-#ifndef DREAM_RUNTIME_INTERPRETER
-    if (!dream::sh4::find_function(cfg.entry, &machine.sys.memory)) {
-        DREAM_LOG_ERROR(CPU, "No translated entry at 0x%08x", cfg.entry);
-        std::fprintf(stderr, "no translated function at entry 0x%08x\n", cfg.entry);
-        return 2;
-    }
-#endif
-
 #ifdef DREAM_DEV_INTERPRETER
     DiscoveryLog discovery;
     if (opt.window_mode || !opt.suggest_config.empty() || !opt.coverage.empty()) {
@@ -135,6 +128,16 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
 #ifdef DREAM_RUNTIME_INTERPRETER
     FallbackReport fallback;
     fallback.attach(machine.sys, profile, machine.bytes);
+#endif
+    TranslationMissLog misses(machine.sys, profile, machine.bytes);
+#ifndef DREAM_RUNTIME_INTERPRETER
+    if (!dream::sh4::find_function(cfg.entry, &machine.sys.memory)) {
+        // The preflight check exits before the normal guest dispatch hook.
+        machine.sys.on_translation_miss(cfg.entry, 0, false);
+        DREAM_LOG_ERROR(CPU, "No translated entry at 0x%08x", cfg.entry);
+        std::fprintf(stderr, "no translated function at entry 0x%08x\n", cfg.entry);
+        return 2;
+    }
 #endif
     GuestRun guest;
 #ifdef DREAM_WITH_RENDERER

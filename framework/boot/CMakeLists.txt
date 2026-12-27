@@ -9,6 +9,7 @@ add_library(dream_boot STATIC
   boot_machine.cpp
   boot_socd.cpp
   boot_profile.cpp
+  miss_log.cpp
 )
 target_link_libraries(dream_boot PUBLIC dream::aw dream::patches PRIVATE dream::translator dream::rom)
 if(DREAM_RUNTIME_INTERPRETER)
@@ -68,6 +69,14 @@ if(DREAM_BUILD_TESTS)
   target_link_libraries(dream_video_queue_tests PRIVATE dream_video_queue dream_slot_store dream_sequence)
   dream_target_defaults(dream_video_queue_tests)
   add_test(NAME boot.video_queue COMMAND dream_video_queue_tests)
+
+  add_executable(dream_miss_log_tests tests/test_miss_log.cpp miss_log.cpp
+    ${DREAM_ROOT}/framework/runtime/tests/test_main.cpp)
+  target_include_directories(dream_miss_log_tests PRIVATE ${DREAM_ROOT}/framework)
+  target_include_directories(dream_miss_log_tests SYSTEM PRIVATE ${DREAM_ROOT}/third_party/doctest)
+  target_link_libraries(dream_miss_log_tests PRIVATE dream::runtime dream::translator Threads::Threads)
+  dream_target_defaults(dream_miss_log_tests)
+  add_test(NAME boot.miss_log COMMAND dream_miss_log_tests)
 
   if(DREAM_RUNTIME_INTERPRETER)
     add_executable(dream_fallback_tests tests/test_fallback_report.cpp fallback_report.cpp
