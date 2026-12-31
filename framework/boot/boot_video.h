@@ -72,7 +72,7 @@ struct Live {
     void select_vram(const std::shared_ptr<const VideoPages>& pages);
     bool render(VideoRender& job);
     SlotData save_frame();
-    SlotData reset_for_load(SlotData from_disk);
+    SlotData reset_for_load(SlotData image);
     void show_slot_notice(SlotNotice notice, unsigned number);
     dream::render::ui::ImGuiOverlay::Actions present(const VideoState& display, unsigned requests,
                                                      bool show_menu = false);
@@ -144,9 +144,7 @@ private:
     render::PresentationOptions presentation_{};
     std::array<RenderedTarget, kRenderTargetCount> targets_;
     RenderedTarget* shown_target_ = nullptr;
-    // Normal play renders directly to GPU targets, without updating the CPU
-    // framebuffer. One independent image keeps a paused restore visible.
-    SlotData saved_;
+    // Keep the decoded pixels visible until a fresh render replaces them.
     bool showing_saved_ = false;
     const char* notice_key_ = nullptr;
     unsigned notice_slot_ = 0;

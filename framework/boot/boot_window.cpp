@@ -204,7 +204,7 @@ WindowExit run_window(Live& live, VideoQueue& video, SlotStore& slots, Patches& 
                 try {
                     frame = job->request == SlotRequest::Save
                                 ? live.save_frame()
-                                : live.reset_for_load(std::move(job->from_disk));
+                                : live.reset_for_load(std::move(job->image));
                 } catch (const std::bad_alloc&) {
                     // Leave the previous slot intact and report failure.
                 }

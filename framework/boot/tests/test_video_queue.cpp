@@ -27,10 +27,12 @@ TEST_CASE("video: each save, load and notice keeps the slot selected when posted
     CHECK(queue.request_slot(SlotRequest::Save, 9));
     CHECK_FALSE(queue.request_slot(SlotRequest::Load, 1));
     CHECK(queue.slot_requested());
+    CHECK(queue.pending_slot() == SlotRequest::Save);
     auto save = queue.take_slot_request();
     CHECK(save.kind == SlotRequest::Save);
     CHECK(save.number == 9);
     CHECK(queue.request_slot(SlotRequest::Load, 1));
+    CHECK(queue.pending_slot() == SlotRequest::Load);
     queue.slot_notice(SlotNotice::Saving, save.number);
     const auto load = queue.take_slot_request();
     CHECK(load.kind == SlotRequest::Load);
@@ -281,41 +283,37 @@ TEST_CASE("video: guest samples only the latest switch positions on both panels"
     CHECK_FALSE(coin2);
 }
 
-TEST_CASE("video: saving waits for earlier draws and a discarded barrier releases the producer") {
+TEST_CASE("video: readback queues behind earlier draws without blocking the guest snapshot") {
     VideoQueue queue;
     REQUIRE(queue.enqueue(draw(0, 10)));
-    const auto previous = SlotFrame{}.encode({});
-    SlotData output = previous;
-    auto saved = std::async(std::launch::async, [&] { return queue.save_frame(output); });
+    auto saved = queue.begin_save_frame();
+    REQUIRE(saved.valid());
     VideoWork job;
     const auto first = queue.take_or_timeout(job, 2000);
     CHECK(first == Status::Work);
     CHECK(std::holds_alternative<VideoRender>(job));
     const auto next = queue.take_or_timeout(job, 2000);
-    if (next != Status::Work)
-        queue.close(true);
     REQUIRE(next == Status::Work);
     auto* barrier = std::get_if<VideoSlotJob>(&job);
-    if (!barrier)
-        queue.close(true);
     REQUIRE(barrier);
     CHECK(barrier->request == SlotRequest::Save);
     CHECK(saved.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout);
     SUBCASE("completed") {
         const auto replacement = SlotFrame{}.encode({});
         barrier->done.set_value(replacement);
-        CHECK(saved.get());
-        CHECK(output == replacement);
-        CHECK(output != previous);
+        CHECK(saved.get() == replacement);
+    }
+    SUBCASE("readback failed") {
+        barrier->done.set_value({});
+        CHECK_FALSE(saved.get());
     }
     SUBCASE("abandoned by the consumer") {
         job = VideoState{};
-        CHECK_FALSE(saved.get());
-        CHECK(output == previous);
+        CHECK_THROWS_AS(saved.get(), std::future_error);
     }
     queue.close(true);
-    CHECK_FALSE(queue.save_frame());
-    CHECK_FALSE(queue.reset_for_load());
+    CHECK_FALSE(queue.begin_save_frame().valid());
+    CHECK_FALSE(queue.reset_for_load(SlotFrame{}.encode({})));
 }
 
 TEST_CASE("video: a disk frame retains all RGBA pixels and scanout metadata") {
@@ -392,6 +390,7 @@ TEST_CASE("video: disabled and blanked scanouts carry no stale pixels") {
 TEST_CASE("video: a malformed disk image cannot discard pending scanout") {
     VideoQueue queue;
     queue.scan_out(display(33));
+    CHECK_FALSE(queue.reset_for_load({}));
     auto restored = std::async(std::launch::async, [&] {
         return queue.reset_for_load(std::make_shared<SlotBytes>(1, 0));
     });
@@ -412,16 +411,13 @@ TEST_CASE("video: restoring clears held buttons and coins only after acknowledge
     input.buttons ^= kA;
     queue.publish_input(input, input, true, true);
     queue.requests = VideoQueue::Screenshot | VideoQueue::Capture | VideoQueue::ToggleFps;
-    SlotData from_disk;
+    const auto image = SlotFrame{}.encode({});
     bool success = true;
-    SUBCASE("memory restore succeeds") {}
-    SUBCASE("disk restore succeeds") {
-        from_disk = SlotFrame{}.encode({});
-    }
+    SUBCASE("restore succeeds") {}
     SUBCASE("restore fails") {
         success = false;
     }
-    auto restored = std::async(std::launch::async, [&] { return queue.reset_for_load(from_disk); });
+    auto restored = std::async(std::launch::async, [&] { return queue.reset_for_load(image); });
     VideoWork job;
     const auto status = queue.take_or_timeout(job, 2000);
     if (status != Status::Work)
@@ -429,8 +425,8 @@ TEST_CASE("video: restoring clears held buttons and coins only after acknowledge
     REQUIRE(status == Status::Work);
     auto& barrier = std::get<VideoSlotJob>(job);
     CHECK(barrier.request == SlotRequest::Load);
-    CHECK(barrier.from_disk == from_disk);
-    barrier.done.set_value(success ? SlotFrame{}.encode({}) : SlotData{});
+    CHECK(barrier.image == image);
+    barrier.done.set_value(success ? image : SlotData{});
     CHECK(restored.get() == success);
     ControllerState p2;
     bool coin1 = false, coin2 = false;

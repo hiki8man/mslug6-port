@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "boot/arcade_settings.h"
@@ -60,6 +61,7 @@ private:
     VideoQueue video;
     VideoSnapshots snapshots;
     std::unique_ptr<MemorySlot> slot;
+    SlotData slot_frame;
     unsigned cached_slot = 0;
     std::unique_ptr<SlotStore> store;
     WindowRunState window_state;
@@ -72,6 +74,8 @@ private:
     std::function<void()> previous_maple_read;
 
     using HostClock = std::chrono::steady_clock;
+    std::optional<HostClock::time_point> save_deadline;
+    void pace_until(HostClock::time_point target);
     HostClock::duration paused_for{};
     HostClock::time_point first_measured{}, last_measured{};
     std::uint64_t first_cycles = 0, last_cycles = 0;

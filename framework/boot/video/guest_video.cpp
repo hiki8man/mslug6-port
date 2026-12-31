@@ -102,16 +102,22 @@ void WindowRun::render_stream(const std::vector<std::uint32_t>& stream) {
 SlotNotice WindowRun::save_slot(unsigned number, std::uint32_t next_pc) {
     if (!session.atomiswave)
         return SlotNotice::Failed;
+    auto readback = video.begin_save_frame();
+    if (!readback.valid())
+        return SlotNotice::Failed;
     auto candidate =
         std::make_unique<MemorySlot>(machine, *session.atomiswave, patches, game, next_pc);
-    SlotData frame;
-    if (!video.save_frame(frame))
+    auto frame = readback.get();
+    if (!frame)
         return SlotNotice::Failed;
+    // Publish the pair only after both captures succeed. A discarded readback
+    // or a failed machine snapshot must leave the previous preview intact.
     slot = std::move(candidate);
+    slot_frame = std::move(frame);
     cached_slot = number;
     // The worker never touches the emulated machine, render targets or restore actions.
-    return store->save(number, {slot->image(), std::move(frame)}) ? SlotNotice::Saving
-                                                                  : SlotNotice::DiskFailed;
+    return store->save(number, {slot->image(), slot_frame}) ? SlotNotice::Saving
+                                                            : SlotNotice::DiskFailed;
 }
 
 SlotNotice WindowRun::load_slot(unsigned number, std::uint32_t& next_pc) {
@@ -119,7 +125,7 @@ SlotNotice WindowRun::load_slot(unsigned number, std::uint32_t& next_pc) {
         return SlotNotice::Failed;
     std::unique_ptr<MemorySlot> candidate;
     SlotImage image;
-    // Only reuse the guest restore actions and renderer's cached frame as a pair.
+    // Only reuse the guest restore actions and their cached frame as a pair.
     if (!slot || cached_slot != number) {
         const auto result = store->load(number, image);
         if (result == SlotResult::Empty)
@@ -145,10 +151,12 @@ SlotNotice WindowRun::load_slot(unsigned number, std::uint32_t& next_pc) {
             return SlotNotice::InvalidPreview;
     }
     // No live state is replaced until both the machine and frame have been checked.
-    if (!video.reset_for_load(image.video))
+    if (!video.reset_for_load(candidate ? image.video : slot_frame))
         return SlotNotice::Failed;
-    if (candidate)
+    if (candidate) {
         slot = std::move(candidate);
+        slot_frame = image.video;
+    }
     cached_slot = number;
 #ifdef DREAM_WITH_AUDIO
     machine.sink.discard_for_load();
@@ -168,15 +176,30 @@ SlotNotice WindowRun::load_slot(unsigned number, std::uint32_t& next_pc) {
 // stack has unwound and the guest dispatcher owns the continuation, including
 // when saving or loading from pause. Only the guest thread touches the slot.
 void WindowRun::service_slot(std::uint32_t& next_pc) {
-    const auto start = HostClock::now();
-    bool restored = false;
+    // A save posted after pacing waits for the next scan-out's budget.
+    // Pause and load must still work without another VBlank.
+    if (!opt.unthrottled && !save_deadline && !window_state.paused.load() &&
+        video.pending_slot() == SlotRequest::Save)
+        return;
+    const auto deadline = std::exchange(save_deadline, std::nullopt);
+    // A live save consumes the normal pacing budget. Let queued audio play
+    // through capture. Only a load or an actual pause suspends the timeline.
+    std::optional<HostClock::time_point> pause_start;
+    const auto begin_pause = [&] {
+        if (pause_start)
+            return;
+        pause_start = HostClock::now();
 #ifdef DREAM_WITH_AUDIO
-    machine.sink.set_paused(true);
+        machine.sink.set_paused(true);
 #endif
+    };
+    bool restored = false;
     for (;;) {
         if (window_state.close_requested.load())
             throw StopRun{"the window was closed"};
         const auto [request, number] = video.take_slot_request();
+        if (request == SlotRequest::Load || window_state.paused.load())
+            begin_pause();
         if (request != SlotRequest::None) {
             try {
                 const auto notice = request == SlotRequest::Save ? save_slot(number, next_pc)
@@ -190,11 +213,18 @@ void WindowRun::service_slot(std::uint32_t& next_pc) {
         }
         if (!window_state.paused.load())
             break;
+        // The player may have paused while the renderer was saving the frame.
+        begin_pause();
         window_state.guest_paused = true;
         while (window_state.paused.load() && !window_state.close_requested.load() &&
                !video.slot_requested())
             render::sleep_precise_ns(2'000'000);
         window_state.guest_paused = false;
+    }
+    if (!pause_start) {
+        if (deadline)
+            pace_until(*deadline);
+        return;
     }
 #ifdef DREAM_WITH_AUDIO
     machine.sink.set_paused(false);
@@ -206,7 +236,7 @@ void WindowRun::service_slot(std::uint32_t& next_pc) {
             HostClock::now() - std::chrono::duration_cast<HostClock::duration>(elapsed);
         paused_for = {};
     } else {
-        paused_for += HostClock::now() - start;
+        paused_for += HostClock::now() - *pause_start;
     }
 }
 
@@ -230,8 +260,8 @@ void WindowRun::vblank() {
         if (window_state.close_requested.load())
             throw StopRun{"the window was closed"};
     }
-    // Publish the finished frame and pace before the hardware trigger,
-    // so hardware-triggered Maple DMA receives fresh post-pace input immediately.
+    // Normally pace before triggering Maple DMA. A pending live save borrows
+    // this wait at the first safe dispatch after scan-out.
     video.scan_out(snapshots.state(machine.sys, machine.pvr.reg_block()));
     pace();
     if (window_state.close_requested.load())
@@ -296,6 +326,15 @@ void WindowRun::pace() {
         std::chrono::duration<double>(static_cast<double>(machine.sys.ctx.cycles) / 200e6);
     const auto target = window_state.pacing_start + paused_for +
                         std::chrono::duration_cast<std::chrono::steady_clock::duration>(guest);
+    if (!save_deadline && !machine.sys.interpret_all && !window_state.paused.load() &&
+        video.pending_slot() == SlotRequest::Save) {
+        save_deadline = target;
+        return;
+    }
+    pace_until(target);
+}
+
+void WindowRun::pace_until(HostClock::time_point target) {
     const auto now = std::chrono::steady_clock::now();
     if (target > now && target - now < std::chrono::seconds(1)) {
         const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(target - now).count();

@@ -297,8 +297,8 @@ void VideoQueue::close(bool discard) {
     ready_.notify_one();
 }
 
-SlotData VideoQueue::slot_barrier(SlotRequest request, SlotData from_disk) {
-    VideoSlotJob job{request, std::move(from_disk), {}};
+std::future<SlotData> VideoQueue::queue_slot(SlotRequest request, SlotData image) {
+    VideoSlotJob job{request, std::move(image), {}};
     auto result = job.done.get_future();
     {
         std::lock_guard lock(mutex_);
@@ -315,27 +315,20 @@ SlotData VideoQueue::slot_barrier(SlotRequest request, SlotData from_disk) {
         jobs_.emplace_back(std::move(job));
     }
     ready_.notify_one();
+    return result;
+}
+
+bool VideoQueue::reset_for_load(SlotData image) {
+    if (!image || !SlotFrame{}.decode(*image))
+        return false;
+    auto result = queue_slot(SlotRequest::Load, std::move(image));
     try {
-        return result.get();
+        if (!result.valid() || !result.get())
+            return false;
     } catch (const std::future_error&) {
         // Closing the window can discard an unconsumed job, breaking its promise.
-        return {};
+        return false;
     }
-}
-
-bool VideoQueue::save_frame(SlotData& out) {
-    auto frame = slot_barrier(SlotRequest::Save, {});
-    if (!frame)
-        return false;
-    out = std::move(frame);
-    return true;
-}
-
-bool VideoQueue::reset_for_load(SlotData from_disk) {
-    if (from_disk && !SlotFrame{}.decode(*from_disk))
-        return false;
-    if (!slot_barrier(SlotRequest::Load, std::move(from_disk)))
-        return false;
     clear_input();
     requests.fetch_and(ToggleFps);
     return true;

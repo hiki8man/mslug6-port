@@ -283,22 +283,15 @@ SlotData Live::save_frame() {
             return {};
         source = {src, static_cast<std::size_t>(shown.width) * shown.height};
     }
-    // The in-memory slot and the writer share this immutable image. Keep the
-    // previous save usable if readback, validation or allocation fails.
-    auto next = frame.encode(source);
-    if (next)
-        saved_ = next;
-    return next;
+    return frame.encode(source);
 }
 
-SlotData Live::reset_for_load(SlotData from_disk) {
-    const auto& image = from_disk ? from_disk : saved_;
+SlotData Live::reset_for_load(SlotData image) {
     SlotFrame frame;
     std::vector<std::uint32_t> restored;
     if (!image || !frame.decode(*image, &restored) || !device_->wait_pending())
         return {};
     device_->wait_idle();
-    saved_ = image;
     pixels = std::move(restored);
     shown_target_ = nullptr;
     targets_ = {};
@@ -311,7 +304,7 @@ SlotData Live::reset_for_load(SlotData from_disk) {
     guest_frame = frame.frame;
     have_frame = frame.valid;
     showing_saved_ = frame.offscreen;
-    return saved_;
+    return image;
 }
 
 void Live::show_slot_notice(SlotNotice notice, unsigned number) {

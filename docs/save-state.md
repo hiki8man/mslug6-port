@@ -31,10 +31,15 @@ can be loaded from the old directory without moving it.
 
 ## What happens when saving
 
-F7 takes a full snapshot at a resumable SH-4 dispatch boundary. The render thread
-finishes earlier work and captures the last displayed game image at its internal
-resolution. The copy and GPU readback can briefly pause play. Once the snapshot
-is available in memory, F8 can use it immediately.
+During paced play, F7 saves at the first resumable SH-4 dispatch after the
+next scan-out. While the guest copies machine state, the renderer finishes
+earlier work and captures the displayed game image at its internal resolution.
+F8 can use the pair as soon as both captures succeed.
+
+The host waits only for the time left before the original VBlank deadline.
+This may sample controls earlier in that interval. Audio keeps playing from
+the queue. A capture that exceeds the available time can still delay a frame.
+Paused and unthrottled saves do not wait for another scan-out.
 
 A single background worker compresses the machine and video buffers separately
 with the bundled miniz library at level 1. It writes a temporary file beside the

@@ -121,7 +121,7 @@ struct SlotFrame {
 // jobs so neither a pending draw nor an old scan-out can leak across a restore.
 struct VideoSlotJob {
     SlotRequest request;
-    SlotData from_disk;
+    SlotData image;
     std::promise<SlotData> done;  // Null on failure, otherwise the active immutable image.
 };
 using VideoWork = std::variant<VideoRender, VideoState, VideoSlotJob>;
@@ -145,19 +145,18 @@ public:
     bool take(VideoWork& work);
     void close(bool discard = false);
 
-    // Called by the emulation thread at a resumable guest boundary.
-    bool save_frame(SlotData& out);
-    bool save_frame() { return slot_barrier(SlotRequest::Save, {}) != nullptr; }
-    bool reset_for_load(SlotData from_disk = {});
+    // Issue the readback before copying guest memory. The guest must remain
+    // at the same resumable boundary until both halves of the slot are ready.
+    std::future<SlotData> begin_save_frame() { return queue_slot(SlotRequest::Save, {}); }
+    bool reset_for_load(SlotData image);
     bool request_slot(SlotRequest kind, unsigned number) {
         SlotMessage<SlotRequest> idle{};
         return valid_slot(number) && kind != SlotRequest::None &&
                slot_request_.compare_exchange_strong(idle,
                                                      {kind, static_cast<std::uint8_t>(number)});
     }
-    bool slot_requested() const {
-        return slot_request_.load(std::memory_order_relaxed).kind != SlotRequest::None;
-    }
+    SlotRequest pending_slot() const { return slot_request_.load(std::memory_order_relaxed).kind; }
+    bool slot_requested() const { return pending_slot() != SlotRequest::None; }
     SlotMessage<SlotRequest> take_slot_request() { return slot_request_.exchange({}); }
     void slot_notice(SlotNotice kind, unsigned number) {
         notice_.store({kind, static_cast<std::uint8_t>(number)});
@@ -179,7 +178,7 @@ public:
 
 private:
     void recycle_locked(std::vector<std::uint32_t>&& stream);
-    SlotData slot_barrier(SlotRequest request, SlotData from_disk);
+    std::future<SlotData> queue_slot(SlotRequest request, SlotData image);
     std::atomic<SlotMessage<SlotRequest>> slot_request_{};
     std::atomic<SlotMessage<SlotNotice>> notice_{};
     std::mutex mutex_;
