@@ -29,8 +29,6 @@ float4 unpackUnorm4x8(uint p) {
 
 #if defined(SPRITE_linear_softening)
 #include "sprite_linear_softening.inc"
-#elif defined(SPRITE_scale_nx_plus)
-#include "sprite_scale_nx_plus.inc"
 #elif defined(SPRITE_xbrz)
 #include "sprite_xbrz.inc"
 #endif

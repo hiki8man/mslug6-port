@@ -51,7 +51,7 @@ bool WindowRun::open(const BootProfile& profile) {
             candidate->sprite_layout = game.sprite_layout;
             candidate->enable_sprite_tags = game.enable_sprite_tags;
         }
-        candidate->imgui.set_sprite_filters_available(candidate->sprite_layout != nullptr);
+        candidate->imgui.set_video_filters(game.video_filters, candidate->sprite_layout != nullptr);
         if (arcade)
             candidate->imgui.set_arcade_settings(arcade->entries());
         candidate->imgui.set_config_path(profile.settings_path.string());

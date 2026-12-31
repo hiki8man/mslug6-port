@@ -155,12 +155,17 @@ void Live::capture(const VideoState& display) {
                 status = target.requested_sprite_level ? "pipeline_unavailable" : "no_tagged_draws";
             using render::VideoFilter;
             const char* filter_name = "Sprite filter";
-            if (target.sprite_filter == VideoFilter::ScaleNxPlus)
-                filter_name = "ScaleNxPlus";
-            else if (target.sprite_filter == VideoFilter::SpriteXbrzAuto)
+            if (target.sprite_filter == VideoFilter::SpriteXbrzAuto ||
+                target.sprite_filter == VideoFilter::SpriteXbrz2x)
                 filter_name = "xBRZ";
             else if (target.sprite_filter == VideoFilter::LinearSoftening)
                 filter_name = "Linear Softening";
+            else if (target.sprite_filter == VideoFilter::Joined)
+                filter_name = "Linear Join";
+            else if (target.sprite_filter == VideoFilter::OriginalPlus)
+                filter_name = "Original Plus";
+            else if (target.sprite_filter == VideoFilter::NoSoftening)
+                filter_name = "Softening Off";
             std::fprintf(f,
                          "%s: %s, render guest frame %llu, requested LV%u, active LV%u, "
                          "%zu tagged packets, %zu filtered quads, %zu fallback quads\n",

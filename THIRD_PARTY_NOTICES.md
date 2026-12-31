@@ -59,11 +59,6 @@ MIT, zlib and public-domain texts for the components listed below.
   DeSmuME team and (C) 2011/2016 Hyllian. The corner coverage weights
   follow [xBRZ](https://github.com/hrydgard/ppsspp/blob/master/ext/xbrz/xbrz.cpp),
   copyright (C) Zenju, distributed under the GNU GPL.
-- `framework/render/shaders/sprite_scale_nx_plus.inc` implements Andrea
-  Mazzoleni's [Scale2x rules](https://www.scale2x.it/algorithm). Hawkynt's
-  [ScaleNxPlus](https://github.com/Hawkynt/C--FrameworkExtensions/blob/89c3f77fb80bef1b0b5c37e44e638816a03d6541/System.Drawing.Extensions/ColorProcessing/Resizing/Rescalers/ScaleNxPlus.cs)
-  served as the algorithm reference for subpixel interpolation. The shader
-  carries its own GPL-2.0-or-later header.
 
 ## Configuration, storage and tests
 

@@ -128,6 +128,8 @@ bool Live::render(VideoRender& job) {
         dream::render::add_background(frame, regs, vram_.data(), vram_.size());
     if (has_background)
         ++backgrounds;
+    if (render::forces_point_sampling(video_filter_))
+        render::force_point_sampling(frame);
 
     if (std::getenv("DREAM_TA_SIZE_TRACE"))
         std::fprintf(stderr, "render f=%llu words=%zu polys=%zu verts=%zu first=%08x %08x %08x\n",
@@ -169,6 +171,8 @@ bool Live::render(VideoRender& job) {
         extent.width, extent.height, presentation_.crop, fixed_scale_steps_, video_filter_,
         !job.sprite_groups.empty(), valid_target && job.writeback, slot != nullptr, sprite_layout);
     frame.sprite_layout = plan.sprite_layout;
+    frame.sprite_linear_join = plan.sprite_layout && render::joins_linear_sprites(plan.filter);
+    frame.sprite_hires = render::composites_hires_sprites(plan.filter);
     const auto alpha = static_cast<float>(regs[0x11C / 4] & 0xFFu) / 255.0f;
     render::FogSettings fog{};
     render::describe_fog(regs, fog);
@@ -176,7 +180,7 @@ bool Live::render(VideoRender& job) {
     const render::frontend::DrawRequest request{frame, plan, index, alpha, fog, textures_ready};
     const auto status = device_->draw(request, result);
     if (result.filter_failed)
-        set_video_filter(render::VideoFilter::Original);
+        set_video_filter(imgui.fallback_video_filter(video_filter_));
     if (status == render::frontend::DrawStatus::Skipped)
         return true;
     if (status == render::frontend::DrawStatus::Failed)

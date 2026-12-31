@@ -80,6 +80,7 @@ public:
     void set_crop(VerticalCrop crop);
     void set_crop_locked(bool locked);
     VideoFilter video_filter() const;
+    VideoFilter fallback_video_filter(VideoFilter failed) const;
     AudioLevels audio_levels() const;
     void set_audio_menu(AudioMenu menu);
     Backend preferred_backend() const noexcept { return preferred_backend_; }
@@ -87,7 +88,7 @@ public:
         active_backend_ = backend;
         backend_fallback_ = fallback;
     }
-    void set_sprite_filters_available(bool available);
+    void set_video_filters(VideoFilterProfile profile, bool available);
     void set_config_path(std::string path);
     void save_config_toml() const;
     void finish_capture(const Binding& captured, bool cancelled);
@@ -210,6 +211,7 @@ private:
     VideoFilter video_filter_ = VideoFilter::Original;
     AudioLevels audio_levels_{};
     AudioMenu audio_menu_ = AudioMenu::Hidden;
+    VideoFilterProfile filters_{};
     bool sprite_filters_available_ = false;
     Backend preferred_backend_ = Backend::Automatic;
     Backend active_backend_ = kDefaultBackend;

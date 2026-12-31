@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -137,6 +138,17 @@ private:
         bool alpha_test;
         VkPipeline packed_pipeline;
     };
+    // Offscreen can split the fully sorted stream into consecutive compositing runs.
+    // Its lifetime must include every draw using the CPU fallback or borrowed vertices.
+    friend class Offscreen;
+    struct DrawState {
+        std::optional<Frame> cpu;
+        bool trace_polygons = false, trace_draw = false, allow_blend = true, packed = false;
+        PipelineKey key(const Polygon& polygon, bool blended, bool compact) const noexcept;
+    };
+    bool prepare_draw(const Frame& source, const FrameGeometry& geometry, DrawState& state);
+    void draw_run(VkCommandBuffer cmd, const Frame& source, const FrameGeometry& geometry,
+                  const DrawState& state, std::span<const DrawItem> items);
     std::vector<DrawItem> items_;
     std::array<HostBuffer, kFramesInFlight> vertices_;
     std::size_t frame_slot_ = kFramesInFlight - 1;

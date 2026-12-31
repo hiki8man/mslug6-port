@@ -106,7 +106,16 @@ private:
 
     bool create_shaders();
     bool create_atlas_shaders();
-    void prepare_batches(std::size_t vertex_count, float integer_texture_step);
+    void prepare_batches(std::size_t vertex_count, float integer_texture_step, bool split_layers);
+    void bind_geometry(Target& target);
+    bool draw_items(std::span<const Vertex> vertices, float alpha_ref, float integer_texture_step,
+                    ID3D11SamplerState* sprite_sampler, bool premultiplied, std::size_t begin,
+                    std::size_t end);
+    enum class CompositePass { Background, Depth, Overlay };
+    bool composite(Target& target, CompositePass pass);
+    bool render_hires(Target& target, std::span<const Vertex> vertices, float alpha_ref,
+                      float integer_texture_step, ID3D11SamplerState* sprite_sampler,
+                      bool premultiplied);
     bool ensure_sprite_pipeline(SpriteFilter filter);
     bool probe_sprite_compute();
     bool prepare_filtered_sprites(const Frame& frame);
@@ -137,7 +146,9 @@ private:
     ComPtr<ID3D11VertexShader> atlas_vs_;
     ComPtr<ID3D11PixelShader> atlas_ps_;
     ComPtr<ID3D11InputLayout> atlas_layout_;
-    std::array<ComPtr<ID3D11ComputeShader>, 3> sprite_shaders_;
+    ComPtr<ID3D11VertexShader> composite_vs_;
+    ComPtr<ID3D11PixelShader> restore_ps_, copy_depth_ps_;
+    ComPtr<ID3D11ComputeShader> linear_shader_, xbrz_shader_;
     ComPtr<ID3D11Buffer> sprite_constants_;
     ComPtr<ID3D11Texture2D> sprite_source_;
     ComPtr<ID3D11ShaderResourceView> sprite_source_view_;
@@ -179,7 +190,7 @@ private:
         unsigned long long sort_ns = 0, batch_ns = 0, submit_ns = 0;
     } native_;
     std::vector<Vertex> filtered_vertices_;
-    SpriteFilter sprite_filter_ = SpriteFilter::ScaleNxPlus;
+    SpriteFilter sprite_filter_ = SpriteFilter::None;
     SpriteCacheStats sprite_cache_;
     unsigned sprite_scale_ = 0;
     std::uint32_t sprite_source_width_ = 0, sprite_source_height_ = 0;
@@ -188,7 +199,9 @@ private:
     bool sprite_source_dirty_ = false;
     bool sprite_compute_probed_ = false;
     bool sprite_compute_available_ = true;
-    Target uploaded_;
+    Target uploaded_, base_layer_;
+    ComPtr<ID3D11ShaderResourceView> base_depth_;
+    AtlasPage before_layer_;
     std::uint32_t width_ = 0, height_ = 0, presented_width_ = 0, presented_height_ = 0;
     bool vsync_ = true, allow_tearing_ = false;
     std::string error_;

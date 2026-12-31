@@ -200,8 +200,8 @@ TEST_CASE("draw plan: integer rendering, xBRZ half steps and resize fallback") {
 TEST_CASE("draw plan: no sprite processing on scratch targets or untagged quads") {
     using namespace dream::render;
     using frontend::plan_draw;
-    for (auto filter :
-         {VideoFilter::ScaleNxPlus, VideoFilter::LinearSoftening, VideoFilter::SpriteXbrzAuto}) {
+    for (auto filter : {VideoFilter::Joined, VideoFilter::OriginalPlus, VideoFilter::SpriteXbrz2x,
+                        VideoFilter::LinearSoftening, VideoFilter::SpriteXbrzAuto}) {
         const auto scratch = plan_draw(1920, 1080, VerticalCrop{16, 16}, 6, filter, true, true,
                                        false, &kPalette4SpriteLayout);
         CHECK(scratch.width == 640);
@@ -213,14 +213,39 @@ TEST_CASE("draw plan: no sprite processing on scratch targets or untagged quads"
             plan_draw(1440, 1080, {}, 0, filter, false, false, true, &kPalette4SpriteLayout);
         CHECK(no_tags.sprites(no_tags.width).level == 0);
     }
-    const auto scale = plan_draw(1920, 1080, {}, 0, VideoFilter::ScaleNxPlus, true, false, true,
-                                 &kPalette4SpriteLayout);
-    CHECK(scale.sprites(640).level == 2);
-    CHECK(scale.sprites(1280).level == 4);
-    CHECK(scale.sprites(1920).level == 4);
     const auto soft = plan_draw(640, 448, VerticalCrop{16, 16}, 0, VideoFilter::LinearSoftening,
                                 true, false, true, &kPalette4SpriteLayout);
     CHECK(soft.sprites(640).algorithm == SpriteFilter::LinearSoftening);
     CHECK(soft.viewport.height == 448);
     CHECK(soft.height == 480);
+}
+
+TEST_CASE("draw plan: joined and plain originals use distinct scales and tagging") {
+    using namespace dream::render;
+    const auto draw = [](VideoFilter mode, bool tags = true) {
+        return frontend::plan_draw(1920, 1080, {}, 4, mode, tags, false, true,
+                                   &kPalette4SpriteLayout);
+    };
+    const auto plain = draw(VideoFilter::Original);
+    CHECK(plain.width == 1280);
+    CHECK(plain.sprite_layout == nullptr);
+    const auto joined = draw(VideoFilter::Joined);
+    CHECK(joined.width == 640);
+    CHECK(joined.sprites(640).algorithm == SpriteFilter::LinearJoin);
+    CHECK(joined.sprites(640).level == 1);
+    const auto sharp = draw(VideoFilter::NoSoftening);
+    CHECK(sharp.width == 640);
+    CHECK(sharp.sprite_layout == nullptr);
+    CHECK(forces_point_sampling(sharp.filter));
+    const auto fixed = draw(VideoFilter::SpriteXbrz2x);
+    CHECK(fixed.width == 640);
+    CHECK(fixed.sprites(640).algorithm == SpriteFilter::Xbrz);
+    CHECK(fixed.sprites(640).level == 2);
+    for (bool tags : {false, true}) {
+        const auto enhanced = draw(VideoFilter::OriginalPlus, tags);
+        CHECK(enhanced.width == 1440);
+        CHECK(enhanced.height == 1080);
+        CHECK(enhanced.sprites(enhanced.width).level == (tags ? 1 : 0));
+        CHECK(composites_hires_sprites(enhanced.filter));
+    }
 }

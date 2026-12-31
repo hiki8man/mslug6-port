@@ -116,9 +116,9 @@ public:
                 return api.render(image, request.frame, request.alpha_ref, request.fog,
                                   plan.integer_step(plan.width), request.textures_ready);
             } else {
-                api.linear_level = !plan.writeback && plan.filter == VideoFilter::LinearSoftening
-                                       ? filter.level
-                                       : 0u;
+                const bool linear = filter.algorithm == SpriteFilter::LinearJoin ||
+                                    filter.algorithm == SpriteFilter::LinearSoftening;
+                api.linear_level = !plan.writeback && linear ? filter.level : 0u;
                 return api.render(image, request.frame, request.alpha_ref, request.fog,
                                   request.textures_ready);
             }

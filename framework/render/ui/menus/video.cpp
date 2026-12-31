@@ -19,25 +19,6 @@ constexpr auto kMenuBackends = [] {
     return options;
 }();
 
-// Restrict the menu and the active filter without replacing a saved preference
-// that can be used again when switching to a different renderer.
-std::span<const VideoFilterOption> menu_filters(Backend backend, bool sprite_filters_available) {
-    constexpr auto options = std::span{kVideoFilters};
-    static_assert(options[0].mode == VideoFilter::Original);
-    static_assert(options[1].mode == VideoFilter::LinearSoftening);
-#ifndef DREAM_EXTRA_FILTERS
-    (void)backend;
-    (void)sprite_filters_available;
-    return options.first<1>();
-#else
-    if (!sprite_filters_available)
-        return options.first<1>();
-    if (!supports_advanced_filters(backend))
-        return options.first<2>();
-    return options;
-#endif
-}
-
 std::size_t filter_index(std::span<const VideoFilterOption> options, VideoFilter preferred) {
     const auto it = std::ranges::find(options, preferred, &VideoFilterOption::mode);
     return it == options.end() ? 0 : static_cast<std::size_t>(it - options.begin());
@@ -63,13 +44,22 @@ void ImGuiOverlay::set_crop_locked(bool locked) {
 
 VideoFilter ImGuiOverlay::video_filter() const {
     std::lock_guard lock(mutex_);
-    const auto options = menu_filters(active_backend_, sprite_filters_available_);
+    const auto options = menu_filters(filters_, active_backend_, sprite_filters_available_);
     return options[filter_index(options, video_filter_)].mode;
 }
 
-void ImGuiOverlay::set_sprite_filters_available(bool available) {
+VideoFilter ImGuiOverlay::fallback_video_filter(VideoFilter failed) const {
     std::lock_guard lock(mutex_);
-    sprite_filters_available_ = available;
+    const auto options = menu_filters(filters_, active_backend_, sprite_filters_available_);
+    // Never retry a failed default. Keep the saved preference for the next run.
+    return options.front().mode == failed ? VideoFilter::Original : options.front().mode;
+}
+
+void ImGuiOverlay::set_video_filters(VideoFilterProfile profile, bool available) {
+    std::lock_guard lock(mutex_);
+    filters_ = profile;
+    video_filter_ = filters_.default_mode();
+    sprite_filters_available_ = available && profile.enabled;
 }
 
 void ImGuiOverlay::draw_video_page(Actions& actions, float scale) {
@@ -104,7 +94,7 @@ void ImGuiOverlay::draw_video_page(Actions& actions, float scale) {
             nav().row("##apply_backend", dream::i18n::tr("video.backend_restart"), scale))
             actions.restart_renderer = true;
     }
-    const auto options = menu_filters(active_backend_, sprite_filters_available_);
+    const auto options = menu_filters(filters_, active_backend_, sprite_filters_available_);
     if (options.size() > 1) {
         std::vector<std::string> filters;
         filters.reserve(options.size());

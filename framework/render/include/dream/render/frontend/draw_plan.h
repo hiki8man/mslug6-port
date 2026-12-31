@@ -12,7 +12,7 @@ inline constexpr std::uint32_t kGuestWidth = 640;
 inline constexpr std::uint32_t kGuestHeight = 480;
 
 struct SpriteSelection {
-    SpriteFilter algorithm = SpriteFilter::ScaleNxPlus;
+    SpriteFilter algorithm = SpriteFilter::None;
     unsigned level = 0;
 };
 
@@ -30,10 +30,13 @@ struct DrawPlan {
     constexpr SpriteSelection sprites(std::uint32_t actual_width) const noexcept {
         if (!sprite_layout || !uses_sprite_tags(filter))
             return {};
-        const auto algorithm = filter == VideoFilter::SpriteXbrzAuto ? SpriteFilter::Xbrz
-                               : filter == VideoFilter::LinearSoftening
-                                   ? SpriteFilter::LinearSoftening
-                                   : SpriteFilter::ScaleNxPlus;
+        if (joins_linear_sprites(filter))
+            return {SpriteFilter::LinearJoin, 1};
+        if (filter == VideoFilter::SpriteXbrz2x)
+            return {SpriteFilter::Xbrz, 2};
+        const auto algorithm = filter == VideoFilter::SpriteXbrzAuto
+                                   ? SpriteFilter::Xbrz
+                                   : SpriteFilter::LinearSoftening;
         const auto level =
             sprite_layout->scale(algorithm, viewport.width, actual_width, kGuestWidth);
         if (level == 2 || level == 4 ||
@@ -60,12 +63,21 @@ constexpr DrawPlan plan_draw(std::uint32_t width, std::uint32_t height, Vertical
     if (!scanout)
         return plan;
     // Preserve the same resolution on frames where this layout has no tagged draws.
-    if (layout && layout->valid()) {
+    if (!uses_sprite_tags(filter) || (layout && layout->valid())) {
         plan.filter = filter;
-        if (tagged)
+        if (tagged && uses_sprite_tags(filter))
             plan.sprite_layout = layout;
     }
     plan.viewport = fit_presentation(width, height, kGuestWidth, crop.visible_height(kGuestHeight));
+    if (composites_hires_sprites(plan.filter)) {
+        if (plan.viewport.width && plan.viewport.height) {
+            plan.width = plan.viewport.width;
+            plan.height = plan.viewport.height;
+        }
+        return plan;
+    }
+    if (uses_native_render(plan.filter))
+        return plan;
 #ifdef DREAM_NATIVE_SCALE
     const auto steps = fixed_steps ? fixed_steps
                        : plan.filter == VideoFilter::Original

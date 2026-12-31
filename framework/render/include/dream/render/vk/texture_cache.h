@@ -88,12 +88,12 @@ public:
         return {palette_entry_.sampler, palette_entry_.view,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     }
-    // Selects a 2x or 4x integer filter, or an xBRZ pipeline from 2x through 6x.
+    // Selects 1x joined strips, linear softening or an xBRZ compute pipeline.
     // Call after the last draw using the sprite cache has completed.
     std::span<const std::uint8_t> sprite_vram() const noexcept { return {vram_, vram_size_}; }
     std::span<const std::uint32_t, 1024> sprite_palette() const noexcept { return palette_; }
     bool prepare_sprite_filter(SpriteFilter filter, unsigned scale);
-    // xBRZ stores premultiplied RGBA for sampling. The integer filters store straight RGBA.
+    // xBRZ stores premultiplied RGBA for sampling. Joined and softened tiles use straight RGBA.
     bool scaled_sprites_are_premultiplied() const noexcept {
         return sprite_filter_ == SpriteFilter::Xbrz;
     }
@@ -198,9 +198,9 @@ private:
         bool attempted = false;
     };
     // One row per SpriteFilter, with columns for 2x through 6x.
-    std::array<std::array<SpritePipeline, 5>, 3> sprite_pipelines_{};
+    std::array<std::array<SpritePipeline, 5>, 2> sprite_pipelines_{};
     VkPipeline sprite_pipeline_ = VK_NULL_HANDLE;
-    SpriteFilter sprite_filter_ = SpriteFilter::ScaleNxPlus;
+    SpriteFilter sprite_filter_ = SpriteFilter::None;
     std::uint32_t sprite_scale_ = 0;
     std::size_t scaled_sprite_bytes_ = 0;
     std::size_t sprite_start_bytes_ = 0;

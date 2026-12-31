@@ -38,6 +38,7 @@ void ImGuiOverlay::set_config_path(std::string path) {
     audio_levels_ = {};
     crop_enabled_ = false;
     stretch_ = false;
+    video_filter_ = filters_.default_mode();
     load_config_toml();
     if (match_mode_)
         crop_enabled_ = match_crop_;
@@ -52,9 +53,7 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
     const auto crop_setting = crop_key(crop_);
     bool seen_video_crop = false;
     std::optional<VideoFilter> saved_filter;
-    std::optional<bool> legacy_xbrz;
-    bool legacy_xbrz_2x = false;
-    bool legacy_scale_hq = false;
+    std::vector<std::optional<bool>> legacy(filters_.legacy_flags.size());
     while (std::getline(in, line)) {
         const auto hash = line.find('#');
         if (hash != std::string::npos)
@@ -100,19 +99,11 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
                 stretch_ = (v == "true");
             } else if (k == "filter" && v.size() >= 2 && v.front() == '"' && v.back() == '"') {
                 const auto key = std::string_view(v).substr(1, v.size() - 2);
-                const auto found = std::ranges::find(kVideoFilters, key, &VideoFilterOption::key);
-                if (found != kVideoFilters.end())
-                    saved_filter = found->mode;
-                else if (key == "scale_nx_plus_3x" || key == "scale2x" || key == "scale_hq_2x")
-                    saved_filter = VideoFilter::ScaleNxPlus;
-                else if (key == "sprite_linear")
-                    saved_filter = VideoFilter::Original;
-            } else if (k == "sprite_xbrz_auto") {
-                legacy_xbrz = (v == "true");
-            } else if (k == "sprite_xbrz_2x") {
-                legacy_xbrz_2x = (v == "true");
-            } else if (k == "scale_hq_2x") {
-                legacy_scale_hq = (v == "true");
+                saved_filter = parse_filter(filters_, key);
+            } else if (v == "true" || v == "false") {
+                for (std::size_t i = 0; i < legacy.size(); ++i)
+                    if (filters_.legacy_flags[i].key == k)
+                        legacy[i] = v == "true";
             }
             continue;
         }
@@ -123,12 +114,16 @@ void ImGuiOverlay::load_patches_from_file(const std::string& path) {
             continue;
         }
     }
-    if (saved_filter)
-        video_filter_ = *saved_filter;
-    else if (legacy_xbrz.value_or(legacy_xbrz_2x))
-        video_filter_ = VideoFilter::SpriteXbrzAuto;
-    else
-        video_filter_ = legacy_scale_hq ? VideoFilter::ScaleNxPlus : VideoFilter::Original;
+    for (std::size_t i = 0; !saved_filter && i < legacy.size(); ++i) {
+        if (!legacy[i].has_value())
+            continue;
+        const auto& flag = filters_.legacy_flags[i];
+        if (*legacy[i])
+            saved_filter = flag.mode;
+        else if (flag.explicit_off_resets)
+            saved_filter = filters_.default_mode();
+    }
+    video_filter_ = saved_filter.value_or(filters_.default_mode());
     PatchSettings settings;
     std::string error;
     if (!patches_.empty() && read_patch_settings(path, settings, error)) {
@@ -198,8 +193,7 @@ void ImGuiOverlay::save_config_toml() const {
     out << "stretch = " << (stretch_ ? "true" : "false") << "\n";
     if (crop_.available())
         out << crop_key(crop_) << " = " << (crop_enabled_ ? "true" : "false") << "\n";
-    const auto filter = std::ranges::find(kVideoFilters, video_filter_, &VideoFilterOption::mode);
-    out << "filter = \"" << filter->key << "\"\n\n";
+    out << "filter = \"" << saved_filter_key(filters_, video_filter_) << "\"\n\n";
     // Preserve inactive preferences across builds without adding unsupported
     // controls to a fresh configuration.
     if (audio_menu_ != AudioMenu::Hidden || audio_levels_ != AudioLevels{}) {

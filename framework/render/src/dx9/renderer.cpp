@@ -423,9 +423,33 @@ bool Renderer::prepare_textures(const Frame& frame) {
     bindings_.clear();
     if (textures_.size() > kEvictThreshold || ((frame_index_ & 15u) == 0 && !textures_.empty()))
         evict_textures(kMaxRoutineEvictions, false);
-    if (linear_atlas_.size()) {
-        atlas_.prepare(frame, vram_, palette_, transform_,
-                       [&](const Polygon& p) { return linear_atlas_.find(p.first) != nullptr; });
+    for (std::size_t i = 0; i < joined_atlas_.image_count(); ++i) {
+        const auto& source = joined_atlas_.image(i);
+        if (i == joined_images_.size())
+            joined_images_.emplace_back();
+        auto& dest = joined_images_[i];
+        if (!dest.image || dest.width != source.width || dest.height != source.height) {
+            dest.image.Reset();
+            if (!check(
+                    device_->CreateTexture(source.width, source.height, 1, D3DUSAGE_DYNAMIC,
+                                           texture_format_, D3DPOOL_DEFAULT, &dest.image, nullptr),
+                    "joined sprite")) {
+                ++failed;
+                joined_atlas_.drop_image(i);
+                continue;
+            }
+            dest.width = source.width;
+            dest.height = source.height;
+        }
+        if (!upload_texture(dest.image.Get(), source.width, source.height, source.pixels.data())) {
+            ++failed;
+            joined_atlas_.drop_image(i);
+        }
+    }
+    if (joined_atlas_.size() || linear_atlas_.size()) {
+        atlas_.prepare(frame, vram_, palette_, transform_, [&](const Polygon& p) {
+            return joined_atlas_.find(p.first) != nullptr || linear_atlas_.find(p.first) != nullptr;
+        });
     } else {
         atlas_.prepare(frame, vram_, palette_, transform_);
     }
@@ -515,7 +539,9 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
     device_->SetTexture(0, nullptr);
     device_->SetTexture(1, nullptr);
     device_->SetTexture(2, nullptr);
-    linear_atlas_.prepare(frame, vram_, palette_, linear_level);
+    const bool linear_join = linear_level && frame.sprite_linear_join;
+    joined_atlas_.prepare(frame, vram_, palette_, linear_join);
+    linear_atlas_.prepare(frame, vram_, palette_, linear_join ? 0u : linear_level);
     if (!prepare_textures(frame))
         return false;
     if (textures_ready)
@@ -528,8 +554,9 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
         return false;
     if (frame.vertices.empty())
         return true;
-    if (!update_vertices(linear_atlas_.vertices(frame)) || !update_fog_table(fog) ||
-        !update_palette_texture())
+    const auto vertices =
+        joined_atlas_.size() ? joined_atlas_.vertices(frame) : linear_atlas_.vertices(frame);
+    if (!update_vertices(vertices) || !update_fog_table(fog) || !update_palette_texture())
         return false;
     if (!check(device_->BeginScene(), "begin geometry scene"))
         return false;
@@ -632,8 +659,11 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
             }
         }
         Binding binding{};
+        const auto* joined = joined_atlas_.size() ? joined_atlas_.find(p.first) : nullptr;
         const auto* sprite = linear_atlas_.size() ? linear_atlas_.find(p.first) : nullptr;
-        if (sprite) {
+        if (joined) {
+            binding.image = joined_images_[joined->image].image.Get();
+        } else if (sprite) {
             binding.image = sprite_atlases_[atlas_.page_count() + sprite->page].Get();
             binding.tile = sprite->tile;
         } else if (p.pcw & 8u) {
@@ -646,7 +676,8 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
         }
         if (image) {
             const auto sampler_tsp =
-                sprite ? 0u : (binding.gpu_palette ? (p.tsp & ~(3u << 13)) : p.tsp);
+                joined ? JoinedSpriteAtlas::kSamplerTsp
+                       : (sprite ? 0u : (binding.gpu_palette ? (p.tsp & ~(3u << 13)) : p.tsp));
             const auto next_sampler = tsp_sampler_key(sampler_tsp) | (binding.tiled ? 64u : 0u);
             if (sampler_mode != next_sampler) {
                 sampler_mode = next_sampler;
@@ -730,6 +761,7 @@ bool Renderer::prepare_frame(std::uint32_t width, std::uint32_t height,
         bindings_.clear();
         textures_.clear();
         sprite_atlases_.clear();
+        joined_images_.clear();
         reset_pending_ = true;
     }
 

@@ -18,6 +18,7 @@
 #include <functional>
 #include <string>
 
+#include "dream/render/vk/composite.h"
 #include "dream/render/vk/context.h"
 #include "dream/render/vk/renderer.h"
 #include "dream/render/vk/resources.h"
@@ -35,7 +36,11 @@ public:
 
     // Colour and depth attachments at `width` by `height`, a render pass that leaves the colour
     // image ready to copy, and the command buffer and fence used to submit one frame.
-    bool create(Context& ctx, std::uint32_t width, std::uint32_t height);
+    bool create(Context& ctx, std::uint32_t width, std::uint32_t height,
+                Composite* composite = nullptr);
+    // Staging images for overlay comparisons only need a sampled colour copy.
+    bool create_copy(Context& ctx, std::uint32_t width, std::uint32_t height);
+    bool can_composite() const noexcept { return composite_ != nullptr; }
     void destroy();
 
     // The render pass the renderer's pipelines are built against. Valid after create().
@@ -51,6 +56,13 @@ public:
     // `textures_ready` runs after texture preparation and before vertices are uploaded.
     bool render(Renderer& renderer, const Frame& frame, const FrameGeometry& geometry,
                 bool readback = true, const std::function<void()>& textures_ready = {});
+
+    // Original Plus: non-sprites stay 1x, then the frame is linearly enlarged and tagged sprites
+    // are redrawn at the scanout size.
+    bool render_hires(Renderer& renderer, const Frame& frame, const FrameGeometry& geometry,
+                      Offscreen& native, Offscreen& native_before, Offscreen& output_copy,
+                      Composite& composite, bool readback = true,
+                      const std::function<void()>& textures_ready = {});
 
     // Wait for the shared renderer's resources to be reusable before drawing to another target.
     bool wait_pending();
@@ -72,11 +84,29 @@ public:
     std::uint64_t frames = 0;
 
 private:
+    bool begin_commands();
+    bool submit(bool readback);
+    void begin_geometry(VkCommandBuffer cmd, bool clear);
+    void end_pass(VkCommandBuffer cmd);
+    void barrier_colour(VkCommandBuffer cmd, VkImageLayout old_layout, VkImageLayout new_layout,
+                        VkAccessFlags src_access, VkAccessFlags dst_access,
+                        VkPipelineStageFlags src_stage, VkPipelineStageFlags dst_stage);
+    void barrier_depth(VkCommandBuffer cmd, VkImageLayout old_layout, VkImageLayout new_layout,
+                       VkAccessFlags src_access, VkAccessFlags dst_access,
+                       VkPipelineStageFlags src_stage, VkPipelineStageFlags dst_stage);
+    bool copy_colour(VkCommandBuffer cmd, Offscreen& source);
+    bool finish_readback(VkCommandBuffer cmd);
+
     Context* ctx_ = nullptr;
+    Composite* composite_ = nullptr;
     VkExtent2D extent_{};
+    VkFormat depth_format_ = VK_FORMAT_UNDEFINED;
     AttachmentImage colour_, depth_;
     VkRenderPass render_pass_ = VK_NULL_HANDLE;
+    VkRenderPass load_pass_ = VK_NULL_HANDLE;
     VkFramebuffer framebuffer_ = VK_NULL_HANDLE;
+    VkFramebuffer colour_framebuffer_ = VK_NULL_HANDLE;
+    VkFramebuffer depth_framebuffer_ = VK_NULL_HANDLE;
     VkCommandPool pool_ = VK_NULL_HANDLE;
     VkCommandBuffer cmd_ = VK_NULL_HANDLE;
     VkFence fence_ = VK_NULL_HANDLE;

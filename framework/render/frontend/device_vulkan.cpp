@@ -1,11 +1,14 @@
 #include <array>
 #include <cstdio>
+#include <memory>
 #include <utility>
 
 #include "dream/render/frontend/device.h"
 #include "dream/render/frontend/presenter.h"
+#include "dream/render/vk/composite.h"
 #include "dream/render/vk/offscreen.h"
 #include "dream/render/vk/renderer.h"
+#include "dream/render/vk/resources.h"
 #include "dream/render/vk/swapchain.h"
 
 namespace dream::render::frontend {
@@ -15,6 +18,8 @@ static_assert(kTargetCapacity <= vk::Presenter::kMaxExternalViews);
 class VulkanDevice final : public Device {
 public:
     explicit VulkanDevice(ui::ImGuiOverlay& menu) : overlay_(menu) {}
+
+    ~VulkanDevice() override { wait_idle(); }
 
     bool start(Window& window, bool, std::span<const std::uint8_t> vram,
                TextureTransform transform) override {
@@ -81,13 +86,26 @@ public:
         renderer_.filter_sprites = false;
         auto* image = &scratch_;
         std::unique_ptr<vk::Offscreen> replacement;
+        bool hires = request.target && request.frame.sprite_hires &&
+                     (plan.width != kGuestWidth || plan.height != kGuestHeight);
+        if (hires && !prepare_layers(plan.width, plan.height)) {
+            // Sampled depth and composite targets are optional. Keep the normal draw alive.
+            result.filter_failed = true;
+            hires = false;
+        }
         if (request.target) {
             image = images_[*request.target].get();
-            if (!image || image->width() != plan.width || image->height() != plan.height) {
+            if (!image || image->width() != plan.width || image->height() != plan.height ||
+                (hires && !image->can_composite())) {
                 replacement = std::make_unique<vk::Offscreen>();
                 auto& context = swapchain_->context();
-                if (!replacement->create(context, plan.width, plan.height)) {
+                if (!replacement->create(context, plan.width, plan.height,
+                                         hires ? &composite_ : nullptr)) {
                     error_ = replacement->error();
+                    if (hires) {
+                        result.filter_failed = true;
+                        hires = false;
+                    }
                     if (!image)
                         return DrawStatus::Failed;
                     replacement.reset();
@@ -102,7 +120,7 @@ public:
             }
             const auto filter = plan.sprites(image->width());
             result.requested_level = filter.level;
-            if (filter.level) {
+            if (filter.level && !result.filter_failed) {
                 renderer_.filter_sprites =
                     renderer_.textures().prepare_sprite_filter(filter.algorithm, filter.level);
                 result.filter_failed = !renderer_.filter_sprites;
@@ -110,8 +128,12 @@ public:
             if (!result.filter_failed)
                 geometry.integer_texture_step = plan.integer_step(image->width());
         }
-        if (!image->render(renderer_, request.frame, geometry, plan.writeback,
-                           request.textures_ready)) {
+        const bool drawn = hires ? image->render_hires(renderer_, request.frame, geometry, native_,
+                                                       native_before_, *output_copy_, composite_,
+                                                       plan.writeback, request.textures_ready)
+                                 : image->render(renderer_, request.frame, geometry, plan.writeback,
+                                                 request.textures_ready);
+        if (!drawn) {
             error_ = image->error();
             return DrawStatus::Failed;
         }
@@ -158,11 +180,50 @@ public:
     }
 
 private:
+    // Native, sprite-free games need neither the extra attachments nor the composite pipelines.
+    bool prepare_layers(std::uint32_t width, std::uint32_t height) {
+        auto& context = swapchain_->context();
+        if (!layers_ready_) {
+            if (!composite_.create(context, vk::pick_depth_format(context.physical_device()))) {
+                error_ = composite_.error();
+                return false;
+            }
+            if (!native_.create(context, kGuestWidth, kGuestHeight, &composite_)) {
+                error_ = native_.error();
+                return false;
+            }
+            if (!native_before_.create_copy(context, kGuestWidth, kGuestHeight)) {
+                error_ = native_before_.error();
+                return false;
+            }
+            layers_ready_ = true;
+        }
+        if (output_copy_ && output_copy_->width() == width && output_copy_->height() == height)
+            return true;
+        auto copy = std::make_unique<vk::Offscreen>();
+        if (!copy->create_copy(context, width, height)) {
+            error_ = copy->error();
+            return false;
+        }
+        // The other in-flight slot may still sample this shared comparison image.
+        if (output_copy_ && vkQueueWaitIdle(context.queue()) != VK_SUCCESS) {
+            error_ = "could not retire the old Vulkan comparison image";
+            return false;
+        }
+        output_copy_ = std::move(copy);
+        return true;
+    }
+
     vk::Swapchain* swapchain_ = nullptr;
+    bool layers_ready_ = false;
+    vk::Composite composite_;
     vk::Renderer renderer_;
     vk::Presenter presenter_;
     std::array<std::unique_ptr<vk::Offscreen>, kTargetCapacity> images_;
     vk::Offscreen scratch_;
+    vk::Offscreen native_;
+    vk::Offscreen native_before_;
+    std::unique_ptr<vk::Offscreen> output_copy_;
     std::array<vk::Offscreen*, vk::Renderer::kFramesInFlight> slot_targets_{};
     ui::OverlayDevice overlay_;
 };

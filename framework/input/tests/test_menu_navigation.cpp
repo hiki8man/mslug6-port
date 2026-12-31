@@ -13,6 +13,69 @@
 
 namespace dream::render::ui {
 
+namespace {
+constexpr std::array choices{
+    VideoFilterOption{VideoFilter::Joined, "original", "video.filter_original"},
+    VideoFilterOption{VideoFilter::OriginalPlus, "plus", "video.filter_original_plus"},
+    VideoFilterOption{VideoFilter::NoSoftening, "point", "video.filter_no_softening"},
+    VideoFilterOption{VideoFilter::SpriteXbrz2x, "fixed", "video.filter_sprite_xbrz"},
+};
+constexpr std::array test_options{
+    VideoFilterOption{VideoFilter::Original, "original", "video.filter_original"},
+    VideoFilterOption{VideoFilter::LinearSoftening, "linear_softening",
+                      "video.filter_linear_softening"},
+    VideoFilterOption{VideoFilter::SpriteXbrzAuto, "auto", "video.filter_sprite_xbrz"},
+};
+constexpr VideoFilterProfile test_filters{test_options};
+}  // namespace
+
+TEST_CASE("Video profiles honor game defaults, alias priority and the active device") {
+    static constexpr std::array aliases{FilterAlias{"retired", VideoFilter::Joined}};
+    static constexpr std::array flags{
+        LegacyFilterFlag{"preferred", VideoFilter::SpriteXbrz2x, true},
+        LegacyFilterFlag{"legacy", VideoFilter::SpriteXbrz2x}};
+    constexpr VideoFilterProfile filters{choices, aliases, flags};
+    ImGuiOverlay menu;
+    menu.set_video_filters({}, true);
+    CHECK(menu.video_filter() == VideoFilter::Original);
+    menu.set_video_filters(filters, true);
+    CHECK(menu.fallback_video_filter(VideoFilter::OriginalPlus) == VideoFilter::Joined);
+    CHECK(menu.fallback_video_filter(VideoFilter::Joined) == VideoFilter::Original);
+    CHECK(menu.video_filter() == VideoFilter::Joined);
+    const auto name = "filter-test-" +
+                      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                      ".toml";
+    const auto load = [&](const char* keys) {
+        std::ofstream(name) << "[video]\n" << keys << "\n";
+        menu.set_config_path(name);
+    };
+    menu.set_active_backend(Backend::Direct3D11, false);
+    load("filter = \"retired\"\nlegacy = true");
+    CHECK(menu.video_filter() == VideoFilter::Joined);
+    load("preferred = false\nlegacy = true");
+    CHECK(menu.video_filter() == VideoFilter::Joined);
+    load("legacy = true");
+    CHECK(menu.video_filter() == VideoFilter::SpriteXbrz2x);
+    load("filter = \"plus\"");
+    CHECK(menu.video_filter() == VideoFilter::OriginalPlus);
+    for (auto backend : {Backend::OpenGL, Backend::Direct3D9, Backend::Direct3D9Ex}) {
+        menu.set_active_backend(backend, true);
+        CHECK(menu.video_filter() == VideoFilter::Joined);
+    }
+    menu.set_active_backend(Backend::Vulkan, false);
+    CHECK(menu.video_filter() == VideoFilter::OriginalPlus);
+    menu.set_active_backend(Backend::OpenGL, false);
+    load("filter = \"point\"");
+    CHECK(menu.video_filter() == VideoFilter::NoSoftening);
+    auto disabled = filters;
+    disabled.enabled = false;
+    menu.set_video_filters(disabled, true);
+    CHECK(menu.video_filter() == VideoFilter::Original);
+    menu.set_video_filters(filters, false);
+    CHECK(menu.video_filter() == VideoFilter::Original);
+    std::filesystem::remove(name);
+}
+
 struct MenuTest {
     using Page = ImGuiOverlay::Page;
     ImGuiOverlay ui;
@@ -28,7 +91,7 @@ struct MenuTest {
         io.DeltaTime = 1.0f / 60.0f;
         io.Fonts->AddFontDefault();
         io.Fonts->Build();
-        ui.set_sprite_filters_available(true);
+        ui.set_video_filters(test_filters, true);
         ui.reopen_menu();
         frames();
     }
@@ -305,6 +368,27 @@ TEST_CASE_FIXTURE(MenuTest, "save-state selection wraps without loading or repea
     CHECK(page() == Page::States);
 }
 
+TEST_CASE_FIXTURE(MenuTest, "video choices follow registration order and skip unsupported modes") {
+    ui.set_video_filters(VideoFilterProfile{choices}, true);
+    ui.set_active_backend(Backend::Direct3D11, false);
+    key(ImGuiKey_DownArrow);
+    key(ImGuiKey_Enter);
+    REQUIRE(page() == Page::Video);
+    if constexpr (kBackends.size() > 1)
+        key(ImGuiKey_DownArrow);
+    for (auto mode :
+         {VideoFilter::OriginalPlus, VideoFilter::NoSoftening, VideoFilter::SpriteXbrz2x}) {
+        key(ImGuiKey_RightArrow);
+        REQUIRE(result.video_filter.has_value());
+        CHECK(*result.video_filter == mode);
+    }
+    ui.set_active_backend(Backend::Direct3D9Ex, true);
+    CHECK(ui.video_filter() == VideoFilter::Joined);
+    key(ImGuiKey_RightArrow);
+    REQUIRE(result.video_filter.has_value());
+    CHECK(*result.video_filter == VideoFilter::NoSoftening);
+}
+
 TEST_CASE_FIXTURE(MenuTest, "Tab retains the filter row and discrete options do not repeat") {
     key(ImGuiKey_DownArrow);
     key(ImGuiKey_Enter);
@@ -313,7 +397,6 @@ TEST_CASE_FIXTURE(MenuTest, "Tab retains the filter row and discrete options do 
         key(ImGuiKey_DownArrow);  // Skip the read-only active renderer.
     reopen();
     REQUIRE(page() == Page::Video);
-#ifdef DREAM_EXTRA_FILTERS
     key(ImGuiKey_RightArrow, 60);
     REQUIRE(result.video_filter.has_value());
     CHECK(*result.video_filter == VideoFilter::LinearSoftening);
@@ -332,12 +415,6 @@ TEST_CASE_FIXTURE(MenuTest, "Tab retains the filter row and discrete options do 
     back();
     key(ImGuiKey_Enter);
     CHECK(page() == Page::Video);
-#else
-    CHECK(ui.video_filter() == VideoFilter::Original);
-    key(ImGuiKey_RightArrow);
-    CHECK_FALSE(result.video_filter.has_value());
-    CHECK(ui.video_filter() == VideoFilter::Original);
-#endif
 }
 
 TEST_CASE_FIXTURE(MenuTest, "LAN settings stay local and match menus have no board actions") {
@@ -355,7 +432,7 @@ TEST_CASE_FIXTURE(MenuTest, "LAN settings stay local and match menus have no boa
     ui.set_match_mode(true);
     ui.set_audio_menu(AudioMenu::Groups);
     ui.set_lobby_available(true);  // Match mode must suppress even a registered launcher.
-    ui.set_sprite_filters_available(false);
+    ui.set_video_filters(test_filters, false);
     ui.set_game_menu("LAN", {{"example", "Example", "Example", MenuOption::toggle(true)}});
     ui.set_config_path(name);
     int lobby_frames = 0;
@@ -719,7 +796,7 @@ TEST_CASE_FIXTURE(MenuTest, "an adapter without groups or sprites retains inacti
                       ".toml";
     std::ofstream(name) << "[video]\nfilter = \"linear_softening\"\n"
                            "[audio]\nmaster = 90\nmusic = 25\neffects = 0\nvoice = 75\n";
-    ui.set_sprite_filters_available(false);
+    ui.set_video_filters(test_filters, false);
     ui.set_config_path(name);
     CHECK(ui.video_filter() == VideoFilter::Original);
     CHECK(ui.audio_levels() == AudioLevels{});
@@ -745,14 +822,10 @@ TEST_CASE_FIXTURE(MenuTest, "an adapter without groups or sprites retains inacti
     key(ImGuiKey_Enter);
     REQUIRE(page() == Page::Main);
     ImGuiOverlay restarted;
-    restarted.set_sprite_filters_available(true);
+    restarted.set_video_filters(test_filters, true);
     restarted.set_audio_menu(AudioMenu::Groups);
     restarted.set_config_path(name);
-#ifdef DREAM_EXTRA_FILTERS
     CHECK(restarted.video_filter() == VideoFilter::LinearSoftening);
-#else
-    CHECK(restarted.video_filter() == VideoFilter::Original);
-#endif
     const AudioLevels saved{85, 25, 0, 75};
     CHECK(restarted.audio_levels() == saved);
     std::filesystem::remove(name);

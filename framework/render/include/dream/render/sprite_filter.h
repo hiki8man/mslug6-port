@@ -10,7 +10,7 @@
 
 namespace dream::render {
 
-enum class SpriteFilter { ScaleNxPlus, Xbrz, LinearSoftening };
+enum class SpriteFilter { None, Xbrz, LinearSoftening, LinearJoin };
 enum class SpriteFallback {
     None,
     TileLayout,
@@ -72,7 +72,8 @@ struct SpriteCallbacks {
 
 // A game registers a static layout along with its draw tags. The assembler
 // supplies RGBA images and one 16x16 region per tagged quad in screen order.
-// The scale selector returns 2..6 for xBRZ, 2 or 4 otherwise, or 0 to opt out.
+// Adaptive scales are 2..6 for xBRZ and 2 or 4 for softening. Returning 0
+// opts out. Joining at 1x and fixed 2x xBRZ do not need a scale decision.
 struct SpriteLayout {
     void (*prepare)(const Frame&, std::span<const std::uint8_t>,
                     std::span<const std::uint32_t, 1024>, const SpriteCallbacks&) = nullptr;

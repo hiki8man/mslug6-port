@@ -11,6 +11,7 @@
 
 #include "dream/render/display_list.h"
 #include "dream/render/fog.h"
+#include "dream/render/joined_sprite_atlas.h"
 #include "dream/render/linear_sprite_atlas.h"
 #include "dream/render/presentation.h"
 #include "dream/render/sprite_atlas.h"
@@ -53,7 +54,9 @@ public:
 
     const std::string& error() const noexcept { return error_; }
     unsigned linear_level = 0;
-    std::size_t filtered_sprite_quads() const noexcept { return linear_atlas_.size(); }
+    std::size_t filtered_sprite_quads() const noexcept {
+        return joined_atlas_.size() + linear_atlas_.size();
+    }
     std::uint32_t decoded = 0, failed = 0, overwritten = 0;
 
 private:
@@ -97,7 +100,13 @@ private:
     std::unordered_map<unsigned, unsigned> samplers_;
     SpriteAtlas atlas_;
     LinearSpriteAtlas linear_atlas_;
+    JoinedSpriteAtlas joined_atlas_;
     std::vector<unsigned> atlas_images_;
+    struct JoinedTexture {
+        unsigned image = 0;
+        std::uint32_t width = 0, height = 0;
+    };
+    std::vector<JoinedTexture> joined_images_;
     std::vector<std::uint32_t> decoded_pixels_, presented_pixels_;
     std::vector<std::uint8_t> decoded_indices_;
     unsigned palette_texture_ = 0;

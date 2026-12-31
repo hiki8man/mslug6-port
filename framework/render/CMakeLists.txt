@@ -6,6 +6,7 @@ add_library(dream_render STATIC
   src/sprite_atlas.cpp
   src/sprite_filter.cpp
   src/linear_sprite_atlas.cpp
+  src/joined_sprite_atlas.cpp
   src/framebuffer.cpp
   src/background.cpp
   src/fog.cpp
@@ -28,7 +29,8 @@ add_library(dream::render ALIAS dream_render)
 # The device-independent half is tested on every runner, with or without a GPU.
 if(DREAM_BUILD_TESTS)
   add_executable(dream_render_tests tests/test_backend.cpp tests/test_display_list.cpp tests/test_texture.cpp
-    tests/test_sprite_atlas.cpp tests/test_linear_sprite_atlas.cpp tests/test_strip_batch.cpp
+    tests/test_sprite_atlas.cpp tests/test_linear_sprite_atlas.cpp
+    tests/test_joined_sprite_atlas.cpp tests/test_strip_batch.cpp
     tests/test_framebuffer.cpp
     tests/test_presentation.cpp tests/test_tsp.cpp tests/test_background.cpp tests/test_fog.cpp
     tests/test_overlay.cpp tests/test_input.cpp tests/test_input_menu.cpp
@@ -135,7 +137,7 @@ if(DREAM_DX11 OR DREAM_VULKAN_DX11 OR DREAM_WINDOWS_DX_GL)
   endfunction()
   dream_compile_pvr_shaders(dx11 5_0 _dx11_headers)
 
-  foreach(_filter linear_softening scale_nx_plus xbrz)
+  foreach(_filter linear_softening xbrz)
     set(_out ${_shader_dir}/dx11_sprite_${_filter}.h)
     set(_kernel ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sprite_${_filter}.inc)
     set(_sprite_hlsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sprite_dx11.hlsl)
@@ -145,6 +147,24 @@ if(DREAM_DX11 OR DREAM_VULKAN_DX11 OR DREAM_WINDOWS_DX_GL)
               /Fh ${_out} /Vn dx11_sprite_${_filter} ${_sprite_hlsl}
       DEPENDS ${_sprite_hlsl} ${_kernel}
       COMMENT "fxc sprite_${_filter}"
+      VERBATIM)
+    list(APPEND _dx11_headers ${_out})
+  endforeach()
+
+  set(_composite_hlsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/composite_dx11.hlsl)
+  foreach(_entry composite_vertex restore_pixel copy_depth)
+    if(_entry MATCHES "vertex$")
+      set(_profile vs_5_0)
+    else()
+      set(_profile ps_5_0)
+    endif()
+    set(_out ${_shader_dir}/dx11_${_entry}.h)
+    add_custom_command(
+      OUTPUT ${_out}
+      COMMAND ${DREAM_FXC} /nologo /O3 /T ${_profile} /E ${_entry}
+              /Fh ${_out} /Vn dx11_${_entry} ${_composite_hlsl}
+      DEPENDS ${_composite_hlsl}
+      COMMENT "fxc dx11_${_entry}"
       VERBATIM)
     list(APPEND _dx11_headers ${_out})
   endforeach()
@@ -211,7 +231,8 @@ file(READ "${_geometry}" _glsl)
 string(REPLACE "#version 450" "#version 450\n#define AW_VK_PACKED 1" _glsl "${_glsl}")
 file(GENERATE OUTPUT "${_spv_dir}/geometry_packed.vert" CONTENT "${_glsl}")
 foreach(_shader triangle.vert triangle.frag geometry.vert geometry.frag present.vert present.frag
-                geometry_packed.vert sprite_linear_softening.comp sprite_scale_nx_plus.comp sprite_xbrz.comp)
+                geometry_packed.vert composite.vert blit.frag restore.frag copy_depth.frag
+                sprite_linear_softening.comp sprite_xbrz.comp)
   string(REPLACE "." "_" _sym ${_shader})
   set(_source ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_shader})
   if(_shader STREQUAL "geometry_packed.vert")
@@ -250,6 +271,7 @@ add_library(dream_render_vk STATIC
   src/vk/sprite_filter.cpp
   src/vk/texture_cache.cpp
   src/vk/offscreen.cpp
+  src/vk/composite.cpp
   src/vk/present.cpp
 )
 add_dependencies(dream_render_vk dream_render_shaders)

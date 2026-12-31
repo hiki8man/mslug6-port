@@ -461,9 +461,37 @@ void Renderer::prepare_textures(const Frame& frame) {
     bindings_.clear();
     if (textures_.size() > kEvictThreshold || ((frame_index_ & 15u) == 0 && !textures_.empty()))
         evict_textures(kMaxRoutineEvictions, false);
-    if (linear_atlas_.size()) {
-        atlas_.prepare(frame, vram_, palette_, transform_,
-                       [&](const Polygon& p) { return linear_atlas_.find(p.first) != nullptr; });
+    for (std::size_t i = 0; i < joined_atlas_.image_count(); ++i) {
+        const auto& source = joined_atlas_.image(i);
+        if (i == joined_images_.size())
+            joined_images_.emplace_back();
+        auto& dest = joined_images_[i];
+        const auto w = static_cast<GLsizei>(source.width);
+        const auto h = static_cast<GLsizei>(source.height);
+        if (!dest.image) {
+            api.GenTextures(1, &dest.image);
+            dest.width = dest.height = 0;
+        }
+        api.BindTexture(GL_TEXTURE_2D, dest.image);
+        if (dest.width != source.width || dest.height != source.height) {
+            texture_storage(w, h, source.pixels.data());
+            dest.width = source.width;
+            dest.height = source.height;
+        } else {
+            api.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE,
+                              source.pixels.data());
+        }
+        if (api.GetError() != GL_NO_ERROR) {
+            api.DeleteTextures(1, &dest.image);
+            dest = {};
+            joined_atlas_.drop_image(i);
+            ++failed;
+        }
+    }
+    if (joined_atlas_.size() || linear_atlas_.size()) {
+        atlas_.prepare(frame, vram_, palette_, transform_, [&](const Polygon& p) {
+            return joined_atlas_.find(p.first) != nullptr || linear_atlas_.find(p.first) != nullptr;
+        });
     } else {
         atlas_.prepare(frame, vram_, palette_, transform_);
     }
@@ -513,7 +541,9 @@ std::uint64_t Renderer::texture_hash(const Polygon& polygon) const {
 bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSettings& fog,
                       const std::function<void()>& textures_ready) {
     api.ActiveTexture(GL_TEXTURE0);
-    linear_atlas_.prepare(frame, vram_, palette_, linear_level);
+    const bool linear_join = linear_level && frame.sprite_linear_join;
+    joined_atlas_.prepare(frame, vram_, palette_, linear_join);
+    linear_atlas_.prepare(frame, vram_, palette_, linear_join ? 0u : linear_level);
     prepare_textures(frame);
     if (textures_ready)
         textures_ready();
@@ -527,7 +557,8 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
 
     api.BindVertexArray(vao_);
     api.BindBuffer(GL_ARRAY_BUFFER, vertices_);
-    const auto vertices = linear_atlas_.vertices(frame);
+    const auto vertices =
+        joined_atlas_.size() ? joined_atlas_.vertices(frame) : linear_atlas_.vertices(frame);
     api.BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size_bytes()), vertices.data(),
                    GL_STREAM_DRAW);
     api.UseProgram(geometry_program_);
@@ -608,6 +639,8 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
     std::array<float, 4> tile{};
     api.Uniform4fv(geometry_tile_, 1, tile.data());
     const auto sprite_sampler = linear_atlas_.size() ? sampler(0, false) : 0;
+    const auto joined_sampler =
+        joined_atlas_.size() ? sampler(JoinedSpriteAtlas::kSamplerTsp, false) : 0;
     for (const auto& item : items) {
         const auto& p = *item.polygon;
         const GLuint next_depth_func = p.isp >> 29;
@@ -648,7 +681,10 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
         }
         Binding binding{};
         GLuint next_sampler = 0;
-        if (const auto* sprite = sprite_sampler ? linear_atlas_.find(p.first) : nullptr) {
+        if (const auto* joined = joined_sampler ? joined_atlas_.find(p.first) : nullptr) {
+            binding.image = joined_images_[joined->image].image;
+            next_sampler = joined_sampler;
+        } else if (const auto* sprite = sprite_sampler ? linear_atlas_.find(p.first) : nullptr) {
             binding.image = atlas_images_[atlas_.page_count() + sprite->page];
             binding.tile = sprite->tile;
             next_sampler = sprite_sampler;

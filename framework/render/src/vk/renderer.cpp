@@ -530,39 +530,51 @@ bool Renderer::upload_vertices(const Frame& frame, bool packed) {
     return true;
 }
 
+Renderer::PipelineKey Renderer::DrawState::key(const Polygon& p, bool blended,
+                                               bool compact) const noexcept {
+    PipelineKey key{};
+    key.depth_mode = isp_depth_mode(p.isp) & 7u;
+    // Translucent surfaces test depth without hiding surfaces behind them.
+    key.depth_write = (blended || isp_z_write_disable(p.isp)) ? 0u : 1u;
+    key.cull_mode = isp_cull_mode(p.isp) & 3u;
+    key.blend = blended && allow_blend ? 1u : 0u;
+    key.src_blend = tsp_src_instr(p.tsp) & 7u;
+    key.dst_blend = tsp_dst_instr(p.tsp) & 7u;
+    key.packed = compact;
+    return key;
+}
+
 void Renderer::draw(VkCommandBuffer cmd, const Frame& source, const FrameGeometry& geometry,
                     VkExtent2D target) {
+    (void)target;
+    DrawState state;
+    if (prepare_draw(source, geometry, state))
+        draw_run(cmd, source, geometry, state, items_);
+}
+
+bool Renderer::prepare_draw(const Frame& source, const FrameGeometry& geometry, DrawState& state) {
     drawn_polygons = 0;
     drawn_vertices = 0;
     textured_polygons = 0;
     blended_polygons = 0;
     punch_through_polygons = 0;
+    items_.clear();
     if (!source.vertex_count())
-        return;
+        return true;
 
     auto start = timings_ ? SubmissionClock::now() : SubmissionClock::time_point{};
-    const bool trace_polygons = std::getenv("DREAM_POLY_TRACE") != nullptr;
+    state.trace_polygons = std::getenv("DREAM_POLY_TRACE") != nullptr;
     // Keep CPU-only consumers away from both the native prefix and write-combined memory.
     // Rebuild after textures_ready(), which may have edited the background vertices.
-    std::optional<Frame> cpu;
     if (source.has_native() &&
-        (trace_polygons || geometry.integer_texture_step > 0.0f || !frame_sprites_.empty())) {
-        cpu.emplace(source);
-        cpu->materialize_vertices();
+        (state.trace_polygons || geometry.integer_texture_step > 0.0f || !frame_sprites_.empty())) {
+        state.cpu.emplace(source);
+        state.cpu->materialize_vertices();
     }
-    const Frame& frame = cpu ? *cpu : source;
+    const Frame& frame = state.cpu ? *state.cpu : source;
     const bool direct = frame.has_native();
     if (prepared_native_ && !direct)
         ++submission_.fallback;
-
-    // The guest draws to its own framebuffer size; the window may be any size, and the viewport
-    // the caller set already stretches one to the other.
-    PushConstants push{};
-    push.scale[0] = 2.0f / geometry.width;
-    push.scale[1] = 2.0f / geometry.height;
-    push.offset[0] = -1.0f - 2.0f * geometry.left / geometry.width;
-    push.offset[1] = -1.0f - 2.0f * geometry.top / geometry.height;
-    (void)target;
 
     const FogUniform fog = fog_uniform(geometry.fog);
     static_assert(sizeof(FogUniform) == 1104);
@@ -572,8 +584,6 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& source, const FrameGeometr
         std::memcpy(last_fog_bytes_[frame_slot_].data(), &fog, sizeof fog);
         have_fog_[frame_slot_] = true;
     }
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 1, 1,
-                            &fog_sets_[frame_slot_], 0, nullptr);
     if (timings_)
         accumulate_ns(start, submission_.setup_ns);
 
@@ -588,23 +598,10 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& source, const FrameGeometr
     // come out right and a per-strip sort cannot. Per-pixel sorting is a later refinement
     // (docs/runtime-render.md); a per-strip sort is what most Dreamcast rendering used for years
     // and is right for all but intersecting transparency.
-    const bool allow_blend = std::getenv("DREAM_NO_BLEND") == nullptr;
-    const auto make_key = [&](const Polygon& p, bool blended, bool packed) {
-        PipelineKey key{};
-        key.depth_mode = isp_depth_mode(p.isp) & 7u;
-        // Translucent surfaces test depth without hiding surfaces behind them.
-        key.depth_write = (blended || isp_z_write_disable(p.isp)) ? 0u : 1u;
-        key.cull_mode = isp_cull_mode(p.isp) & 3u;
-        key.blend = blended && allow_blend ? 1u : 0u;
-        key.src_blend = tsp_src_instr(p.tsp) & 7u;
-        key.dst_blend = tsp_dst_instr(p.tsp) & 7u;
-        key.packed = packed;
-        return key;
-    };
+    state.allow_blend = std::getenv("DREAM_NO_BLEND") == nullptr;
     // Resolve the entire frame before binding a vertex buffer. If any optional pipeline
     // fails, every strip (including earlier ones) uses the original 52-byte input layout.
     bool packed = direct && packed_enabled_ && ensure_packed_shader();
-    items_.clear();
     items_.reserve(frame.polygon_count());
     const auto add_list = [&](ListType list, bool blended, bool alpha_test) {
         for (const Polygon& p : frame.lists[static_cast<unsigned>(list)]) {
@@ -615,7 +612,7 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& source, const FrameGeometr
             }
             VkPipeline pipeline = VK_NULL_HANDLE;
             if (packed) {
-                pipeline = pipeline_for(make_key(p, blended, true));
+                pipeline = pipeline_for(state.key(p, blended, true));
                 packed = pipeline != VK_NULL_HANDLE;
             }
             items_.push_back({&p, nearest, blended, alpha_test, pipeline});
@@ -638,36 +635,59 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& source, const FrameGeometr
         ++submission_.packed_failures;
     }
     if (!packed && !upload_vertices(frame, false))
-        return;
+        return false;
     if (direct) {
         ++submission_.direct;
         submission_.packed += packed;
         submission_.vertices += frame.vertex_count();
     }
-    const VkDeviceSize zero = 0;
-    VkBuffer buffer = vertices_[frame_slot_].handle();
-    vkCmdBindVertexBuffers(cmd, 0, 1, &buffer, &zero);
+    state.packed = packed;
     if (timings_)
         accumulate_ns(start, submission_.upload_ns);
 
     // Reading the process environment for every strip dominates sprite-heavy frames.
-    const bool trace_draw = std::getenv("DREAM_DRAW_TRACE") != nullptr;
-    if (trace_draw)
+    state.trace_draw = std::getenv("DREAM_DRAW_TRACE") != nullptr;
+    if (state.trace_draw)
         std::fprintf(stderr, "draw: polys=%zu opaque=%zu punch=%zu translucent=%zu verts=%zu\n",
                      frame.polygon_count(), frame.lists[0].size(), frame.lists[1].size(),
                      frame.lists[2].size(), frame.vertex_count());
+    if (timings_)
+        ++submission_.frames;
+    return true;
+}
+
+void Renderer::draw_run(VkCommandBuffer cmd, const Frame& source, const FrameGeometry& geometry,
+                        const DrawState& state, std::span<const DrawItem> items) {
+    if (items.empty())
+        return;
+    auto start = timings_ ? SubmissionClock::now() : SubmissionClock::time_point{};
+    const Frame& frame = state.cpu ? *state.cpu : source;
+    const bool trace_draw = state.trace_draw;
+    // The guest draws to its own framebuffer size; the window may be any size, and the viewport
+    // the caller set already stretches one to the other.
+    PushConstants push{};
+    push.scale[0] = 2.0f / geometry.width;
+    push.scale[1] = 2.0f / geometry.height;
+    push.offset[0] = -1.0f - 2.0f * geometry.left / geometry.width;
+    push.offset[1] = -1.0f - 2.0f * geometry.top / geometry.height;
+
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 1, 1,
+                            &fog_sets_[frame_slot_], 0, nullptr);
+    const VkDeviceSize zero = 0;
+    VkBuffer buffer = vertices_[frame_slot_].handle();
+    vkCmdBindVertexBuffers(cmd, 0, 1, &buffer, &zero);
     VkPipeline bound = VK_NULL_HANDLE;
     VkDescriptorSet bound_texture = VK_NULL_HANDLE;
     PushConstants last_push{};
     bool have_push = false;
-    for (const DrawItem& item : items_) {
+    for (const DrawItem& item : items) {
         const Polygon& p = *item.poly;
         const auto sprite = frame_sprites_.find(p.first);
         VkPipeline pipeline =
-            packed ? item.packed_pipeline : pipeline_for(make_key(p, item.blended, false));
+            state.packed ? item.packed_pipeline : pipeline_for(state.key(p, item.blended, false));
         if (!pipeline) {
             if (trace_draw) {
-                const auto key = make_key(p, item.blended, packed);
+                const auto key = state.key(p, item.blended, state.packed);
                 std::fprintf(stderr,
                              "draw: no pipeline depth=%u write=%u cull=%u blend=%u src=%u dst=%u\n",
                              key.depth_mode, key.depth_write, key.cull_mode, key.blend,
@@ -745,7 +765,7 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& source, const FrameGeometr
                                     nullptr);
             bound_texture = set;
         }
-        if (trace_polygons) {
+        if (state.trace_polygons) {
             float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
             for (std::uint32_t i = 0; i < p.count; ++i) {
                 const Vertex& q = frame.vertices[p.first + i];
@@ -793,10 +813,8 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& source, const FrameGeometr
         ++drawn_polygons;
         drawn_vertices += p.count;
     }
-    if (timings_) {
-        ++submission_.frames;
+    if (timings_)
         accumulate_ns(start, submission_.submit_ns);
-    }
 }
 
 void Renderer::destroy() {

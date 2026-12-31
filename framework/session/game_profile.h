@@ -11,6 +11,7 @@
 #ifdef DREAM_WITH_RENDERER
 #include "dream/render/presentation.h"
 #include "dream/render/submission.h"
+#include "dream/render/video_options.h"
 
 #include "session/lobby.h"
 #endif
@@ -68,6 +69,7 @@ struct GameProfile {
     TextureTransformFilter texture_transform_filter = nullptr;
 #ifdef DREAM_WITH_RENDERER
     render::RenderProfile render{};
+    render::VideoFilterProfile video_filters{};
 #endif
 };
 

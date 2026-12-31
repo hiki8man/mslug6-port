@@ -17,12 +17,14 @@
 #include "../d3d_runtime.h"
 #include "dx11_atlas_pixel.h"
 #include "dx11_atlas_vertex.h"
+#include "dx11_composite_vertex.h"
+#include "dx11_copy_depth.h"
 #include "dx11_geometry_pixel.h"
 #include "dx11_geometry_vertex.h"
 #include "dx11_present_pixel.h"
 #include "dx11_present_vertex.h"
+#include "dx11_restore_pixel.h"
 #include "dx11_sprite_linear_softening.h"
-#include "dx11_sprite_scale_nx_plus.h"
 #include "dx11_sprite_xbrz.h"
 #include <SDL3/SDL.h>
 
@@ -253,6 +255,8 @@ bool Renderer::create_atlas_shaders() {
 }
 
 bool Renderer::ensure_sprite_pipeline(SpriteFilter filter) {
+    if (filter != SpriteFilter::LinearSoftening && filter != SpriteFilter::Xbrz)
+        return false;
     if (!sprite_constants_) {
         D3D11_BUFFER_DESC desc{};
         desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
@@ -262,26 +266,13 @@ bool Renderer::ensure_sprite_pipeline(SpriteFilter filter) {
         if (!check(device_->CreateBuffer(&desc, nullptr, &sprite_constants_), "sprite constants"))
             return false;
     }
-    auto& shader = sprite_shaders_[static_cast<unsigned>(filter)];
+    const bool xbrz = filter == SpriteFilter::Xbrz;
+    auto& shader = xbrz ? xbrz_shader_ : linear_shader_;
     if (!shader) {
-        const void* bytecode = nullptr;
-        std::size_t size = 0;
-        switch (filter) {
-            case SpriteFilter::LinearSoftening:
-                bytecode = dx11_sprite_linear_softening;
-                size = sizeof dx11_sprite_linear_softening;
-                break;
-            case SpriteFilter::ScaleNxPlus:
-                bytecode = dx11_sprite_scale_nx_plus;
-                size = sizeof dx11_sprite_scale_nx_plus;
-                break;
-            case SpriteFilter::Xbrz:
-                bytecode = dx11_sprite_xbrz;
-                size = sizeof dx11_sprite_xbrz;
-                break;
-        }
-        if (!bytecode || !check(device_->CreateComputeShader(bytecode, size, nullptr, &shader),
-                                "sprite compute shader"))
+        const auto* bytecode = xbrz ? dx11_sprite_xbrz : dx11_sprite_linear_softening;
+        const auto size = xbrz ? sizeof dx11_sprite_xbrz : sizeof dx11_sprite_linear_softening;
+        if (!check(device_->CreateComputeShader(bytecode, size, nullptr, &shader),
+                   "sprite compute shader"))
             return false;
     }
     return true;
@@ -347,12 +338,28 @@ bool Renderer::resize_target(Target& target, std::uint32_t width, std::uint32_t 
         !check(device_->CreateShaderResourceView(next.colour.Get(), nullptr, &next.view),
                "offscreen SRV"))
         return false;
-    desc.Format = DXGI_FORMAT_D32_FLOAT;
+    // Only the guest-resolution pass exports depth to the high-resolution target.
+    const bool readable = &target == &base_layer_;
+    desc.Format = readable ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_D32_FLOAT;
     desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    if (readable)
+        desc.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
     ComPtr<ID3D11Texture2D> depth;
+    D3D11_DEPTH_STENCIL_VIEW_DESC dsv{};
+    dsv.Format = DXGI_FORMAT_D32_FLOAT;
+    dsv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
     if (!check(device_->CreateTexture2D(&desc, nullptr, &depth), "offscreen depth") ||
-        !check(device_->CreateDepthStencilView(depth.Get(), nullptr, &next.depth), "offscreen DSV"))
+        !check(device_->CreateDepthStencilView(depth.Get(), &dsv, &next.depth), "offscreen DSV"))
         return false;
+    if (readable) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format = DXGI_FORMAT_R32_FLOAT;
+        srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        srv.Texture2D.MipLevels = 1;
+        if (!check(device_->CreateShaderResourceView(depth.Get(), &srv, &base_depth_),
+                   "composite depth SRV"))
+            return false;
+    }
     next.width = width;
     next.height = height;
     target = std::move(next);
@@ -630,8 +637,12 @@ bool Renderer::upload(StreamBuffer& stream, UINT bind, std::span<const std::byte
     return true;
 }
 
-void Renderer::prepare_batches(std::size_t vertex_count, float integer_texture_step) {
+void Renderer::prepare_batches(std::size_t vertex_count, float integer_texture_step,
+                               bool split_layers) {
     batch_.plan(items_, vertex_count, batch_mode_, [&](const Polygon& p) -> StripBinding {
+        // A failed sprite join still belongs to its high-resolution segment.
+        if (split_layers && p.sprite_group)
+            return {nullptr, {}, true};
         // The filtered paths may override the SRV, UV bounds or ownership mask per strip.
         if ((!frame_sprites_.empty() && frame_sprites_.contains(p.first)) ||
             (linear_atlas_.size() && linear_atlas_.find(p.first)))
@@ -664,14 +675,6 @@ void Renderer::prepare_batches(std::size_t vertex_count, float integer_texture_s
         batch_.clear();
         batch_mode_ = BatchMode::Off;
         return;
-    }
-    context_->IASetIndexBuffer(indices_.buffer.Get(), DXGI_FORMAT_R32_UINT, 0);
-    if (atlas) {
-        constexpr UINT stride = sizeof(TileOrigin), offset = 0;
-        context_->IASetVertexBuffers(1, 1, origins_.buffer.GetAddressOf(), &stride, &offset);
-        context_->IASetInputLayout(atlas_layout_.Get());
-        context_->VSSetShader(atlas_vs_.Get(), nullptr, 0);
-        context_->PSSetShader(atlas_ps_.Get(), nullptr, 0);
     }
 }
 
@@ -707,6 +710,24 @@ SpriteScaleResult Renderer::scale_sprite(std::uint64_t key, unsigned width, unsi
     if (sprite_cache_.bytes + bytes > sprite_cache_.byte_limit) {
         sprite_cache_full_ = true;
         return {false, SpriteFallback::CacheByteLimit, bytes};
+    }
+
+    if (sprite_filter_ == SpriteFilter::LinearJoin) {
+        auto desc = texture_desc(width, height);
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA init{pixels.data(), static_cast<UINT>(width * sizeof(std::uint32_t)),
+                                    0};
+        ComPtr<ID3D11Texture2D> image;
+        if (FAILED(device_->CreateTexture2D(&desc, &init, &image)))
+            return {false, SpriteFallback::ImageAllocation, bytes};
+        ComPtr<ID3D11ShaderResourceView> view;
+        if (FAILED(device_->CreateShaderResourceView(image.Get(), nullptr, &view)))
+            return {false, SpriteFallback::SampledDescriptor, bytes};
+        scaled_sprites_.emplace(key, std::move(view));
+        sprite_cache_.bytes += bytes;
+        sprite_cache_.entries = scaled_sprites_.size();
+        ++sprite_cache_.uploads;
+        return {true};
     }
 
     if (!ensure_sprite_pipeline(sprite_filter_)) {
@@ -759,8 +780,9 @@ SpriteScaleResult Renderer::scale_sprite(std::uint64_t key, unsigned width, unsi
     if (!update_constants(sprite_constants_.Get(), constants, sizeof constants))
         return {false, SpriteFallback::StagingAllocation, bytes};
     if (!sprite_cs_bound_) {
-        context_->CSSetShader(sprite_shaders_[static_cast<unsigned>(sprite_filter_)].Get(), nullptr,
-                              0);
+        context_->CSSetShader(
+            (sprite_filter_ == SpriteFilter::Xbrz ? xbrz_shader_ : linear_shader_).Get(), nullptr,
+            0);
         context_->CSSetConstantBuffers(0, 1, sprite_constants_.GetAddressOf());
         sprite_cs_bound_ = true;
     }
@@ -837,8 +859,7 @@ bool Renderer::probe_sprite_compute() {
 
     ID3D11ShaderResourceView* empty_srv = nullptr;
     ID3D11UnorderedAccessView* empty_uav = nullptr;
-    context_->CSSetShader(
-        sprite_shaders_[static_cast<unsigned>(SpriteFilter::LinearSoftening)].Get(), nullptr, 0);
+    context_->CSSetShader(linear_shader_.Get(), nullptr, 0);
     context_->CSSetConstantBuffers(0, 1, sprite_constants_.GetAddressOf());
 
     context_->UpdateSubresource(src_tex.Get(), 0, nullptr, wide_pixels.data(), kWide * 4u, 0);
@@ -929,7 +950,7 @@ bool Renderer::prepare_filtered_sprites(const Frame& frame) {
     sprite_fallbacks_.clear();
     if (!sprite_scale_)
         return true;
-    if (!ensure_sprite_pipeline(sprite_filter_)) {
+    if (sprite_filter_ != SpriteFilter::LinearJoin && !ensure_sprite_pipeline(sprite_filter_)) {
         sprite_compute_available_ = false;
         std::printf(
             "window: Direct3D 11 compute shader unavailable (%s); "
@@ -957,7 +978,7 @@ bool Renderer::prepare_filtered_sprites(const Frame& frame) {
         ID3D11ShaderResourceView* empty = nullptr;
         context_->CSSetShaderResources(0, 1, &empty);
     }
-    if (!sprite_compute_available_) {
+    if (sprite_filter_ != SpriteFilter::LinearJoin && !sprite_compute_available_) {
         frame_sprites_.clear();
         sprite_fallbacks_.clear();
         return false;
@@ -984,30 +1005,32 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
         frame.materialize_vertices();
     ID3D11ShaderResourceView* empty = nullptr;
     context_->PSSetShaderResources(0, 1, &empty);
-    if (sprite_scale_ && !sprite_compute_probed_)
+    const bool linear_join = sprite_scale_ && sprite_filter_ == SpriteFilter::LinearJoin;
+    if (sprite_scale_ && !linear_join && !sprite_compute_probed_)
         probe_sprite_compute();
-    const bool use_compute =
-        sprite_scale_ && sprite_compute_available_ && prepare_filtered_sprites(frame);
-    if (!use_compute) {
+    const bool use_filtered = sprite_scale_ && (linear_join || sprite_compute_available_) &&
+                              prepare_filtered_sprites(frame);
+    if (!use_filtered) {
         frame_sprites_.clear();
         sprite_fallbacks_.clear();
-        const unsigned linear_level =
-            sprite_scale_ && !sprite_compute_available_ ? (sprite_scale_ >= 4u ? 4u : 2u) : 0u;
+        const unsigned linear_level = sprite_scale_ && !linear_join && !sprite_compute_available_
+                                          ? (sprite_scale_ >= 4u ? 4u : 2u)
+                                          : 0u;
         linear_atlas_.prepare(frame, vram_, palette_, linear_level);
     } else {
         linear_atlas_.prepare(frame, vram_, palette_, 0u);
     }
     const bool premultiplied = !frame_sprites_.empty() && sprite_filter_ == SpriteFilter::Xbrz;
+    const bool bilinear_sprites = premultiplied || linear_join;
     auto* sprite_sampler = (frame_sprites_.empty() && !linear_atlas_.size())
                                ? nullptr
-                               : sampler(premultiplied ? 1u << 13 : 0u, false);
+                               : sampler(bilinear_sprites ? 1u << 13 : 0u, false);
     if (!sprite_sampler)
         frame_sprites_.clear();
     if (!prepare_textures(frame))
         return false;
     if (textures_ready)
         textures_ready();
-    context_->OMSetRenderTargets(1, target.rtv.GetAddressOf(), target.depth.Get());
     context_->ClearRenderTargetView(target.rtv.Get(), kBlack);
     context_->ClearDepthStencilView(target.depth.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
     const auto vertex_count = frame.vertex_count();
@@ -1044,16 +1067,6 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
         return false;
     }
     elapsed(native_.upload_ns);
-    const D3D11_VIEWPORT viewport{
-        0, 0, static_cast<float>(target.width), static_cast<float>(target.height), 0, 1};
-    context_->RSSetViewports(1, &viewport);
-    context_->IASetInputLayout(input_layout_.Get());
-    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-    constexpr UINT stride = sizeof(Vertex), offset = 0;
-    context_->IASetVertexBuffers(0, 1, vertices_.buffer.GetAddressOf(), &stride, &offset);
-    context_->VSSetShader(geometry_vs_.Get(), nullptr, 0);
-    context_->PSSetShader(geometry_ps_.Get(), nullptr, 0);
-
     FrameConstants constants{};
     constants.scale[0] = 2.0f / 640.0f;
     constants.scale[1] = -2.0f / 480.0f;
@@ -1070,7 +1083,8 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
         constants.table[i / 2][(i & 1u) * 2] = static_cast<float>(fog.factor[i]) / 255.0f;
         constants.table[i / 2][(i & 1u) * 2 + 1] = static_cast<float>(fog.delta[i]) / 255.0f;
     }
-    update_constants(frame_constants_.Get(), &constants, sizeof constants);
+    if (!update_constants(frame_constants_.Get(), &constants, sizeof constants))
+        return false;
     if (!palette_texture_) {
         auto desc = texture_desc(1024, 1);
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -1086,7 +1100,6 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
                                     0);
         palette_dirty_ = false;
     }
-    context_->PSSetShaderResources(1, 1, palette_view_.GetAddressOf());
     ID3D11Buffer* buffers[] = {frame_constants_.Get(), draw_constants_.Get()};
     context_->VSSetConstantBuffers(0, 2, buffers);
     context_->PSSetConstantBuffers(0, 2, buffers);
@@ -1114,9 +1127,65 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
                 [](const DrawItem& a, const DrawItem& b) { return a.depth < b.depth; });
     }
     elapsed(native_.sort_ns);
+    const bool hires = frame.sprite_hires && (target.width != 640 || target.height != 480);
     if (batch_mode_ != BatchMode::Off)
-        prepare_batches(direct ? vertex_count : vertices.size(), integer_texture_step);
+        prepare_batches(direct ? vertex_count : vertices.size(), integer_texture_step, hires);
+    else
+        batch_.clear();
     elapsed(native_.batch_ns);
+    if (batch_stats_) {
+        ++frames_;
+        strips_ += items_.size();
+    }
+    if (hires) {
+        if (!render_hires(target, vertices, alpha_ref, integer_texture_step, sprite_sampler,
+                          premultiplied))
+            return false;
+    } else {
+        bind_geometry(target);
+        if (!draw_items(vertices, alpha_ref, integer_texture_step, sprite_sampler, premultiplied, 0,
+                        items_.size()))
+            return false;
+    }
+    elapsed(native_.submit_ns);
+    if (timed)
+        ++native_.frames;
+    if (direct) {
+        ++native_.direct;
+        native_.vertices += vertex_count;
+    } else if (native_input) {
+        ++native_.fallback;
+    }
+    return true;
+}
+
+void Renderer::bind_geometry(Target& target) {
+    context_->OMSetRenderTargets(1, target.rtv.GetAddressOf(), target.depth.Get());
+    const D3D11_VIEWPORT viewport{
+        0, 0, static_cast<float>(target.width), static_cast<float>(target.height), 0, 1};
+    context_->RSSetViewports(1, &viewport);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    constexpr UINT stride = sizeof(Vertex), offset = 0;
+    context_->IASetVertexBuffers(0, 1, vertices_.buffer.GetAddressOf(), &stride, &offset);
+    context_->PSSetShaderResources(1, 1, palette_view_.GetAddressOf());
+    if (!batch_.runs.empty())
+        context_->IASetIndexBuffer(indices_.buffer.Get(), DXGI_FORMAT_R32_UINT, 0);
+    if (!batch_.origins.empty()) {
+        constexpr UINT origin_stride = sizeof(TileOrigin);
+        context_->IASetVertexBuffers(1, 1, origins_.buffer.GetAddressOf(), &origin_stride, &offset);
+        context_->IASetInputLayout(atlas_layout_.Get());
+        context_->VSSetShader(atlas_vs_.Get(), nullptr, 0);
+        context_->PSSetShader(atlas_ps_.Get(), nullptr, 0);
+    } else {
+        context_->IASetInputLayout(input_layout_.Get());
+        context_->VSSetShader(geometry_vs_.Get(), nullptr, 0);
+        context_->PSSetShader(geometry_ps_.Get(), nullptr, 0);
+    }
+}
+
+bool Renderer::draw_items(std::span<const Vertex> vertices, float alpha_ref,
+                          float integer_texture_step, ID3D11SamplerState* sprite_sampler,
+                          bool premultiplied, std::size_t begin, std::size_t end) {
     ID3D11DepthStencilState* bound_depth = nullptr;
     ID3D11RasterizerState* bound_raster = nullptr;
     ID3D11BlendState* bound_blend = nullptr;
@@ -1125,11 +1194,10 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
     DrawConstants last_draw{};
     bool first_draw = true;
     auto next = batch_.runs.begin();
-    if (batch_stats_) {
-        ++frames_;
-        strips_ += items_.size();
-    }
-    for (std::size_t i = 0; i < items_.size();) {
+    if (begin)
+        next = std::lower_bound(next, batch_.runs.end(), begin,
+                                [](const StripRun& r, std::size_t n) { return r.begin < n; });
+    for (std::size_t i = begin; i < end;) {
         const auto& item = items_[i];
         const auto* run = next != batch_.runs.end() && next->begin == i ? &*next++ : nullptr;
         i = run ? run->end : i + 1;
@@ -1226,7 +1294,8 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
             }
         }
         if (first_draw || std::memcmp(&draw, &last_draw, sizeof draw) != 0) {
-            update_constants(draw_constants_.Get(), &draw, sizeof draw);
+            if (!update_constants(draw_constants_.Get(), &draw, sizeof draw))
+                return false;
             last_draw = draw;
         }
         first_draw = false;
@@ -1240,16 +1309,121 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
                 ++atlas_runs_;
         }
     }
-    elapsed(native_.submit_ns);
-    if (timed)
-        ++native_.frames;
-    if (direct) {
-        ++native_.direct;
-        native_.vertices += vertex_count;
-    } else if (native_input) {
-        ++native_.fallback;
-    }
     return true;
+}
+
+bool Renderer::composite(Target& target, CompositePass pass) {
+    const bool depth = pass == CompositePass::Depth;
+    const bool overlay = pass == CompositePass::Overlay;
+    if (depth) {
+        context_->OMSetRenderTargets(0, nullptr, target.depth.Get());
+    } else {
+        context_->OMSetRenderTargets(1, target.rtv.GetAddressOf(), nullptr);
+    }
+    const D3D11_VIEWPORT viewport{
+        0, 0, static_cast<float>(target.width), static_cast<float>(target.height), 0, 1};
+    context_->RSSetViewports(1, &viewport);
+    context_->RSSetState(raster_states_[0].Get());
+    context_->OMSetDepthStencilState(depth ? depth_states_[7u | 8u].Get() : nullptr, 0);
+    context_->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+    context_->IASetInputLayout(nullptr);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context_->VSSetShader(composite_vs_.Get(), nullptr, 0);
+    context_->PSSetShader(depth     ? copy_depth_ps_.Get()
+                          : overlay ? restore_ps_.Get()
+                                    : present_ps_.Get(),
+                          nullptr, 0);
+    if (!depth) {
+        auto* linear = sampler(1u << 13, false);
+        if (!linear)
+            return false;
+        context_->PSSetSamplers(0, 1, &linear);
+        if (!overlay) {
+            // A single tap makes the ordinary presentation shader a linear blit.
+            DrawConstants draw{};
+            draw.mode = draw.clip_mode = 1;
+            if (!update_constants(draw_constants_.Get(), &draw, sizeof draw))
+                return false;
+        }
+    }
+    ID3D11ShaderResourceView* views[] = {depth     ? base_depth_.Get()
+                                         : overlay ? before_layer_.view.Get()
+                                                   : base_layer_.view.Get(),
+                                         overlay ? base_layer_.view.Get() : nullptr};
+    context_->PSSetShaderResources(0, 2, views);
+    context_->Draw(3, 0);
+    ID3D11ShaderResourceView* empty[2]{};
+    context_->PSSetShaderResources(0, 2, empty);
+    return true;
+}
+
+bool Renderer::render_hires(Target& target, std::span<const Vertex> vertices, float alpha_ref,
+                            float integer_texture_step, ID3D11SamplerState* sprite_sampler,
+                            bool premultiplied) {
+    if (!composite_vs_ &&
+        !check(device_->CreateVertexShader(dx11_composite_vertex, sizeof dx11_composite_vertex,
+                                           nullptr, &composite_vs_),
+               "composite vertex shader"))
+        return false;
+    if (!restore_ps_ &&
+        !check(device_->CreatePixelShader(dx11_restore_pixel, sizeof dx11_restore_pixel, nullptr,
+                                          &restore_ps_),
+               "restore pixel shader"))
+        return false;
+    if (!copy_depth_ps_ &&
+        !check(device_->CreatePixelShader(dx11_copy_depth, sizeof dx11_copy_depth, nullptr,
+                                          &copy_depth_ps_),
+               "copy depth shader"))
+        return false;
+    if (!resize_target(base_layer_, 640, 480))
+        return false;
+    context_->ClearRenderTargetView(base_layer_.rtv.Get(), kBlack);
+    context_->ClearDepthStencilView(base_layer_.depth.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
+
+    // Keep a complete guest-resolution reference, including the sprites. Draw
+    // each marked range again at viewport resolution, with the reference depth.
+    // Later ordinary draws can obscure those sprites in the original sorted order.
+    bool seen_sprite = false;
+    for (std::size_t begin = 0; begin < items_.size();) {
+        const bool sprites = items_[begin].polygon->sprite_group != 0;
+        auto end = begin + 1;
+        while (end < items_.size() && (items_[end].polygon->sprite_group != 0) == sprites) ++end;
+        const auto draw = [&](Target& dst) {
+            bind_geometry(dst);
+            return draw_items(vertices, alpha_ref, integer_texture_step, sprite_sampler,
+                              premultiplied, begin, end);
+        };
+        if (sprites && !seen_sprite && !composite(target, CompositePass::Background))
+            return false;
+        if (!sprites && seen_sprite) {
+            if (!before_layer_.view) {
+                auto desc = texture_desc(base_layer_.width, base_layer_.height);
+                desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                if (!check(device_->CreateTexture2D(&desc, nullptr, &before_layer_.image),
+                           "overlay snapshot") ||
+                    !check(device_->CreateShaderResourceView(before_layer_.image.Get(), nullptr,
+                                                             &before_layer_.view),
+                           "overlay snapshot SRV"))
+                    return false;
+            }
+            context_->CopyResource(before_layer_.image.Get(), base_layer_.colour.Get());
+        }
+        // Both draws must start from the depth at the beginning of this range.
+        // Copying it afterwards makes a depth-writing sprite fail its own strict test.
+        if (sprites && !composite(target, CompositePass::Depth))
+            return false;
+        if (!draw(base_layer_))
+            return false;
+        if (sprites) {
+            if (!draw(target))
+                return false;
+            seen_sprite = true;
+        } else if (seen_sprite && !composite(target, CompositePass::Overlay)) {
+            return false;
+        }
+        begin = end;
+    }
+    return seen_sprite || composite(target, CompositePass::Background);
 }
 
 bool Renderer::begin_present(std::uint32_t width, std::uint32_t height) {

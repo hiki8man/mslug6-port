@@ -117,6 +117,8 @@ struct Frame {
 
     // Display metadata supplied by the active game, never produced by TA decoding.
     const SpriteLayout* sprite_layout = nullptr;
+    bool sprite_linear_join = false;
+    bool sprite_hires = false;
     // Global TEXT_CONTROL row pitch, in texels, sampled for this render.
     std::uint32_t texture_stride = 0;
 
@@ -199,5 +201,16 @@ private:
     // The last user tile clip parameter, in pixels: a rectangle of 32-pixel tiles.
     std::uint16_t clip_x0_ = 0, clip_y0_ = 0, clip_x1_ = 0, clip_y1_ = 0;
 };
+
+// Drop TSP FilterMode bits 13-14 so textured polygons sample with point filtering.
+inline void force_point_sampling(Frame& frame) {
+    constexpr std::uint32_t kFilterMask = ~(3u << 13);
+    for (auto& list : frame.lists)
+        for (auto& polygon : list) {
+            polygon.tsp &= kFilterMask;
+            if (polygon.tsp1 != 0xffffffffu)
+                polygon.tsp1 &= kFilterMask;
+        }
+}
 
 }  // namespace dream::render

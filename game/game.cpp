@@ -4,6 +4,8 @@
 #ifdef DREAM_WITH_RENDERER
 #include "dream/render/sprite_filter.h"
 #include "dream/render/texture.h"
+
+#include "video_filters.h"
 #endif
 #include "game/audio/sources.h"
 #include "game/i18n/translations.h"
@@ -27,6 +29,10 @@ dream::boot::GameProfile game::profile() {
 #endif
 #ifdef DREAM_WITH_RENDERER
     result.crop = {16, 16};
+    result.video_filters = game::video::filters;
+#ifndef DREAM_EXTRA_FILTERS
+    result.video_filters.enabled = false;
+#endif
     result.sprite_layout = &dream::render::kPalette4SpriteLayout;
     result.enable_sprite_tags = dream::mslug6::enable_sprite_tags;
     result.capture_sprite_tags = dream::mslug6::capture_sprite_tags;

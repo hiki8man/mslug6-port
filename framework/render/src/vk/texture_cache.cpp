@@ -12,7 +12,6 @@
 #include "dream/render/tsp.h"
 
 #include "sprite_linear_softening_comp.h"
-#include "sprite_scale_nx_plus_comp.h"
 #include "sprite_xbrz_comp.h"
 
 namespace dream::render::vk {
@@ -705,8 +704,23 @@ bool TextureCache::bind_image(Entry& entry) {
 }
 
 bool TextureCache::prepare_sprite_filter(SpriteFilter filter, unsigned scale) {
+    if (!ctx_ || filter == SpriteFilter::None)
+        return false;
+    if (filter == SpriteFilter::LinearJoin) {
+        if (scale != 1)
+            return false;
+        if (filter != sprite_filter_) {
+            if (!scaled_sprites_.empty())
+                vkDeviceWaitIdle(ctx_->device());
+            clear_scaled_sprites();
+            sprite_pipeline_ = VK_NULL_HANDLE;
+            sprite_filter_ = filter;
+            sprite_scale_ = 1;
+        }
+        return true;
+    }
     const bool xbrz = filter == SpriteFilter::Xbrz;
-    if (!ctx_ || scale < 2 || scale > 6 || (!xbrz && scale != 2 && scale != 4))
+    if (scale < 2 || scale > 6 || (!xbrz && scale != 2 && scale != 4))
         return false;
     if (!sprite_resources_attempted_) {
         sprite_resources_attempted_ = true;
@@ -717,7 +731,7 @@ bool TextureCache::prepare_sprite_filter(SpriteFilter filter, unsigned scale) {
         return false;
 
     const unsigned min_scale = xbrz ? 2u : scale;
-    auto& pipelines = sprite_pipelines_[static_cast<unsigned>(filter)];
+    auto& pipelines = sprite_pipelines_[xbrz ? 0 : 1];
     for (; scale >= min_scale; --scale) {
         auto& pipeline = pipelines[scale - 2];
         if (!pipeline.attempted) {
@@ -789,9 +803,9 @@ bool TextureCache::create_sprite_filter_resources() {
 VkPipeline TextureCache::create_sprite_pipeline(SpriteFilter filter, std::uint32_t scale) const {
     std::span<const std::uint32_t> shader;
     switch (filter) {
-        case SpriteFilter::ScaleNxPlus:
-            shader = sprite_scale_nx_plus_comp;
-            break;
+        case SpriteFilter::None:
+        case SpriteFilter::LinearJoin:
+            return VK_NULL_HANDLE;
         case SpriteFilter::Xbrz:
             shader = sprite_xbrz_comp;
             break;
@@ -844,7 +858,8 @@ TextureCache::SpriteScaleResult TextureCache::scale_sprite(VkCommandBuffer cmd, 
                                                            unsigned width, unsigned height,
                                                            std::span<const std::uint32_t> pixels) {
     (void)cmd;
-    if (!sprite_pipeline_)
+    const bool joined = sprite_filter_ == SpriteFilter::LinearJoin;
+    if (!joined && !sprite_pipeline_)
         return {VK_NULL_HANDLE, SpriteFallback::NoPipeline};
     const auto budget = sprite_byte_limit(sprite_scale_);
     const auto bytes = pixels.size_bytes() * sprite_scale_ * sprite_scale_;
@@ -865,23 +880,27 @@ TextureCache::SpriteScaleResult TextureCache::scale_sprite(VkCommandBuffer cmd, 
         return {VK_NULL_HANDLE, SpriteFallback::StagingAllocation, bytes};
     std::memcpy(mapped, pixels.data(), pixels.size_bytes());
 
-    VkDescriptorSetAllocateInfo allocate{};
-    allocate.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    allocate.descriptorPool = sprite_pools_[frame_slot_];
-    allocate.descriptorSetCount = 1;
-    allocate.pSetLayouts = &sprite_layout_;
-    VkDescriptorSet compute_set = VK_NULL_HANDLE;
     const auto dev = ctx_->device();
-    if (vkAllocateDescriptorSets(dev, &allocate, &compute_set) != VK_SUCCESS)
-        return {VK_NULL_HANDLE, SpriteFallback::ComputeDescriptor, bytes};
+    VkDescriptorSet compute_set = VK_NULL_HANDLE;
+    if (!joined) {
+        VkDescriptorSetAllocateInfo allocate{};
+        allocate.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        allocate.descriptorPool = sprite_pools_[frame_slot_];
+        allocate.descriptorSetCount = 1;
+        allocate.pSetLayouts = &sprite_layout_;
+        if (vkAllocateDescriptorSets(dev, &allocate, &compute_set) != VK_SUCCESS)
+            return {VK_NULL_HANDLE, SpriteFallback::ComputeDescriptor, bytes};
+    }
 
     Entry entry;
     entry.info.width = width * sprite_scale_;
     entry.info.height = height * sprite_scale_;
-    entry.sampler = sampler_for(scaled_sprites_are_premultiplied() ? (1u << 13) : 0u, false);
+    entry.sampler =
+        sampler_for(joined || scaled_sprites_are_premultiplied() ? (1u << 13) : 0u, false);
     if (!entry.sampler)
         return {VK_NULL_HANDLE, SpriteFallback::SamplerCreation, bytes};
-    if (!create_image(entry, VK_IMAGE_USAGE_STORAGE_BIT, true)) {
+    const auto usage = joined ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : VK_IMAGE_USAGE_STORAGE_BIT;
+    if (!create_image(entry, usage, true)) {
         free_entry(entry);
         return {VK_NULL_HANDLE, SpriteFallback::ImageAllocation, bytes};
     }
@@ -890,24 +909,28 @@ TextureCache::SpriteScaleResult TextureCache::scale_sprite(VkCommandBuffer cmd, 
         return {VK_NULL_HANDLE, SpriteFallback::SampledDescriptor, bytes};
     }
 
-    VkDescriptorBufferInfo src{source, 0, VK_WHOLE_SIZE};
-    VkDescriptorImageInfo dst{VK_NULL_HANDLE, entry.view, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet writes[2]{};
-    for (unsigned i = 0; i < 2; ++i) {
-        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[i].dstSet = compute_set;
-        writes[i].dstBinding = i;
-        writes[i].descriptorCount = 1;
+    if (joined) {
+        // Reuse the guest texture transfer batch. Joined strips already contain final RGBA.
+        pending_uploads_.push_back({entry.image, source, offset, width, height, true});
+    } else {
+        VkDescriptorBufferInfo src{source, 0, VK_WHOLE_SIZE};
+        VkDescriptorImageInfo dst{VK_NULL_HANDLE, entry.view, VK_IMAGE_LAYOUT_GENERAL};
+        VkWriteDescriptorSet writes[2]{};
+        for (unsigned i = 0; i < 2; ++i) {
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = compute_set;
+            writes[i].dstBinding = i;
+            writes[i].descriptorCount = 1;
+        }
+        writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[0].pBufferInfo = &src;
+        writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        writes[1].pImageInfo = &dst;
+        vkUpdateDescriptorSets(dev, 2, writes, 0, nullptr);
+
+        pending_sprite_dispatches_.push_back(
+            {compute_set, entry.image, width, height, static_cast<std::uint32_t>(offset / 4)});
     }
-    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    writes[0].pBufferInfo = &src;
-    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    writes[1].pImageInfo = &dst;
-    vkUpdateDescriptorSets(dev, 2, writes, 0, nullptr);
-
-    pending_sprite_dispatches_.push_back(
-        {compute_set, entry.image, width, height, static_cast<std::uint32_t>(offset / 4)});
-
     ++sprite_dispatches;
     scaled_sprite_bytes_ += bytes;
     const auto set = entry.set;
@@ -1292,7 +1315,7 @@ void TextureCache::destroy() {
     if (sprite_layout_)
         vkDestroyDescriptorSetLayout(ctx_->device(), sprite_layout_, nullptr);
     sprite_pipeline_ = VK_NULL_HANDLE;
-    sprite_filter_ = SpriteFilter::ScaleNxPlus;
+    sprite_filter_ = SpriteFilter::None;
     sprite_pipeline_layout_ = VK_NULL_HANDLE;
     sprite_layout_ = VK_NULL_HANDLE;
     frame_slot_ = 0;

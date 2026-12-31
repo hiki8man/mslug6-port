@@ -239,6 +239,8 @@ The profile selects `kPalette4SpriteLayout` for 16×16 pieces and their native
 2× magnification. All three filters use those tags. Shadows, scenery and FIX elements such as the reserve
 weapon HUD keep their original sampling. The adapter leaves the actual DIP settings and
 layer visibility unchanged. An adapter without sprite tagging exposes only Original.
+The game registers its modes and legacy configuration names in `game/video_filters.h`.
+Retired filter names select Original. The next save writes the canonical name.
 Vulkan and Direct3D 11 cache filtered sprites by decoded pixels, including palette colors.
 Both Direct3D 9 variants and OpenGL support Original and Linear Softening. When a saved
 filter requires compute shaders, they use Original and keep the saved choice until you
@@ -251,11 +253,7 @@ explicitly select another filter.
   interpolation. Direct3D 9Ex and OpenGL pack the source tiles into an atlas with a one-texel
   border taken from the assembled sprite. The pixel shader can sample across internal joins
   while preserving transparency at the outer edge.
-- **ScaleNxPlus** creates 2× sprite textures on the GPU at 1× internal resolution and 4× sprite
-  textures at 2× or higher. The 4× path applies classic Scale2x before the final 2× Plus step.
-  Filtered textures use nearest-neighbor sampling. The final frame is linearly scaled to the
-  window after integer internal rendering.
-- **xBrz** lets the internal resolution grow in 0.5× steps. The sprite shader selects a factor
+- **xBRZ** lets the internal resolution grow in 0.5× steps. The sprite shader selects a factor
   from 2× through 6× based on the fitted viewport and internal resolution. For example, a
   1152×864 viewport uses 960×720 internal rendering and 3× sprite textures. At half steps, the
   renderer interpolates ordinary textured draws on the lower integer sampling grid.

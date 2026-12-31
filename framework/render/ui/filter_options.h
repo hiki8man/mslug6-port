@@ -1,24 +1,47 @@
 #pragma once
 
-#include <array>
-#include <string_view>
+#include <algorithm>
+#include <optional>
+#include <vector>
 
+#include "dream/render/backend.h"
 #include "dream/render/video_options.h"
 
 namespace dream::render::ui {
 
-struct VideoFilterOption {
-    VideoFilter mode;
-    std::string_view key;
-    const char* label;
-};
+inline constexpr VideoFilterOption kPlainVideo{VideoFilter::Original, "original",
+                                               "video.filter_original"};
 
-inline constexpr std::array kVideoFilters{
-    VideoFilterOption{VideoFilter::Original, "original", "video.filter_original"},
-    VideoFilterOption{VideoFilter::LinearSoftening, "linear_softening",
-                      "video.filter_linear_softening"},
-    VideoFilterOption{VideoFilter::ScaleNxPlus, "scale_nx_plus", "video.filter_scale_nx_plus"},
-    VideoFilterOption{VideoFilter::SpriteXbrzAuto, "sprite_xbrz_auto", "video.filter_sprite_xbrz"},
-};
+inline std::vector<VideoFilterOption> menu_filters(const VideoFilterProfile& profile,
+                                                   Backend backend, bool enabled) {
+    std::vector<VideoFilterOption> result;
+    if (enabled) {
+        for (const auto& option : profile.options) {
+            if (supports_advanced_filters(backend) || !needs_advanced_filters(option.mode))
+                result.push_back(option);
+        }
+    }
+    if (result.empty())
+        result.push_back(kPlainVideo);
+    return result;
+}
+
+inline std::optional<VideoFilter> parse_filter(const VideoFilterProfile& profile,
+                                               std::string_view key) {
+    for (const auto& option : profile.options)
+        if (option.key == key)
+            return option.mode;
+    for (const auto& alias : profile.aliases)
+        if (alias.key == key)
+            return alias.mode;
+    return std::nullopt;
+}
+
+inline std::string_view saved_filter_key(const VideoFilterProfile& profile, VideoFilter mode) {
+    for (const auto& option : profile.options)
+        if (option.mode == mode)
+            return option.key;
+    return profile.options.empty() ? kPlainVideo.key : profile.options.front().key;
+}
 
 }  // namespace dream::render::ui

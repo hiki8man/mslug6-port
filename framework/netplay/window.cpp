@@ -309,13 +309,13 @@ std::unique_ptr<boot::Live> start_window(render::Window& host, const SessionProf
         auto candidate = std::make_unique<boot::Live>(host, session.game.render);
         candidate->imgui.set_crop(session.game.crop);
         candidate->imgui.set_match_mode(session.crop_enabled);
+        // Read saved choices, but do not enable sprite tagging during a match.
+        candidate->imgui.set_video_filters(session.game.video_filters, false);
         candidate->imgui.set_game_menu(title, {});
         candidate->imgui.set_audio_menu(session.game.audio_menu());
         std::error_code ec;
         if (std::filesystem::is_regular_file(session.profile.settings_path, ec))
             candidate->imgui.set_config_path(session.profile.settings_path.string());
-        // Keep sprite tagging out of synchronized state on both peers.
-        candidate->imgui.set_sprite_filters_available(false);
         candidate->show_fps = false;
         return candidate;
     };
