@@ -101,6 +101,8 @@ TEST_CASE("maple: get-condition reports buttons and axes; absent ports time out"
 TEST_CASE("maple: the VBlank hardware trigger runs the list once per frame") {
     Rig r;
     auto& m = r.sys.memory;
+    std::uint64_t calls = 0;
+    r.bus.before_condition_read = [&] { ++calls; };
     r.sys.spg.on_vblank_out = [&] { r.bus.vblank(); };
     r.descriptor(0x8C100000u, 0x8C100100u, 0, maple::kGetCondition, {maple::kInput});
     m.write32(0xA05F6C04u, 0x8C100000u);
@@ -108,14 +110,17 @@ TEST_CASE("maple: the VBlank hardware trigger runs the list once per frame") {
     m.write32(0xA05F6C14u, 1);  // SB_MDEN
     r.sys.sched.advance(r.sys.spg.frame_cycles());
     CHECK(r.bus.transfers >= 1);
+    CHECK(calls == r.bus.transfers);
     CHECK(m.read32(0x8C100104u) == maple::kInput);
     const std::uint64_t before = r.bus.transfers;
     r.sys.sched.advance(r.sys.spg.frame_cycles() * 3);
     CHECK(r.bus.transfers == before + 3);
+    CHECK(calls == before + 3);
     // Disabling the bus stops the trigger.
     m.write32(0xA05F6C14u, 0);
     r.sys.sched.advance(r.sys.spg.frame_cycles() * 2);
     CHECK(r.bus.transfers == before + 3);
+    CHECK(calls == before + 3);
 }
 
 // An analogue reading as the controller's byte. The centre value is the one that matters: a title
@@ -169,8 +174,62 @@ TEST_CASE("maple: before_condition_read runs once per DMA list and updates the r
     m.write32(0x8C100018u, maple::kGetCondition | (0x60u << 8) | (0x40u << 16) | (1u << 24));
     m.write32(0x8C10001Cu, maple::kInput);
     r.kick(0x8C100000u);
+    CHECK(calls == 1u);
     r.sys.sched.advance(400'000);
     CHECK(calls == 1u);
     CHECK(m.read16(0x8C100108u) == static_cast<std::uint16_t>((~maple::kA) | 0xF901u));
     CHECK(m.read16(0x8C100208u) == static_cast<std::uint16_t>((~maple::kB) | 0xF901u));
+    // Another software trigger within the same video frame samples both pads again.
+    r.kick(0x8C100000u);
+    CHECK(calls == 2u);
+    r.sys.sched.advance(400'000);
+    CHECK(calls == 2u);
+}
+
+TEST_CASE("maple: non-input and rejected requests do not sample the controllers") {
+    Rig r;
+    unsigned calls = 0;
+    r.bus.before_condition_read = [&] { ++calls; };
+    constexpr std::uint32_t desc = 0x8C100000u, recv = 0x8C100100u;
+    SUBCASE("device enumeration") {
+        r.descriptor(desc, recv, 0, maple::kDeviceRequest, {});
+    }
+    SUBCASE("missing function word") {
+        r.descriptor(desc, recv, 0, maple::kGetCondition, {});
+    }
+    SUBCASE("wrong function") {
+        r.descriptor(desc, recv, 0, maple::kGetCondition, {maple::kStorage});
+    }
+    SUBCASE("empty port") {
+        r.descriptor(desc, recv, 1, maple::kGetCondition, {maple::kInput});
+    }
+    SUBCASE("input request to a memory card") {
+        r.bus.attach_expansion(0, 0, std::make_unique<maple::MemoryCard>());
+        r.descriptor(desc, recv, 0, maple::kGetCondition, {maple::kInput});
+        r.sys.memory.write8(desc + 9, 0x01u);  // first expansion slot
+    }
+    r.kick(desc);
+    r.sys.sched.advance(400'000);
+    CHECK(calls == 0u);
+    CHECK(r.pad->condition_reads == 0u);
+}
+
+TEST_CASE("maple: a rejected query does not consume the list's controller sample") {
+    Rig r;
+    constexpr std::uint32_t desc = 0x8C100000u, recv = 0x8C100100u;
+    r.descriptor(desc, recv, 0, maple::kGetCondition, {maple::kStorage});
+    r.sys.memory.write32(desc, 1u);  // another descriptor follows
+    r.descriptor(desc + 16, recv + 32, 0, maple::kGetCondition, {maple::kInput});
+    unsigned calls = 0;
+    r.bus.before_condition_read = [&] {
+        CHECK(r.bus.frames == 2u);
+        CHECK(r.pad->condition_reads == 0u);
+        ++calls;
+    };
+    r.kick(desc);
+    r.sys.sched.advance(400'000);
+    CHECK(calls == 1u);
+    CHECK(r.pad->condition_reads == 1u);
+    CHECK((r.sys.memory.read32(recv) & 0xFFu) == maple::kUnknownFunction);
+    CHECK((r.sys.memory.read32(recv + 32) & 0xFFu) == maple::kDataTransfer);
 }

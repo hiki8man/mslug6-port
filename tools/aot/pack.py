@@ -17,6 +17,7 @@ SECTION = struct.Struct("<8sIIIIIIHHI")
 SYMBOL = struct.Struct("<8sIhHBB")
 RELOC = struct.Struct("<IIH")
 WORD = struct.Struct("<I")
+IMAGE_SCN_LNK_NRELOC_OVFL = 0x01000000
 
 
 def require(condition, message):
@@ -73,6 +74,24 @@ class ZstdEncoder:
             self.free(ctx)
 
 
+def relocation_range(obj, section, limit):
+    """Return byte offsets of real COFF relocations, excluding the overflow record."""
+    start, count = section[5], section[7]
+    limit = min(limit, len(obj))
+    if section[9] & IMAGE_SCN_LNK_NRELOC_OVFL:
+        require(count == 0xFFFF and start and start + RELOC.size <= limit,
+                "invalid COFF relocation overflow header")
+        # The count includes this first dummy relocation.
+        total, symbol, kind = RELOC.unpack_from(obj, start)
+        require(total > 0xFFFF and symbol == 0 and kind == 0,
+                "invalid COFF relocation overflow marker")
+        start += RELOC.size
+        count = total - 1
+    end = start + count * RELOC.size
+    require((not count or start) and end <= limit, "invalid COFF relocation range")
+    return range(start, end, RELOC.size)
+
+
 def split_unit(path, slot, bits):
     obj = bytearray(path.read_bytes())
     machine, count, _, symoff, nsyms, opt, _ = HEADER.unpack_from(obj)
@@ -84,8 +103,11 @@ def split_unit(path, slot, bits):
     require(names.count(b".text") == names.count(b".ctors") == 1, "expected one SH-4 registrar")
     text_id, ctor_id = names.index(b".text") + 1, names.index(b".ctors") + 1
     text, ctor = sections[text_id - 1], sections[ctor_id - 1]
-    require(ctor[3] == ptr and ctor[7] == 1 and text[3] and text[7] < 0xFFFF,
+    require(ctor[3] == ptr and ctor[7] == 1 and text[3] and
+            not (ctor[9] & IMAGE_SCN_LNK_NRELOC_OVFL),
             "unsupported section size or constructor count")
+    next_table = min((s[5] for s in sections if s[5] > text[5]), default=symoff)
+    text_relocs = relocation_range(obj, text, min(next_table, symoff))
     strings = symoff + SYMBOL.size * nsyms
     require(strings + WORD.unpack_from(obj, strings)[0] == len(obj), "bad COFF string table")
     require(b"register_functions" in obj[strings:] and b"__resume" in obj[strings:],
@@ -104,8 +126,8 @@ def split_unit(path, slot, bits):
     bindings = {}
     sites = bytearray()
     last = 0
-    for i in range(text[7]):
-        pos, target, kind = RELOC.unpack_from(obj, text[5] + RELOC.size * i)
+    for offset in text_relocs:
+        pos, target, kind = RELOC.unpack_from(obj, offset)
         require(pos + 4 <= len(code) and (kind == rel or (x86 and kind == addr)),
                 f"unsupported SH-4 reference {kind} at {pos}")
         _, value, sec, *_ = symbol(target)

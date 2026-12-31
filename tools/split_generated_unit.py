@@ -30,6 +30,11 @@ usage: split_generated_unit.py UNIT.cpp OUT_PREFIX PARTS
 import re
 import sys
 
+if __package__:
+    from .fmac import specialize
+else:
+    from fmac import specialize
+
 # Definition of the resume body: this is where a function's text starts.
 RESUME_DEF = re.compile(r"^static void ([A-Za-z_]\w*)__resume\(Ctx& c, Memory& m, "
                         r"std::uint32_t resume_pc\) \{")
@@ -38,7 +43,7 @@ PUBLIC_DEF = re.compile(r"^void ([A-Za-z_]\w*)\(Ctx& c, Memory& m\) \{")
 TABLE_ROW = re.compile(r"\{\s*0x[0-9a-f]+u,\s*&([A-Za-z_]\w*),")
 
 
-def split(unit_path, out_prefix, parts, transform=None):
+def split(unit_path, out_prefix, parts, transform=None, postprocess=None):
     with open(unit_path, "r", encoding="utf-8") as stream:
         source = stream.read()
     if transform:
@@ -116,7 +121,9 @@ def split(unit_path, out_prefix, parts, transform=None):
         out.extend(table_lines[-1:])  # `};`
         out.extend(trailer)
         path = f"{out_prefix}_{part:02d}.cpp"
-        content = "\n".join(out)
+        content = specialize("\n".join(out))
+        if postprocess:
+            content = postprocess(content)
         unchanged = False
         try:
             with open(path, "r", encoding="utf-8", newline="") as f:

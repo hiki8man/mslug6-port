@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cstring>
 #include <deque>
 #include <stdexcept>
@@ -12,6 +11,9 @@
 #include "dream/runtime/mem/dc_memory.h"
 #include "dream/runtime/mem/write_watch.h"
 
+#include "netplay/fingerprint.h"
+#include "state/paged_image.h"
+
 namespace dream::netplay {
 namespace {
 using mem::Bank;
@@ -19,80 +21,29 @@ using mem::DcMemory;
 using Byte = std::uint8_t;
 using Word = std::uint32_t;
 constexpr unsigned chunk = 64;
-constexpr unsigned page = 16384;
+using Devices = state::PagedImage;
 
-// Device images contain large unchanged spans. Share
-// equal pages with the previous step, without changing the disk slot format.
-struct Devices {
-    std::vector<Checkpoint::Image> pages;
-    std::size_t size;
-
-    Devices(const Checkpoint::Image& image, const Devices* previous) : size(image->size()) {
-        for (std::size_t off = 0; off < size; off += page) {
-            const auto* p = image->data() + off;
-            const auto n = std::min<std::size_t>(page, size - off);
-            if (previous && off / page < previous->pages.size()) {
-                const auto& old = previous->pages[off / page];
-                if (old->size() == n && !std::memcmp(p, old->data(), n)) {
-                    pages.push_back(old);
-                    continue;
-                }
-            }
-            pages.push_back(std::make_shared<Checkpoint::Buffer>(p, p + n));
-        }
-    }
-    Checkpoint::Image image() const {
-        auto data = std::make_shared<Checkpoint::Buffer>();
-        data->reserve(size);
-        for (const auto& p : pages) data->insert(data->end(), p->begin(), p->end());
-        return data;
-    }
-
-    bool correct_buttons(const StepInfo& step, Inputs corrected) {
-        // Both pads expose these bits only through GetCondition. Coin mutates
-        // board state at the latch (including the kD recording alias).
-        constexpr Word allowed = maple::kA | maple::kB | maple::kC | maple::kX | maple::kY |
-                                 maple::kZ | maple::kStart | maple::kUp | maple::kDown |
-                                 maple::kLeft | maple::kRight;
-        constexpr Word lr = maple::kLeft | maple::kRight;
-        constexpr Word ud = maple::kUp | maple::kDown;
-        const auto& offsets = step.buttons;
-        using Buttons = std::uint16_t;
-        if (corrected == step.keys || offsets[0] >= offsets[1] ||
-            offsets[1] - offsets[0] < sizeof(Buttons))
+bool correct_buttons(Devices& devices, const StepInfo& step, Inputs corrected) {
+    // Both pads expose these bits only through GetCondition. Coin mutates
+    // board state at the latch (including the kD recording alias).
+    constexpr Word allowed = maple::kA | maple::kB | maple::kC | maple::kX | maple::kY | maple::kZ |
+                             maple::kStart | maple::kUp | maple::kDown | maple::kLeft |
+                             maple::kRight;
+    constexpr Word lr = maple::kLeft | maple::kRight;
+    constexpr Word ud = maple::kUp | maple::kDown;
+    if (corrected == step.keys)
+        return false;
+    std::array<Devices::WordEdit, 2> edits{};
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto old = step.keys[i], next = corrected[i];
+        if (((old | next) & ~allowed) || (old != next && !step.unread[i]) || (next & lr) == lr ||
+            (next & ud) == ud)
             return false;
-
-        // Validate both old latches before replacing either shared page.
-        for (unsigned i = 0; i < 2; ++i) {
-            const auto old = step.keys[i], next = corrected[i];
-            if (((old | next) & ~allowed) || (old != next && !step.unread[i]) ||
-                (next & lr) == lr || (next & ud) == ud)
-                return false;
-            const auto off = offsets[i];
-            if (off >= size || sizeof(Buttons) > size - off || off % page > page - sizeof(Buttons))
-                return false;
-            Buttons stored;
-            std::memcpy(&stored, pages[off / page]->data() + off % page, sizeof(stored));
-            if (stored != static_cast<Buttons>(~old))
-                return false;
-        }
-
-        std::shared_ptr<Checkpoint::Buffer> copy;
-        for (unsigned i = 0; i < 2; ++i) {
-            if (step.keys[i] == corrected[i])
-                continue;
-            const auto off = offsets[i];
-            auto& dst = pages[off / page];
-            if (copy != dst) {
-                copy = std::make_shared<Checkpoint::Buffer>(*dst);
-                dst = copy;
-            }
-            const auto value = static_cast<Buttons>(~corrected[i]);
-            std::memcpy(copy->data() + off % page, &value, sizeof(value));
-        }
-        return true;
+        edits[i] = {step.buttons[i], static_cast<std::uint16_t>(~old),
+                    static_cast<std::uint16_t>(~next)};
     }
-};
+    return devices.replace_words(edits);
+}
 
 template <unsigned N>
 struct Block {
@@ -113,8 +64,9 @@ struct Entry {
 };
 }  // namespace
 
-struct History::Impl : mem::WriteWatch {
+struct History::Impl final : mem::WriteWatch {
     DcMemory& memory;
+    StateFingerprint checksum;
     std::array<Byte, DcMemory::kRamSize / block> saved_ram{};
     Byte* banks[3];
     std::vector<std::uint64_t> seen[3];
@@ -132,8 +84,8 @@ struct History::Impl : mem::WriteWatch {
     };
     std::vector<Hint> pending;
 
-    Impl(DcMemory& m, UploadProbe fn)
-        : memory(m), banks{m.ram(), m.vram(), m.aram()}, probe(std::move(fn)) {
+    Impl(DcMemory& m, UploadProbe fn, FingerprintMode mode)
+        : memory(m), checksum(mode), banks{m.ram(), m.vram(), m.aram()}, probe(std::move(fn)) {
         constexpr Word sizes[]{DcMemory::kRamSize, DcMemory::kVramSize, DcMemory::kAramSize};
         for (unsigned i = 0; i < 3; ++i) {
             seen[i].resize(sizes[i] / block / 64);
@@ -211,7 +163,8 @@ struct History::Impl : mem::WriteWatch {
     }
 };
 
-History::History(DcMemory& m, UploadProbe fn) : impl_(std::make_unique<Impl>(m, std::move(fn))) {}
+History::History(DcMemory& m, UploadProbe fn, FingerprintMode mode)
+    : impl_(std::make_unique<Impl>(m, std::move(fn), mode)) {}
 History::~History() {
     if (Impl::active == impl_.get())
         impl_->finish(nullptr);
@@ -223,7 +176,7 @@ Ticket History::reset(int frame, Checkpoint::Image devices) {
         throw std::logic_error("invalid history boundary");
     h.entries.clear();
     h.memory.invalidate_audio_pages();
-    h.entries.push_back({{++h.serial, frame}, Devices(devices, nullptr), {}, {}});
+    h.entries.push_back({{++h.serial, frame}, Devices(*devices), {}, {}});
     return current();
 }
 void History::trim() {
@@ -250,28 +203,7 @@ std::uint64_t History::fingerprint() const {
     const auto& h = *impl_;
     if (Impl::active || h.entries.empty())
         throw std::logic_error("cannot checksum an unfinished step");
-    // Read four words in parallel. Neither the undo log nor the ticket, shared
-    // page addresses, renderer cache, or input-reuse metadata enter the digest.
-    using Words = std::array<std::uint64_t, 4>;
-    constexpr std::uint64_t prime = 1099511628211ull;
-    std::uint64_t hash = 14695981039346656037ull;
-    auto append = [&](const Byte* data, std::size_t size) {
-        Words lanes{};
-        hash = (hash ^ size) * prime;
-        while (size >= sizeof(Words)) {
-            Words block;
-            std::memcpy(block.data(), data, sizeof(block));
-            for (unsigned i = 0; i < lanes.size(); ++i)
-                lanes[i] = std::rotl((lanes[i] ^ block[i]) * prime, 27);
-            data += sizeof(block);
-            size -= sizeof(block);
-        }
-        for (auto lane : lanes) hash = std::rotl((hash ^ lane) * prime, 27);
-        for (std::size_t i = 0; i < size; ++i) hash = (hash ^ data[i]) * prime;
-    };
-    for (const auto& bank : h.ranges) append(bank.base, bank.size);
-    for (const auto& p : h.entries.back().devices.pages) append(p->data(), p->size());
-    return hash;
+    return h.checksum.compute(h.ranges, h.entries.back().devices.pages());
 }
 void History::begin() {
     if (Impl::active || impl_->entries.empty())
@@ -285,7 +217,7 @@ Ticket History::commit(Checkpoint::Image devices, const StepInfo& step) {
     if (Impl::active != &h || !devices)
         throw std::logic_error("invalid rollback commit");
     Entry next{{++h.serial, current().frame + 1},
-               Devices(devices, &h.entries.back().devices),
+               Devices(*devices, &h.entries.back().devices),
                {},
                {},
                step};
@@ -339,7 +271,7 @@ std::optional<ReusedStep> History::reuse(Ticket parent, Inputs corrected) {
                     [](const Entry& e) {
                         return !e.step.buttons[0] || e.step.output.load != Load::None;
                     }) ||
-        !child->devices.correct_buttons(child->step, corrected))
+        !correct_buttons(child->devices, child->step, corrected))
         return std::nullopt;
 
     // The first step's RAM undo data and unconfirmed audio are still exact.
@@ -366,10 +298,7 @@ std::size_t History::retained_bytes() const {
     for (const auto& step : impl_->entries) {
         n += step.raw.capacity() * sizeof(Block<chunk>) +
              step.references.capacity() * sizeof(Reference);
-        const auto& pages = step.devices.pages;
-        for (std::size_t i = 0; i < pages.size(); ++i)
-            if (!prev || i >= prev->pages.size() || prev->pages[i] != pages[i])
-                n += pages[i]->size();
+        n += step.devices.unique_bytes_since(prev);
         prev = &step.devices;
     }
     return n;

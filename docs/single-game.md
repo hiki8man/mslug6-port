@@ -143,9 +143,11 @@ the entry points to a complete instruction inside it.
 ### Startup and frame processing
 
 In [`framework/boot/`](../framework/boot/), `boot_main.cpp` coordinates each boot
-and restart. `boot_profile.cpp` resolves the configuration, `boot_machine.cpp` wires
-the board, and `guest_run.cpp` executes the translated entry in both headless and
-windowed runs. `session.h` defines the state retained across boots.
+and restart. The [session adapter](../framework/session/machine_adapter.cpp)
+maps each profile to a [machine configuration](../framework/machine/config.h).
+The [machine layer](../framework/machine/) runs the board, dispatches translated
+code and captures checkpoints. [Shared video code](../framework/video/) owns
+the render queue and snapshots.
 
 For a windowed run, `window_run.cpp` selects the renderer. The guest callbacks in
 `video/guest_video.cpp` queue draws and display snapshots, sample input and pace the

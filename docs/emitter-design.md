@@ -91,6 +91,37 @@ emitter recognises stores to 0xE0000000 to 0xE3FFFFFF and `PREF @rn` in that ran
 
 ## FPU (WP1.3)
 
+The translator emits calls to [`dream::sh4::fp`](../framework/runtime/include/dream/runtime/sh4/math.h).
+The runtime interpreter uses the same header for untranslated instructions. A game needs no
+function addresses or TOML entries for these operations. Rebuild the translator and regenerate
+the translated units when upgrading a port. A hand-written native replacement that does its
+own guest arithmetic must call the helpers explicitly.
+
+The helpers run in the guest floating-point environment. Simple arithmetic stays inline. The
+portable FMAC path uses an exact double product and corrects midpoint errors before conversion.
+FSQRT uses the host square-root instruction, and FSRRA divides 1 by the single-precision root
+in a separate step. FIPR and FTRV accumulate in a fixed order in double precision. FSCA uses the coefficient
+table. Arithmetic NaNs use a fixed negative quiet NaN so operand selection cannot change
+checkpoint bytes. Moves and sign operations preserve payload bits. This policy targets
+repeatable execution across hosts and does not emulate every SH-4 exception flag.
+
+The AW build runs [FMAC specialization](../tools/fmac.py) on the final partitions after native
+hooks, and on relocated units. Only emitted `__resume` and `__fp0` bodies that call `fp::fmac`
+get a second implementation. This includes instructions in delay slots. Public entries, native
+hooks, resume addresses, cycle accounting and the registration table stay shared. The raw
+translator output and interpreter continue to use portable FMAC.
+
+On x86 and x64 each affected partition binds its local function pointers before registration.
+The runtime caches one host check for FMA3, AVX, OSXSAVE and XCR0 support for XMM and YMM.
+The selected implementation follows subsequent guest rounding and denormal mode changes. The
+selection stays outside guest state and requires no per-instruction feature tests. Keep the
+baseline CPU flags when building these units. Only the specialized bodies may require FMA3.
+Rebuild the framework together with an external AOT core when introducing this runtime import.
+
+When a change affects guest-visible arithmetic, update the [math revision](../framework/runtime/include/dream/runtime/sh4/math/version.h)
+and rebuild the runtime, translated program and any external core together. See
+[netplay compatibility](netplay.md#compatibility-checks).
+
 Emitted according to the FPSCR analysis: for each FP instruction the analysis provides PR, SZ and FR
 as known constants or "unknown". Known constants pick the single/double/pair snippet directly
 (`c.fr[n]`, or a `double` reassembled from `c.fr[n]`/`c.fr[n+1]` in the SH-4's odd/even order).
@@ -114,10 +145,32 @@ runtime test of `c.fpscr` and counts it (`EmitResult::fp_runtime_branches`); per
 `FRCHG` and `LDS FPSCR` swap the two 16-word banks so `c.fr` is always the front bank. `write_fpscr`
 also programs the host rounding and denormal mode through the fenv layer (ADR 16).
 
-## Interrupt checks (ADR 7)
+## SH-4 issue timing and interrupt checks (ADR 7)
 
-`if (c.irq_pending) dream_deliver_irq(c, m);` at function entry and at every back-edge `goto`. The
-virtual clock `c.cycles` is advanced by a per-block estimate (instruction count for v1).
+Translation and interpretation share the [issue model](../translator/src/sh4/timing.cpp).
+It schedules at most two instructions per cycle in program order, using the issue groups,
+forwarding rules and execution-unit reservations in chapter 8 of the SH-4 Programming Manual.
+The model tracks register dependencies, including late floating-point reads and writes, and
+charges the branch and its delay slot together. Conditional branches pay a separate penalty
+on the taken path. The RAM polling shortcuts account for the same loop path.
+
+The emitter schedules straight-line regions during translation. It emits a constant cycle
+increment or a choice of constants when FPSCR.PR or SZ is unknown. A mode write ends the
+region before the new value takes effect. The following region honors the remaining delay
+of an FPSCR load. A call's delay slot executes in the caller's mode and can change the
+callee's entry mode. Port-specific hooks should preserve the generated cycle expression
+when matching a block. Regenerate translated sources when changing this model.
+
+The interpreter schedules decoded instructions as they execute. Interpreter-enabled builds
+also register fallthrough boundaries for translated blocks so a replay resets dependencies
+at the same joins. A missing translation has no such metadata and uses the control transfers
+it actually executes. Pipeline reservations are local to a region. Interrupt checks still
+run at the existing dispatch points, including entry and back edges.
+
+This estimates core cycles on hits. It does not simulate cache misses, bus contention or
+peripheral wait states. FSCA and FSRRA use estimates. Native overrides retain their own
+cycle accounting. See [netplay compatibility](netplay.md#compatibility-checks)
+before changing any guest-visible timing.
 
 ## What the harness sees
 
@@ -179,6 +232,78 @@ The contract, all in `framework/runtime/include/dream/runtime/sh4/abi.h`:
 Cost: one compare per return, a `switch` that is skipped on normal entry, and a C++ exception per
 task switch (a few per frame in Crazy Taxi). Tests: `p10_longjmp` (save/restore pair, one call
 deep with a different stack), `p9_rte` (RTE as a jump), all three replay modes agree with Flycast.
+
+### Optional dispatcher returns (P6-B2 experiment)
+
+`tools/dispatch_returns.py input.cpp output.cpp fn_00001000 fn_00002000`
+adds alternate entries to a generated unit. Use the same selection across
+units after applying native and floating-point specializations, before
+packing. Compile the output in place of the input. No build selects these
+entries by default. Selection belongs to the developer. The example names
+are placeholders.
+
+Only the ordinary wrapper and the known PR/SZ fast wrapper qualify. A
+custom wrapper, hook or unsupported body keeps its old path. The regular
+function and resume symbols remain intact. Rebuild with the matching
+runtime since an opted-in unit imports additional symbols.
+
+The outer dispatcher first resolves the original entry, including overlay
+signatures and interior resume routes. When a hook or a slice observes the
+dispatch, an exact function and resume match can enter the alternate body.
+`resume_pc == 0` selects ordinary entry semantics. The guarded idle return
+path has priority. Unregistered calls keep the original exception path.
+
+The alternate body returns `true` to pass `c.pc` up to the dispatcher.
+Each participating caller must immediately propagate that result, including
+indirect calls. A normal return yields `false`. The same loop checks the stop
+PR, runs the dispatch hook and handles slice suspension. Nothing pending is
+saved in the guest context. Keep the original poll sites, delay slots and
+cycle accounting. A dispatched IRQ leaves the deadline alone until the
+handler polls or returns. At RTE a new eligible IRQ takes precedence over
+resuming the interrupted PC.
+
+Test scheduler behaviour in `test_overlay.cpp` and `test_system.cpp`, then
+compare uninstrumented runs separately from the IRQ and resume traces.
+Fewer throws alone do not establish a speedup. Lookup costs and additional
+code can offset the saved work.
+
+### Guarded memory operations in translated code (P7)
+
+Two independent CMake options select post-passes in `tools/translate.py`.
+New builds enable `AW_SH4_SQ_LOOP` by default. Use `-DAW_SH4_SQ_LOOP=OFF`
+for a scalar comparison. Existing build directories keep their cached value,
+so pass `-DAW_SH4_SQ_LOOP=ON` to enable it in a previously disabled build.
+`AW_SH4_RAM_GROUPS` stays off by default. It duplicates groups to provide
+a fallback and can noticeably enlarge the compressed core.
+
+Both passes run after game hooks and FMAC specialization on each partition and on
+relocated units. Regenerate the translation when changing either option.
+The generated functions retain the public ABI and their ordinary resume
+labels. A rejected guard executes the original statements. No game address
+or title-specific symbol is required.
+
+* `AW_SH4_RAM_GROUPS` (`--ram-groups`) checks the common base, alignment and
+  single-mirror extent of a series of byte, word and long accesses. It
+  preserves the order of register operations, sign extensions and overlapping
+  stores. Unrecognized statements, base changes, labels, polls and cycle
+  charges end the group. A netplay build permits grouped stores only inside
+  one 256-byte block already captured for the active step. With no saved flag,
+  the original stores perform first-write tracking. Reads can still qualify.
+  The pass never imports host thread-local storage into translated code.
+* `AW_SH4_SQ_LOOP` (`--sq-loop`) recognizes the emitted six-instruction
+  word-copy loop including its exact taken-branch poll. The helper accepts
+  16 words from aligned RAM to a 32-byte-aligned pair of store queues only
+  when all 111 cycles fit strictly before the next event. It preserves the
+  starting queue, both pointers, last loaded word, exhausted counter and T.
+  The guest's subsequent PREF still performs translation and submission.
+  Re-entry partway through a copy with a shorter count stays scalar.
+
+Write hashing, journaling, guarded bus recording and disabled fast writes
+retain their original paths. No host pointer or fast-path decision enters
+a checkpoint. Rebuild the host with an external core that uses the new
+`dream::sh4::fill_sq_pair` service. Compare identical replay plans with both
+options off, each in isolation and both together. Check the interrupt and
+return sequence separately from uninstrumented timings.
 
 ## Interrupt poll (updated 2026-09-11)
 

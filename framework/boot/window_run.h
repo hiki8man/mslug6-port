@@ -9,8 +9,8 @@
 #include "boot/arcade_settings.h"
 #include "boot/boot_video.h"
 #include "boot/boot_window.h"
-#include "boot/memory_slot.h"
-#include "boot/slot_store.h"
+#include "machine/memory_slot.h"
+#include "state/slot_store.h"
 
 namespace dream::boot {
 struct BootMachine;
@@ -44,6 +44,7 @@ private:
     SlotNotice save_slot(unsigned number, std::uint32_t next_pc);
     SlotNotice load_slot(unsigned number, std::uint32_t& next_pc);
     void sample_input();
+    void finish_recording(const char* reason);
     void pace();
     void measure_vblank(std::uint64_t frame);
 
@@ -64,7 +65,6 @@ private:
     WindowRunState window_state;
     bool restart_renderer = false;
     bool attached = false;
-    bool sampled_this_vblank = false;
     bool audio_monitor = false;
     std::uint64_t last_underflows = 0, last_dropped = 0;
     std::function<void(const std::vector<std::uint32_t>&)> previous_render;

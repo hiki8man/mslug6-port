@@ -7,9 +7,9 @@
 
 #include "dream/translator/config/candidates.h"
 
-#include "boot/boot_machine.h"
-#include "boot/boot_profile.h"
-#include "boot/discovery.h"
+#include "machine/machine.h"
+#include "session/boot_profile.h"
+#include "session/discovery.h"
 
 namespace dream::boot {
 namespace {

@@ -1,0 +1,9 @@
+Source: https://github.com/Recompost/STILLBLEED
+Commit: e609091ec4bb66de2bc57f9abb8cde47ce023314
+Path: dc-runtime/third_party/sh4_fpu_approx/sh4_fpu_approx.h
+SHA-256: cc95d6a3ede9ab57b6f332fcec5dacc97cda16515699dcdcd4bcf4978c869d2f
+License: MIT (full notice in sh4_fpu_approx.h)
+Copyright © 2026 Stefanos Kornilios Mitsis Poiitidis
+
+Unmodified upstream single-header distribution. Only tests/sh4/reference
+uses the value-returning functions for FIPR, FTRV, FSCA and FSRRA.

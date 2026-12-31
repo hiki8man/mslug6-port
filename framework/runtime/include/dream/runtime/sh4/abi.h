@@ -40,6 +40,17 @@ struct NonLocalReturn {
 // generates. Tables from several units are merged.
 void register_functions(const FunctionEntry* entries, std::size_t count) noexcept;
 
+#ifdef DREAM_RUNTIME_INTERPRETER
+// A label can also be reached by falling through from a non-branch. Only
+// these edges need extra information to reproduce the AOT scheduling windows.
+struct TimingCut {
+    std::uint32_t pc;  // last instruction before the label
+    GuestFn owner;
+};
+void register_timing_cuts(const TimingCut* cuts, std::size_t count);
+bool timing_cut_after(std::uint32_t pc, ::dream::Memory& m, GuestFn owner = nullptr);
+#endif
+
 // Sparse index for overlapping functions. The address is a translated resume
 // label, the owner is the only entry whose resume switch contains that label.
 struct ResumeRoute {
@@ -101,14 +112,15 @@ void run_guest(Ctx& c, ::dream::Memory& m, GuestFn entry);
 // Exceptions and interrupts. Emitted code calls deliver_irq when `c.cycles >= c.next_event`.
 void deliver_irq(Ctx& c, ::dream::Memory& m);
 
-// The emitter proves the loop is idempotent and costs exactly four cycles
-// per taken trip. The actual last trip still crosses the ordinary IRQ poll.
-inline void skip_ram_poll(Ctx& c, ::dream::Memory& m, std::uint32_t addr, unsigned width) {
-    if (!m.spin_skip || c.next_event == UINT64_MAX || c.cycles >= c.next_event ||
+// The emitter proves idempotence and supplies the cost of one taken iteration.
+// The default preserves source compatibility with previously emitted units.
+inline void skip_ram_poll(Ctx& c, ::dream::Memory& m, std::uint32_t addr, unsigned width,
+                          unsigned cost = 4) {
+    if (!m.spin_skip || !cost || c.next_event == UINT64_MAX || c.cycles >= c.next_event ||
         !m.stable_poll_address(addr, width))
         return;
-    const auto rounds = (c.next_event - c.cycles - 1) / 4;
-    c.cycles += rounds * 4;
+    const auto rounds = (c.next_event - c.cycles - 1) / cost;
+    c.cycles += rounds * cost;
     m.skipped_rounds += rounds;
 }
 

@@ -1,11 +1,13 @@
 // Harness implementation of the emitted-code ABI: a function table, direct calls, and hard
 // failures for anything that needs the real runtime (exceptions, interrupts, untranslated code).
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -13,8 +15,10 @@
 #include "dream/runtime/sh4/abi.h"
 #include "dream/runtime/sh4/deferred_rte.h"
 #include "dream/runtime/sh4/dispatch.h"
+#include "dream/runtime/sh4/dispatch_return.h"
 #include "dream/runtime/sh4/dispatch_slice.h"
 #include "dream/runtime/sh4/translation_plan.h"
+#include "dream/runtime/system.h"
 #ifdef DREAM_DEV_INTERPRETER
 #include "dream/runtime/devinterp/replay.h"
 #endif
@@ -26,6 +30,26 @@ namespace dream::sh4 {
 namespace {
 
 unsigned translation_pins = 0;
+
+// Resolve overlays through the normal table first. A guest PC alone cannot
+// identify the implementation, and existing AOT tables have a fixed layout.
+struct DispatchTable {
+    std::unordered_map<GuestFn, DispatchEntry> calls;
+    std::vector<DispatchFn> resumes;
+
+    // Registration can reorder the translation table. Build a parallel
+    // index here so ordinary resumes never need to hash a function pointer.
+    void reindex(const std::vector<FunctionEntry>& entries) {
+        resumes.clear();
+        resumes.reserve(entries.size());
+        for (const auto& e : entries) {
+            const auto it = calls.find(e.fn);
+            resumes.push_back(
+                it != calls.end() && it->second.resume == e.resume ? it->second.dispatch : nullptr);
+        }
+    }
+};
+DispatchTable* dispatch_table = nullptr;
 
 std::vector<FunctionEntry>& table() {
     static std::vector<FunctionEntry> t;
@@ -54,9 +78,20 @@ inline std::size_t fn_cache_slot(std::uint32_t phys) noexcept {
     return (phys >> 1) & (kFnCacheSize - 1);  // guest instructions are two-byte aligned
 }
 
+// Resume routes distinguish virtual aliases. Publish the full PC and one-based
+// table index together so concurrent lookups cannot see a torn cache entry.
+// Registration still requires a quiescent table, as for indirect calls.
+constexpr std::size_t kResumeCacheSize = 256;
+std::atomic<std::uint64_t> resume_cache[kResumeCacheSize]{};
+
+void flush_resume_cache() noexcept {
+    for (auto& slot : resume_cache) slot.store(0, std::memory_order_relaxed);
+}
+
 // Anything that can change what find_function would answer has to empty this, or a run would keep
 // using a translation that is no longer the right one.
 void flush_fn_cache() noexcept {
+    flush_resume_cache();
     for (auto& e : g_fn_cache) {
         e.phys = 0;
         e.fn = nullptr;
@@ -81,11 +116,14 @@ void register_functions(const FunctionEntry* entries, std::size_t count) noexcep
             return a.address < b.address;
         return (a.signature != nullptr) > (b.signature != nullptr);
     });
+    if (dispatch_table)
+        dispatch_table->reindex(t);
 }
 
 void register_resume_routes(const ResumeRoute* routes, std::size_t count) {
     if (translation_pins)
         return;
+    flush_resume_cache();
     auto& index = resume_routes();
     for (std::size_t i = 0; i < count; ++i) {
         const auto [pc, owner] = routes[i];
@@ -133,10 +171,8 @@ ReplayScope::~ReplayScope() {
 #ifdef DREAM_DEV_INTERPRETER
     // A non-local return unwinds through here. Running the interpreter while an exception is in
     // flight would be a second control transfer on top of the first, so the call is abandoned.
-    if (std::uncaught_exceptions() != uncaught_)
-        return;
     if (auto* r = ::dream::devinterp::replay())
-        r->exit(fn_);
+        r->exit(fn_, std::uncaught_exceptions() != uncaught_);
 #endif
 }
 
@@ -194,7 +230,7 @@ GuestFn find_function(std::uint32_t address, ::dream::Memory* m) noexcept {
             continue;
         bool same = true;
         for (std::uint32_t i = 0; same && i < it->signature_words; ++i)
-            same = m->read16(address + 2 * i) == it->signature[i];
+            same = m->code16(address + 2 * i) == it->signature[i];
         if (same)
             return it->fn;
     }
@@ -203,10 +239,12 @@ GuestFn find_function(std::uint32_t address, ::dream::Memory* m) noexcept {
 
 namespace {
 Hooks* g_hooks = nullptr;
-}
+System* g_system = nullptr;
+}  // namespace
 
 void set_hooks(Hooks* h) noexcept {
     g_hooks = h;
+    g_system = dynamic_cast<System*>(h);
 }
 Hooks* hooks() noexcept {
     return g_hooks;
@@ -216,7 +254,8 @@ namespace {
 // The registered function whose range contains `address` and whose signature (if any) matches
 // memory. Ranges can overlap (discovery keeps shared tails as their own functions), so the scan
 // walks back from the first entry above the address.
-const FunctionEntry* find_containing(std::uint32_t address, ::dream::Memory* m) noexcept {
+const FunctionEntry* find_containing(std::uint32_t address, ::dream::Memory& m,
+                                     bool& stable) noexcept {
     const auto& t = table();
     const std::uint32_t phys = address & 0x1FFFFFFFu;
     auto it =
@@ -228,11 +267,11 @@ const FunctionEntry* find_containing(std::uint32_t address, ::dream::Memory* m) 
             continue;
         if (!it->signature)
             return &*it;
-        if (!m)
-            continue;
+        // Even a failed overlay check makes the eventual fallback depend on RAM.
+        stable = false;
         bool same = true;
         for (std::uint32_t i = 0; same && i < it->signature_words; ++i)
-            same = m->read16(it->address + 2 * i) == it->signature[i];
+            same = m.code16(it->address + 2 * i) == it->signature[i];
         if (same)
             return &*it;
     }
@@ -241,8 +280,8 @@ const FunctionEntry* find_containing(std::uint32_t address, ::dream::Memory* m) 
 
 // Use the same address space as the emitted switch. Never redirect an exact
 // entry, a signature-selected overlay or a function hidden for interpretation.
-const FunctionEntry* find_resume(std::uint32_t pc, ::dream::Memory& m) noexcept {
-    const auto* entry = find_containing(pc, &m);
+const FunctionEntry* resolve_resume(std::uint32_t pc, ::dream::Memory& m, bool& stable) noexcept {
+    const auto* entry = find_containing(pc, m, stable);
     if (entry && (entry->signature || entry->address == (pc & 0x1FFFFFFFu)))
         return entry;
     const auto& index = resume_routes();
@@ -251,13 +290,62 @@ const FunctionEntry* find_resume(std::uint32_t pc, ::dream::Memory& m) noexcept 
         return entry;
     const auto owner = it->second & 0x1FFFFFFFu;
     if (!interpreted(owner)) {
-        const auto* target = find_containing(it->second, &m);
+        const auto* target = find_containing(it->second, m, stable);
         if (target && target->address == owner && !target->signature && target->resume)
             return target;
     }
     return entry;
 }
+
+const FunctionEntry* find_resume(std::uint32_t pc, ::dream::Memory& m) noexcept {
+    auto& slot = resume_cache[(pc >> 1) & (kResumeCacheSize - 1)];
+    const auto cached = slot.load(std::memory_order_relaxed);
+    const auto index = static_cast<std::uint32_t>(cached);
+    if (index && (cached >> 32) == pc)
+        return &table()[index - 1];
+
+    bool stable = true;
+    const auto* entry = resolve_resume(pc, m, stable);
+    if (entry && stable) {
+        const auto ordinal = static_cast<std::uint64_t>(entry - table().data()) + 1;
+        if (ordinal <= UINT32_MAX)
+            slot.store((std::uint64_t{pc} << 32) | ordinal, std::memory_order_relaxed);
+    }
+    return entry;
+}
 }  // namespace
+
+#ifdef DREAM_RUNTIME_INTERPRETER
+namespace {
+auto& timing_cuts() {
+    static std::unordered_multimap<std::uint32_t, GuestFn> cuts;
+    return cuts;
+}
+}  // namespace
+
+void register_timing_cuts(const TimingCut* cuts, std::size_t count) {
+    if (translation_pins)
+        return;
+    auto& index = timing_cuts();
+    for (std::size_t i = 0; i < count; ++i) index.emplace(cuts[i].pc & 0x1FFFFFFFu, cuts[i].owner);
+}
+
+bool timing_cut_after(std::uint32_t pc, ::dream::Memory& m, GuestFn owner) {
+    const auto& cuts = timing_cuts();
+    const auto [first, last] = cuts.equal_range(pc & 0x1FFFFFFFu);
+    if (first == last)
+        return false;
+    if (!owner) {
+        // Use the containing translation even if it was hidden for replay.
+        bool stable = true;
+        const auto* entry = find_containing(pc, m, stable);
+        if (!entry)
+            return false;
+        owner = entry->fn;
+    }
+    return std::any_of(first, last, [owner](const auto& cut) { return cut.second == owner; });
+}
+#endif
 
 namespace {
 bool trace_nonlocal() {
@@ -282,7 +370,31 @@ void resume_miss(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
     throw std::runtime_error("cannot resume translated code at " + hex(pc));
 }
 
-void resume_at(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
+void register_dispatch_entries(const DispatchEntry* entries, std::size_t count) {
+    if (translation_pins || !count)
+        return;
+    static DispatchTable index;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& e = entries[i];
+        if (e.fn && e.resume && e.dispatch)
+            index.calls.insert_or_assign(e.fn, e);
+    }
+    index.reindex(table());
+    dispatch_table = &index;
+}
+
+namespace {
+bool dispatch_enabled() {
+    if (!dispatch_table || g_interp_lo != g_interp_hi || !g_interp_set.empty() || trace_nonlocal())
+        return false;
+#ifdef DREAM_DEV_INTERPRETER
+    if (devinterp::replay())
+        return false;
+#endif
+    return true;
+}
+
+bool resume_impl(Ctx& c, ::dream::Memory& m, std::uint32_t pc, bool handoff) {
     // DREAM_TRACE_GUEST=addr[:addr...]: name every entry into one of the listed guest addresses
     // with its registers, from the translated path as well as the interpreter. A title that
     // restores a bad task context is otherwise just a jump into 0xFFFFFFFF.
@@ -325,66 +437,134 @@ void resume_at(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
     const std::uint32_t phys = pc & 0x1FFFFFFFu;
     if (!interpreted(phys)) {
         if (const FunctionEntry* e = find_resume(pc, m)) {
+            if (handoff && dispatch_table) {
+                const auto alt = dispatch_table->resumes[e - table().data()];
+                if (alt && dispatch_enabled())
+                    return alt(c, m, e->address == phys ? 0 : pc);
+            }
             if (e->address == phys) {
                 e->fn(c, m);
-                return;
+                return false;
             }
             if (e->resume) {
                 e->resume(c, m, pc);
-                return;
+                return false;
             }
         }
     }
     resume_miss(c, m, pc);
+    return false;
+}
+}  // namespace
+
+void resume_at(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
+    resume_impl(c, m, pc, false);
+}
+
+bool dispatch_call(Ctx& c, Memory& m, GuestFn fn) {
+    if (dispatch_enabled()) {
+        const auto it = dispatch_table->calls.find(fn);
+        if (it != dispatch_table->calls.end())
+            return it->second.dispatch(c, m, 0);
+    }
+    fn(c, m);
+    return false;
+}
+
+bool dispatch_call(Ctx& c, Memory& m, std::uint32_t target) {
+    if (GuestFn fn = find_function(target, &m))
+        return dispatch_call(c, m, fn);
+    call_indirect_slow(c, m, target);
+    return false;
+}
+
+bool dispatch_poll(Ctx& c, Memory& m) {
+    if (g_system && &g_system->ctx == &c && &g_system->memory == &m && dispatch_enabled())
+        return g_system->poll_dispatch(c, m);
+    deliver_irq(c, m);
+    return false;
+}
+
+bool dispatch_rte(Ctx& c, Memory& m) {
+    // Task yields outside an exception still need the idle history and the
+    // guarded scheduler's scope. Custom hooks keep their original semantics.
+    static const bool trace = std::getenv("DREAM_TRACE_SWITCH") != nullptr;
+    if (g_system && &g_system->ctx == &c && &g_system->memory == &m &&
+        g_system->in_exception_frame() && !trace && dispatch_enabled())
+        return g_system->rte_dispatch(c, m);
+    return !rte(c, m);
 }
 
 namespace {
-thread_local DeferredRte g_deferred_rte;
+bool g_idle_skip = false;
 struct IdleHistory {
     std::uint32_t spc = 0, sp = 0;
     unsigned repeat = 0;
 };
-thread_local IdleHistory g_idle;
 
 struct DeferredRteScope;
-thread_local DeferredRteScope* g_deferred_rte_scope = nullptr;
+// MinGW i686 resolves each TLS variable through pthread_getspecific. Borrow
+// this thread's state for one dispatcher invocation, including its resume loop.
+// Keep the registration live so a callback can change it for the next resume.
+struct DispatchState {
+    DeferredRte rte;
+    DeferredIdle idle = nullptr;
+    DeferredRteScope* scope = nullptr;
+    IdleHistory history;
+#ifdef DREAM_NETPLAY
+    Ctx* owner = nullptr;
+#endif
+};
+thread_local DispatchState g_dispatch;
 
 struct DeferredRteScope {
-    explicit DeferredRteScope(Ctx& c) noexcept
-        : ctx(c),
+    DeferredRteScope(DispatchState& state, Ctx& c) noexcept
+        : dispatch(state),
+          ctx(c),
           entry_sp(c.r[15]),
-          config(g_deferred_rte),
-          prior(std::exchange(g_deferred_rte_scope, this)) {}
-    ~DeferredRteScope() { g_deferred_rte_scope = prior; }
+          entry_gbr(c.gbr),
+          config(state.rte),
+          prior(std::exchange(state.scope, this)) {}
+    ~DeferredRteScope() { dispatch.scope = prior; }
 
+    DispatchState& dispatch;
     Ctx& ctx;
     std::uint32_t entry_sp;
+    std::uint32_t entry_gbr;
     DeferredRte config;
     DeferredRteScope* prior;
     bool pending = false;
 };
 
-bool resume_with_rte_scope(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
-    bool eligible = g_deferred_rte.guard && pc == g_deferred_rte.entry_pc &&
-                    g_interp_lo == g_interp_hi && g_interp_set.empty() && !trace_nonlocal();
+bool resume_with_rte_scope(DispatchState& state, Ctx& c, ::dream::Memory& m, std::uint32_t pc,
+                           std::uint32_t stop_pr, bool dispatch_observed) {
+    bool eligible = state.rte.guard && pc == state.rte.entry_pc && g_interp_lo == g_interp_hi &&
+                    g_interp_set.empty() && !trace_nonlocal();
 #ifdef DREAM_DEV_INTERPRETER
     eligible = eligible && !devinterp::replay();
 #endif
     if (eligible) {
-        DeferredRteScope scope(c);
+        DeferredRteScope scope(state, c);
+        if (state.idle && !g_idle_skip) {
+            // Do not replace an overlay, a miss or a disabled continuation.
+            const auto* e = find_resume(pc, m);
+            if (e && !e->signature && (e->resume || e->address == (pc & 0x1fffffffu)) &&
+                state.idle(scope.config.patch, c, m, stop_pr, dispatch_observed))
+                return true;
+        }
         resume_at(c, m, pc);
         return scope.pending;
     }
-    resume_at(c, m, pc);
-    return false;
+    return resume_impl(c, m, pc, dispatch_observed);
 }
 
 #ifdef DREAM_NETPLAY
 // Only the outer loop with a dispatch hook can suspend its guest.
-thread_local Ctx* g_dispatch_owner = nullptr;
 struct DispatchScope {
-    explicit DispatchScope(Ctx* owner) noexcept : prior(std::exchange(g_dispatch_owner, owner)) {}
-    ~DispatchScope() { g_dispatch_owner = prior; }
+    DispatchScope(DispatchState& state, Ctx* owner) noexcept
+        : dispatch(state), prior(std::exchange(state.owner, owner)) {}
+    ~DispatchScope() { dispatch.owner = prior; }
+    DispatchState& dispatch;
     Ctx* prior;
 };
 #endif
@@ -392,8 +572,9 @@ struct DispatchScope {
 template <typename Start>
 void run_guest_impl(Ctx& c, ::dream::Memory& m, Start start, const DispatchHook* hook = nullptr,
                     DispatchSlice* slice = nullptr) {
+    auto& state = g_dispatch;
 #ifdef DREAM_NETPLAY
-    DispatchScope dispatch(hook || slice ? &c : nullptr);
+    DispatchScope dispatch(state, hook || slice ? &c : nullptr);
 #endif
     bool resumed = slice && std::exchange(slice->paused, false);
     const std::uint32_t stop_pr = resumed ? slice->stop_pr : c.pr;
@@ -416,7 +597,7 @@ void run_guest_impl(Ctx& c, ::dream::Memory& m, Start start, const DispatchHook*
                 return;
             }
             at_boundary = false;
-            if (resume_with_rte_scope(c, m, pc)) {
+            if (resume_with_rte_scope(state, c, m, pc, stop_pr, hook || slice)) {
                 pc = c.pc;
                 if (pc == stop_pr)
                     return;
@@ -441,11 +622,26 @@ void run_guest_impl(Ctx& c, ::dream::Memory& m, Start start, const DispatchHook*
 }  // namespace
 
 void set_deferred_rte(DeferredRte config) noexcept {
-    g_deferred_rte = config;
+    set_deferred_rte_with_idle(config, nullptr);
+}
+
+void set_deferred_rte_with_idle(DeferredRte config, DeferredIdle idle) noexcept {
+    g_dispatch.rte = config;
+    g_dispatch.idle = idle;
+}
+
+void clear_deferred_rte(void* owner) noexcept {
+    if (g_dispatch.rte.patch == owner)
+        set_deferred_rte({});
+}
+
+bool deferred_rte_same_gbr(const Ctx& c) noexcept {
+    const auto* scope = g_dispatch.scope;
+    return scope && &scope->ctx == &c && scope->entry_gbr == c.gbr;
 }
 
 bool deferred_rte_pending(const Ctx& c) noexcept {
-    const auto* scope = g_deferred_rte_scope;
+    const auto* scope = g_dispatch.scope;
     return scope && &scope->ctx == &c && scope->pending;
 }
 
@@ -467,13 +663,13 @@ void run_slice(Ctx& c, Memory& memory, std::uint32_t entry, DispatchSlice& slice
 
 #ifdef DREAM_NETPLAY
 bool owns_dispatch_loop(const Ctx& c) noexcept {
-    return g_dispatch_owner == &c;
+    return g_dispatch.owner == &c;
 }
 #endif
 
 void capture_dispatch(Checkpoint& slot) {
     // The owner of the guard rebinds it to this boot's patch object.
-    slot.keep(g_idle);
+    slot.keep(g_dispatch.history);
     slot.on_restore([] { set_deferred_rte({}); });
     slot.on_restore(flush_fn_cache);
 }
@@ -514,6 +710,10 @@ void call_indirect_slow(Ctx& c, ::dream::Memory& m, std::uint32_t target) {
 }
 
 void deliver_irq(Ctx& c, ::dream::Memory& m) {
+#ifdef DREAM_DEV_INTERPRETER
+    if (auto* r = devinterp::replay())
+        r->interrupt(c);
+#endif
     if (g_hooks) {
         g_hooks->on_poll(c, m);
         return;
@@ -522,6 +722,10 @@ void deliver_irq(Ctx& c, ::dream::Memory& m) {
 }
 
 void trapa(Ctx& c, ::dream::Memory& m, std::uint32_t imm) {
+#ifdef DREAM_DEV_INTERPRETER
+    if (auto* r = devinterp::replay())
+        r->interrupt(c);
+#endif
     if (g_hooks) {
         g_hooks->on_trapa(c, m, imm);
         return;
@@ -530,15 +734,15 @@ void trapa(Ctx& c, ::dream::Memory& m, std::uint32_t imm) {
                              " (no exception model in the bare harness)");
 }
 
-namespace {
-bool g_idle_skip = false;
-}
-
 void set_idle_skip(bool enabled) noexcept {
     g_idle_skip = enabled;
 }
 
 bool rte(Ctx& c, ::dream::Memory& m) {
+#ifdef DREAM_DEV_INTERPRETER
+    if (auto* r = devinterp::replay())
+        r->interrupt(c);
+#endif
     if (g_hooks) {
         static const bool trace = std::getenv("DREAM_TRACE_SWITCH") != nullptr;
         if (trace && (c.spc >> 24) >= 0x8Fu) {
@@ -550,18 +754,19 @@ bool rte(Ctx& c, ::dream::Memory& m) {
         }
         const bool unwind = g_hooks->in_exception_frame();
         // Cooperative yield-to-self idle-skip: when a thread repeatedly executes RTE back to the
-        // exact same (spc, sp) without another runnable thread (e.g. Nindows2 idle thread #4
-        // spinning during NOW LOADING), advance cycles straight to
+        // exact same (spc, sp) without another runnable thread, advance cycles straight to
         // the next scheduled hardware event instead of burning millions of host cycles spinning.
+        auto& state = g_dispatch;
         if (g_idle_skip && !unwind) {
-            if (c.spc == g_idle.spc && c.r[15] == g_idle.sp) {
-                if (++g_idle.repeat >= 4 && c.cycles < c.next_event)
+            auto& history = state.history;
+            if (c.spc == history.spc && c.r[15] == history.sp) {
+                if (++history.repeat >= 4 && c.cycles < c.next_event)
                     c.cycles = c.next_event;
             } else {
-                g_idle = {c.spc, c.r[15], 0};
+                history = {c.spc, c.r[15], 0};
             }
         }
-        auto* scope = g_deferred_rte_scope;
+        auto* scope = state.scope;
         const bool defer = !unwind && scope && &scope->ctx == &c &&
                            scope->config.guard(scope->config.patch, c, m, scope->entry_sp);
         g_hooks->on_rte(c, m);

@@ -1,15 +1,16 @@
 #include "dream/runtime/devinterp/interpreter.h"
 
-#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
 
 #include "dream/runtime/sh4/abi.h"
+#include "dream/runtime/sh4/math.h"
 #include "dream/runtime/sh4/ops.h"
 #include "dream/runtime/system.h"
 #include "dream/translator/sh4/decoder.h"
+#include "dream/translator/sh4/timing.h"
 
 // Every case below is the run-time form of the statement translator/src/emit/emit.cpp emits for the
 // same opcode (lower(), lower_fp_mode(), emit_delayed()). Keep them in step: a divergence here is a
@@ -69,7 +70,7 @@ struct Machine {
 
     Instr fetch(std::uint32_t pc) {
         check_pc(pc);
-        const Instr ins = sh4::decode(m.read16(pc));
+        const Instr ins = sh4::decode(m.code16(pc));
 #ifdef DREAM_DEV_INTERPRETER
         if (m.observer)
             m.observer->code(pc, pc + 2, true);
@@ -113,76 +114,76 @@ struct Machine {
                 frn = u2f(c.fpul);
                 break;
             case Op::FABS:
-                frn = u2f(f2u(frn) & 0x7fffffffu);
+                frn = fp::abs(frn);
                 break;
             case Op::FNEG:
-                frn = u2f(f2u(frn) ^ 0x80000000u);
+                frn = fp::neg(frn);
                 break;
             case Op::FADD:
                 if (pr)
-                    set_dr(c, dn, get_dr(c, dn) + get_dr(c, dm));
+                    set_dr(c, dn, fp::add(get_dr(c, dn), get_dr(c, dm)));
                 else
-                    frn += frm;
+                    frn = fp::add(frn, frm);
                 break;
             case Op::FSUB:
                 if (pr)
-                    set_dr(c, dn, get_dr(c, dn) - get_dr(c, dm));
+                    set_dr(c, dn, fp::sub(get_dr(c, dn), get_dr(c, dm)));
                 else
-                    frn -= frm;
+                    frn = fp::sub(frn, frm);
                 break;
             case Op::FMUL:
                 if (pr)
-                    set_dr(c, dn, get_dr(c, dn) * get_dr(c, dm));
+                    set_dr(c, dn, fp::mul(get_dr(c, dn), get_dr(c, dm)));
                 else
-                    frn *= frm;
+                    frn = fp::mul(frn, frm);
                 break;
             case Op::FDIV:
                 if (pr)
-                    set_dr(c, dn, get_dr(c, dn) / get_dr(c, dm));
+                    set_dr(c, dn, fp::div(get_dr(c, dn), get_dr(c, dm)));
                 else
-                    frn /= frm;
+                    frn = fp::div(frn, frm);
                 break;
             case Op::FCMP_EQ:
-                c.t = pr ? (get_dr(c, dn) == get_dr(c, dm)) : (frn == frm);
+                c.t = pr ? fp::eq(get_dr(c, dn), get_dr(c, dm)) : fp::eq(frn, frm);
                 break;
             case Op::FCMP_GT:
-                c.t = pr ? (get_dr(c, dn) > get_dr(c, dm)) : (frn > frm);
+                c.t = pr ? fp::gt(get_dr(c, dn), get_dr(c, dm)) : fp::gt(frn, frm);
                 break;
             case Op::FMAC:
-                frn = fmac(c.fr[0], frm, frn);
+                frn = fp::fmac(c.fr[0], frm, frn);
                 break;
             case Op::FLOAT:
                 if (pr)
-                    set_dr(c, dn, static_cast<double>(static_cast<std::int32_t>(c.fpul)));
+                    set_dr(c, dn, fp::from_i32<double>(c.fpul));
                 else
-                    frn = static_cast<float>(static_cast<std::int32_t>(c.fpul));
+                    frn = fp::from_i32<float>(c.fpul);
                 break;
             case Op::FTRC:
-                c.fpul = pr ? ftrc(get_dr(c, dn)) : ftrc(frn);
+                c.fpul = pr ? fp::ftrc(get_dr(c, dn)) : fp::ftrc(frn);
                 break;
             case Op::FSQRT:
                 if (pr)
-                    set_dr(c, dn, std::sqrt(get_dr(c, dn)));
+                    set_dr(c, dn, fp::sqrt(get_dr(c, dn)));
                 else
-                    frn = std::sqrt(frn);
+                    frn = fp::sqrt(frn);
                 break;
             case Op::FSRRA:
-                frn = 1.0f / std::sqrt(frn);
+                frn = fp::rsqrt(frn);
                 break;
             case Op::FCNVSD:
-                set_dr(c, dn, static_cast<double>(u2f(c.fpul)));
+                set_dr(c, dn, fp::widen(u2f(c.fpul)));
                 break;
             case Op::FCNVDS:
-                c.fpul = f2u(static_cast<float>(get_dr(c, dn)));
+                c.fpul = f2u(fp::narrow(get_dr(c, dn)));
                 break;
             case Op::FSCA:
-                fsca(c, dn);
+                fp::fsca(c, dn);
                 break;
             case Op::FIPR:
-                fipr(c, mm, n);
+                fp::fipr(c, mm, n);
                 break;
             case Op::FTRV:
-                ftrv(c, n);
+                fp::ftrv(c, n);
                 break;
             case Op::FMOV:
                 if (sz)
@@ -256,10 +257,10 @@ struct Machine {
                 rn = rm;
                 break;
             case Op::MOV_W_PCREL:
-                rn = sx16(m.read16(pcrel_target(ins, pc)));
+                rn = sx16(m.literal16(pcrel_target(ins, pc)));
                 break;
             case Op::MOV_L_PCREL:
-                rn = m.read32(pcrel_target(ins, pc));
+                rn = m.literal32(pcrel_target(ins, pc));
                 break;
             case Op::MOVA:
                 r0 = pcrel_target(ins, pc);
@@ -875,11 +876,18 @@ Stop run(Ctx& c, ::dream::Memory& m, std::uint32_t return_to, const Options& opt
     Stats& st = stats ? *stats : local;
     ++st.runs;
     Machine mc{c, m, opt, st, return_to};
+    sh4::timing::Pipeline pipe;
+    const auto issue = [&](const Instr& i) {
+        c.cycles += pipe.issue(i, (c.fpscr & sh4::FPSCR_PR) != 0, (c.fpscr & sh4::FPSCR_SZ) != 0);
+    };
     mc.check_pc(c.pc);
     std::uint64_t nested = 0;
     auto returned = [&](std::uint32_t target) {
-        if (!opt.resume_dispatch)
+        if (!opt.resume_dispatch) {
+            if (nested)
+                --nested;
             return target == return_to;
+        }
         if (!nested)
             return true;
         --nested;
@@ -937,17 +945,19 @@ Stop run(Ctx& c, ::dream::Memory& m, std::uint32_t return_to, const Options& opt
 #endif
         const Instr ins = mc.fetch(pc);
         ++st.instructions;
-        c.cycles += 1;
+        issue(ins);
 
         if (!sh4::has_delay_slot(ins.op)) {
             if (ins.op == Op::BT || ins.op == Op::BF) {
                 const std::uint32_t t = sh4::pcrel_target(ins, pc);
                 const bool taken = ins.op == Op::BT ? c.t != 0 : c.t == 0;
+                if (taken)
+                    c.cycles += pipe.taken_penalty();
+                pipe.reset();
                 if (!taken) {
                     c.pc = pc + 2;
                     continue;
                 }
-                c.cycles += 1;
                 if (!opt.resume_dispatch && t == return_to)
                     return Stop::Returned;
                 c.pc = t;
@@ -955,6 +965,10 @@ Stop run(Ctx& c, ::dream::Memory& m, std::uint32_t return_to, const Options& opt
                     mc.poll();
                 continue;
             }
+            if (sh4::timing_cut_after(pc, m, nested ? nullptr : opt.timing_owner))
+                pipe.reset();
+            else if (sh4::timing::ends_window(ins.op))
+                pipe.restart_after(ins);
             mc.exec(pc, ins);
             c.pc = pc + 2;
             continue;
@@ -964,7 +978,7 @@ Stop run(Ctx& c, ::dream::Memory& m, std::uint32_t return_to, const Options& opt
         // PR for calls), the slot executes at pc+2, then control transfers. Mirrors emit_delayed().
         const Instr slot = mc.fetch(pc + 2);
         ++st.instructions;
-        c.cycles += 1;
+        issue(slot);
         enum class Flow { Jump, Call, Ret, Rte } flow = Flow::Jump;
         std::uint32_t t = 0;
         bool taken = true;
@@ -1013,6 +1027,9 @@ Stop run(Ctx& c, ::dream::Memory& m, std::uint32_t return_to, const Options& opt
         }
         if (sh4::has_delay_slot(slot.op) || slot.op == Op::BT || slot.op == Op::BF)
             sh4::unimplemented(c, slot.raw, pc + 2);  // illegal slot instruction, as the emitter
+        if (taken)
+            c.cycles += pipe.taken_penalty();
+        pipe.reset();
         mc.exec(pc + 2, slot);
 #ifdef DREAM_DEV_INTERPRETER
         if (m.observer) {
@@ -1085,7 +1102,7 @@ Stop run(Ctx& c, ::dream::Memory& m, std::uint32_t return_to, const Options& opt
                         break;
                     }
                 }
-                if (opt.resume_dispatch)
+                if (opt.resume_dispatch || opt.timing_owner)
                     ++nested;
                 if (opt.missing_call)
                     opt.missing_call(t, pc);

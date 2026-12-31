@@ -37,6 +37,22 @@ u32 make_tsp(unsigned u_shift, unsigned v_shift) {
     return (u_shift << 3) | v_shift;
 }
 
+// Walk VRAM in address order and scatter to scan lines, independently of twiddle_index().
+u32 scan_offset(u32 address, u32 width, u32 height) {
+    u32 x = 0, y = 0;
+    for (u32 bit = 1; bit < width || bit < height; bit <<= 1) {
+        if (bit < height) {
+            y |= (address & 1u) * bit;
+            address >>= 1;
+        }
+        if (bit < width) {
+            x |= (address & 1u) * bit;
+            address >>= 1;
+        }
+    }
+    return y * width + x;
+}
+
 }  // namespace
 
 TEST_CASE("texture: the twiddled order interleaves y and x, y first") {
@@ -47,6 +63,7 @@ TEST_CASE("texture: the twiddled order interleaves y and x, y first") {
     CHECK(twiddle_index(1, 1, 8, 8) == 3);
     CHECK(twiddle_index(0, 2, 8, 8) == 4);
     CHECK(twiddle_index(2, 0, 8, 8) == 8);
+    CHECK(twiddle_index(2047, 2047, 2048, 2048) == 0x3FFFFFu);
     // Every texel of a square texture maps to a distinct index covering the whole range.
     std::vector<bool> seen(64, false);
     for (u32 y = 0; y < 8; ++y)
@@ -65,6 +82,82 @@ TEST_CASE("texture: the twiddled order interleaves y and x, y first") {
             CHECK_FALSE(seen2[i]);
             seen2[i] = true;
         }
+}
+
+TEST_CASE("texture: packed 16-bit output preserves every address bit at all TSP sizes") {
+    for (u32 tsp = 0; tsp < 64; ++tsp) {
+        CAPTURE(tsp);
+        TextureInfo info;
+        REQUIRE(describe_texture(make_tcw(8, 1), tsp, 0, info));
+        auto mem = vram(info.address + info.size_bytes());
+        std::vector<std::uint16_t> expected(info.width * info.height), packed;
+        for (u32 i = 0; i < expected.size(); ++i) {
+            const auto word = static_cast<std::uint16_t>((i * 2654435761u) >> 16);
+            put16(mem, info.address + i * 2, word);
+            expected[scan_offset(i, info.width, info.height)] = word;
+        }
+        REQUIRE(decode_texture_16bit(info, mem.data(), mem.size(), packed));
+        CHECK(packed == expected);
+        CHECK_FALSE(decode_texture_16bit(info, mem.data(), mem.size() - 1, packed));
+    }
+}
+
+TEST_CASE("texture: palette fast path and mip fallback match independently ordered indices") {
+    std::array<u32, 1024> palette{};
+    for (u32 i = 0; i < palette.size(); ++i) palette[i] = i * 2654435761u;
+    for (u32 fmt : {5u, 6u}) {
+        for (u32 tsp : {make_tsp(0, 7), make_tsp(7, 0), make_tsp(2, 2)}) {
+            CAPTURE(fmt);
+            CAPTURE(tsp);
+            const bool mip = tsp == make_tsp(2, 2);
+            TextureInfo info;
+            REQUIRE(describe_texture(make_tcw(8, fmt, true, false, mip, 63), tsp, 0, info));
+            const u32 base = info.address + (mip ? (fmt == 5 ? 172u : 344u) : 0u);
+            auto mem = vram(info.address + info.size_bytes());
+            std::vector<std::uint8_t> expected(info.width * info.height), indices;
+            std::vector<u32> colors(expected.size()), pixels;
+            for (u32 i = 0; i < expected.size(); ++i) {
+                const u32 pos = scan_offset(i, info.width, info.height);
+                const u32 value = (i * 2654435761u) >> (fmt == 5 ? 28 : 24);
+                expected[pos] = static_cast<std::uint8_t>(value);
+                colors[pos] = palette[info.palette_base + value];
+                if (fmt == 5)
+                    mem[base + i / 2] |= static_cast<std::uint8_t>(value << (4 * (i & 1)));
+                else
+                    mem[base + i] = expected[pos];
+            }
+            REQUIRE(decode_texture(info, mem.data(), mem.size(), palette.data(), pixels));
+            CHECK(pixels == colors);
+            CHECK_FALSE(decode_texture(info, mem.data(), mem.size() - 1, palette.data(), pixels));
+            REQUIRE(decode_palette_indices(info, mem.data(), mem.size(), indices) == !mip);
+            if (!mip) {
+                CHECK(indices == expected);
+                CHECK_FALSE(decode_palette_indices(info, mem.data(), mem.size() - 1, indices));
+            }
+        }
+    }
+}
+
+TEST_CASE("texture: malformed block layouts and truncated addresses fail before row writes") {
+    auto mem = vram();
+    std::vector<u32> pixels;
+    std::vector<std::uint8_t> indices;
+    std::vector<std::uint16_t> words;
+    TextureInfo info;
+    for (u32 width : {0u, 7u, 10u, 1025u}) {
+        info.width = width;
+        info.format = PixelFormat::Palette4;
+        CHECK_FALSE(decode_palette_indices(info, mem.data(), mem.size(), indices));
+        info.format = PixelFormat::Rgb565;
+        CHECK_FALSE(decode_texture_16bit(info, mem.data(), mem.size(), words));
+    }
+    info.width = 8;
+    info.address = 0xfffffff8u;
+    CHECK_FALSE(decode_texture_16bit(info, mem.data(), mem.size(), words));
+    info.format = PixelFormat::Palette8;
+    CHECK_FALSE(decode_palette_indices(info, mem.data(), mem.size(), indices));
+    info.vq = true;
+    CHECK_FALSE(decode_texture(info, mem.data(), mem.size(), nullptr, pixels));
 }
 
 TEST_CASE("texture: the word pair describes size, format and layout") {
@@ -271,27 +364,22 @@ TEST_CASE("texture: the three 16-bit formats expand to full-range RGBA") {
 }
 
 TEST_CASE("texture: a twiddled texture reads back in scan order") {
-    auto v = vram();
-    TextureInfo info;
-    REQUIRE(describe_texture(make_tcw(0, 1, /*twiddled=*/true), make_tsp(1, 1), 0, info));
-    REQUIRE(info.width == 16);
-    REQUIRE(info.height == 16);
-    // Store a value derived from the texel's position, at its twiddled offset.
-    for (u32 y = 0; y < 16; ++y)
-        for (u32 x = 0; x < 16; ++x)
-            put16(v, twiddle_index(x, y, 16, 16) * 2, static_cast<std::uint16_t>((y << 8) | x));
+    auto v = vram(1024 * 2);
+    std::array<u32, 1024> words{};
+    for (u32 i = 0; i < words.size(); ++i) {
+        const auto word = static_cast<std::uint16_t>((i * 2654435761u) >> 16);
+        put16(v, i * 2, word);
+        words[scan_offset(i, 16, 64)] = word;
+    }
     std::vector<u32> pixels;
-    std::uint32_t palette[1024] = {};
-    REQUIRE(decode_texture(info, v.data(), v.size(), palette, pixels));
-    // Decoding must put each texel back where it belongs; check via the 565 green channel, which
-    // carries the low bits of x.
-    for (u32 y = 0; y < 16; ++y)
-        for (u32 x = 0; x < 16; ++x) {
-            const std::uint16_t expected = static_cast<std::uint16_t>((y << 8) | x);
-            const u32 want_r = ((expected >> 11) & 0x1Fu);
-            const u32 got_r = (pixels[y * 16 + x] & 0xFFu) >> 3;
-            CHECK(got_r == want_r);
-        }
+    std::vector<u32> expected(words.size());
+    for (u32 fmt : {0u, 1u, 2u}) {
+        TextureInfo info;
+        REQUIRE(describe_texture(make_tcw(0, fmt), make_tsp(1, 3), 0, info));
+        unpack_palette(words.data(), static_cast<PaletteFormat>(fmt), expected.data());
+        REQUIRE(decode_texture(info, v.data(), v.size(), nullptr, pixels));
+        CHECK(pixels == expected);
+    }
 }
 
 TEST_CASE("texture: a mipmapped 16-bit texture's base level follows the chain and its padding") {
@@ -414,6 +502,63 @@ TEST_CASE("texture: vector quantisation expands a codebook of 2x2 blocks") {
     CHECK(pixels[1 * 16 + 1] == 0xFFFFFFFFu);  // white
     // And the pattern repeats across the whole texture.
     CHECK(pixels[4 * 16 + 6] == 0xFF0000FFu);
+}
+
+TEST_CASE("texture: VQ respects all codebook entries, block order and mip boundaries") {
+    std::array<u32, 1024> words{}, colors{};
+    for (u32 i = 0; i < words.size(); ++i) words[i] = (i * 2654435761u) >> 16;
+    for (u32 fmt : {0u, 1u, 2u}) {
+        unpack_palette(words.data(), static_cast<PaletteFormat>(fmt), colors.data());
+        for (u32 tsp :
+             {make_tsp(0, 0), make_tsp(5, 1), make_tsp(1, 5), make_tsp(3, 3), make_tsp(5, 5)}) {
+            CAPTURE(fmt);
+            CAPTURE(tsp);
+            const bool mip = tsp == make_tsp(3, 3);
+            TextureInfo info;
+            REQUIRE(describe_texture(make_tcw(8, fmt, true, true, mip), tsp, 0, info));
+            const u32 end_book = info.address + 2048;
+            // The smaller levels of a 64x64 texture use 1 + 1 + 4 + 16 + 64 + 256 bytes.
+            const u32 base = end_book + (mip ? 342 : 0);
+            auto mem = vram(info.address + info.size_bytes());
+            for (u32 i = 0; i < words.size(); ++i)
+                put16(mem, info.address + i * 2, static_cast<std::uint16_t>(words[i]));
+            std::vector<u32> expected(info.width * info.height), pixels;
+            const u32 columns = info.width / 2;
+            for (u32 i = 0; i < expected.size() / 4; ++i) {
+                const auto code = static_cast<std::uint8_t>(255 - i + (i >> 8) * 37);
+                mem[base + i] = code;
+                const u32 block = scan_offset(i, columns, info.height / 2);
+                const u32 pos = (block / columns) * 2 * info.width + (block % columns) * 2;
+                expected[pos] = colors[code * 4];
+                expected[pos + 1] = colors[code * 4 + 2];
+                expected[pos + info.width] = colors[code * 4 + 1];
+                expected[pos + info.width + 1] = colors[code * 4 + 3];
+            }
+            REQUIRE(decode_texture(info, mem.data(), mem.size(), nullptr, pixels));
+            CHECK(pixels == expected);
+            CHECK_FALSE(decode_texture(info, mem.data(), mem.size() - 1, nullptr, pixels));
+            CHECK_FALSE(decode_texture(info, mem.data(), end_book - 1, nullptr, pixels));
+        }
+    }
+}
+
+TEST_CASE("texture: twiddled YUV indexes pairs at half width") {
+    TextureInfo info;
+    REQUIRE(describe_texture(make_tcw(8, 3), make_tsp(0, 3), 0, info));
+    auto mem = vram(info.address + info.size_bytes());
+    std::vector<u32> expected(info.width * info.height), pixels;
+    for (u32 i = 0; i < expected.size() / 2; ++i) {
+        const u32 pos = 2 * scan_offset(i, info.width / 2, info.height);
+        for (u32 lane : {0u, 1u}) {
+            const auto grey = static_cast<std::uint8_t>(((2 * i + lane) * 2654435761u) >> 24);
+            put16(mem, info.address + 4 * i + 2 * lane,
+                  static_cast<std::uint16_t>(128u | (grey << 8)));
+            expected[pos + lane] = 0xFF000000u | (0x010101u * grey);
+        }
+    }
+    REQUIRE(decode_texture(info, mem.data(), mem.size(), nullptr, pixels));
+    CHECK(pixels == expected);
+    CHECK_FALSE(decode_texture(info, mem.data(), mem.size() - 1, nullptr, pixels));
 }
 
 TEST_CASE("texture: YUV pairs share their chroma") {

@@ -79,6 +79,10 @@ private:
     NvramImage data_;
     State state_ = State::kArray;
     bool autoselect_ = false;
+    // Host diagnostics are fixed when the board is created and stay out of guest snapshots.
+    bool read_zero_;
+    bool trace_spin_;
+    bool trace_writes_;
     Stats stats_;
 };
 

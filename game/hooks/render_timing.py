@@ -4,7 +4,7 @@
 def apply(source: str) -> str:
     branch = (
         "    // 0x8c022782: bf 0x8c0227d0\n"
-        "    c.cycles += 3;\n"
+        "    c.cycles += 2;\n"
         "    if (!c.t) { c.cycles += 1; goto L_8c0227d0; }\n"
     )
     if source.count(branch) != 1:

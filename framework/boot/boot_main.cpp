@@ -15,17 +15,14 @@
 #include "boot/boot_cli.h"
 #include "boot/boot_debug.h"
 #include "boot/boot_diagnostics.h"
-#include "boot/boot_machine.h"
-#include "boot/boot_profile.h"
 #include "boot/execution_log.h"
-#include "boot/guest_run.h"
-#include "boot/miss_log.h"
-#include "boot/video/render_sequence.h"
+#include "machine/guest_run.h"
+#include "machine/machine.h"
+#include "session/boot_profile.h"
+#include "session/execution.h"
+#include "video/render_sequence.h"
 #ifdef DREAM_DEV_INTERPRETER
 #include "boot/discovery_log.h"
-#endif
-#ifdef DREAM_RUNTIME_INTERPRETER
-#include "boot/fallback_report.h"
 #endif
 #include "boot/session.h"
 #ifdef DREAM_WITH_RENDERER
@@ -48,6 +45,9 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
         case ParseResult::Error:
             return 2;
     }
+
+    if (session.recording_finished)
+        opt.record_input.clear();
 
 #ifdef DREAM_WITH_RENDERER
     // A developer build can be launched directly from build*/game as well as
@@ -81,14 +81,13 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
         std::fprintf(stderr, "%s\n", err.c_str());
         return 2;
     }
-    if (game.set_native)
-        game.set_native(!opt.no_native);
+    dream::session::Execution execution_session;
 
     DREAM_LOG_INFO(Game, "Boot window=%d native=%d accurate_load=%d", opt.window_mode,
                    !opt.no_native, opt.accurate_load);
     BootMachine machine;
-    if (!machine.init(opt, profile, patches, game, session.atomiswave, session.rtc_seconds,
-                      session.prior_frames)) {
+    if (!execution_session.start(machine, opt, profile, patches, game, session.atomiswave,
+                                 session.rtc_seconds, session.prior_frames)) {
         DREAM_LOG_ERROR(AW, "Board initialization failed");
         return 2;
     }
@@ -127,11 +126,7 @@ int run_board(int argc, char** argv, const dream::boot::GameProfile& game, BootS
                          location);
     }
 #endif
-#ifdef DREAM_RUNTIME_INTERPRETER
-    FallbackReport fallback;
-    fallback.attach(machine.sys, profile, machine.bytes);
-#endif
-    TranslationMissLog misses(machine.sys, profile, machine.bytes);
+    dream::session::TranslationWatch translations(machine, profile, false);
 #ifndef DREAM_RUNTIME_INTERPRETER
     if (!dream::sh4::find_function(cfg.entry, &machine.sys.memory)) {
         // The preflight check exits before the normal guest dispatch hook.

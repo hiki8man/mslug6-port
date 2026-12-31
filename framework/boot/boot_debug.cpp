@@ -21,7 +21,6 @@ BootDebug::~BootDebug() {
 bool BootDebug::install(dream::System& sys, const BootOptions& opt, std::uint64_t prior_frames,
                         std::uint64_t prior_cycles, bool is_restart) {
     stop_on_unmapped = std::getenv("DREAM_STOP_ON_UNMAPPED") != nullptr;
-    sys.memory.spin_skip = opt.spin_skip;
     unmapped_reported = false;
 
     if (stop_on_unmapped) {
@@ -201,8 +200,9 @@ void BootDebug::finish(dream::System& sys, const BootOptions& opt, std::uint64_t
     if (replay && dream::devinterp::replay()) {
         dream::devinterp::set_replay(nullptr);
         std::printf(
-            "replay: %llu calls compared, %llu skipped (device writes %llu, interrupts %llu, "
-            "non-local returns %llu, too long %llu), %zu disagreements\n",
+            "replay: %llu calls compared, %llu skipped (unsafe or unsupported %llu, "
+            "interrupt boundaries %llu, non-local returns %llu, too long %llu), "
+            "%zu disagreements\n",
             static_cast<unsigned long long>(replay->compared),
             static_cast<unsigned long long>(replay->skipped_device + replay->skipped_interrupt +
                                             replay->skipped_nonlocal + replay->skipped_too_long),
@@ -211,6 +211,9 @@ void BootDebug::finish(dream::System& sys, const BootOptions& opt, std::uint64_t
             static_cast<unsigned long long>(replay->skipped_nonlocal),
             static_cast<unsigned long long>(replay->skipped_too_long),
             replay->divergences().size());
+        std::printf("replay: %llu calls with non-RAM access, %llu SQ bursts compared\n",
+                    static_cast<unsigned long long>(replay->bus_calls),
+                    static_cast<unsigned long long>(replay->sq_bursts));
         std::printf(
             "replay: %llu calls entered in a floating-point mode the emitter did not "
             "compile for, in %zu functions\n",

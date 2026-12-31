@@ -1,4 +1,3 @@
-#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <future>
@@ -10,10 +9,10 @@
 #include "boot/boot.h"
 #include "boot/boot_cli.h"
 #include "boot/boot_debug.h"
-#include "boot/boot_machine.h"
 #include "boot/session.h"
-#include "boot/video/render_sequence.h"
 #include "boot/window_run.h"
+#include "machine/machine.h"
+#include "video/render_sequence.h"
 
 namespace dream::boot {
 
@@ -38,7 +37,6 @@ void WindowRun::attach() {
         if (previous_maple_read)
             previous_maple_read();
         sample_input();
-        sampled_this_vblank = true;
     };
 }
 
@@ -55,29 +53,14 @@ void WindowRun::detach() {
     attached = false;
 }
 
-VideoState VideoSnapshots::state(System& sys, const std::uint32_t* regs) {
-    VideoState result;
-    std::copy_n(regs, result.regs.size(), result.regs.begin());
-    result.pages = capture(sys.memory);
-    result.frame = sys.spg.frames();
-    result.guest_cycles = sys.ctx.cycles;
-    return result;
-}
-
-VideoRender VideoSnapshots::draw(System& sys, const std::uint32_t* regs,
-                                 std::span<const std::uint32_t> stream, const Patches& patches,
-                                 std::vector<std::uint32_t> recycled) {
-    VideoRender job;
-    job.state = state(sys, regs);
-    job.stream = std::move(recycled);
-    job.stream.assign(stream.begin(), stream.end());
-    job.address = regs[0x060 / 4] & 0x00FFFFFFu;
-    if (!(regs[0x060 / 4] & 0x01000000u))
-        job.background_patches = patches.capture_render_background(sys);
-    return job;
-}
-
 void WindowRun::render_stream(const std::vector<std::uint32_t>& stream) {
+#ifdef DREAM_NINJA_LIVE
+    if (auto* host = pvr::HostDraw::current()) {
+        if ((machine.pvr.reg(0x060) & 0x01000000u) || live->need_tag_stream.load() ||
+            previous_render)
+            host->require_words();
+    }
+#endif
     if (previous_render)
         previous_render(stream);
     if (window_state.close_requested.load())
@@ -171,6 +154,8 @@ SlotNotice WindowRun::load_slot(unsigned number, std::uint32_t& next_pc) {
     machine.sink.discard_for_load();
 #endif
     slot->restore(next_pc);
+    finish_recording("slot load");
+    machine.restore_input_frame(session.prior_frames);
     update_audio_levels();
     snapshots = {};
     // Preserve the exact decoded image, including the original AICA layout.
@@ -245,15 +230,19 @@ void WindowRun::vblank() {
         if (window_state.close_requested.load())
             throw StopRun{"the window was closed"};
     }
-    // Publish the finished frame and pace before previous_vblank() runs maple.vblank(),
+    // Publish the finished frame and pace before the hardware trigger,
     // so hardware-triggered Maple DMA receives fresh post-pace input immediately.
     video.scan_out(snapshots.state(machine.sys, machine.pvr.reg_block()));
     pace();
     if (window_state.close_requested.load())
         throw StopRun{"the window was closed"};
-    sampled_this_vblank = false;
     if (previous_vblank)
         previous_vblank();
+    bool coin1 = false, coin2 = false;
+    if (opt.replay_input.empty())
+        video.read_coins(coin1, coin2);
+    machine.finish_input_frame(machine.tape->frame, session.atomiswave.get(), coin1, coin2);
+    machine.maple.vblank();
     patches.on_window_vblank(machine.sys, &machine.aica);
     update_audio_levels();
     patches.sync_live_values(machine.sys, [&](std::string_view key, int value) {
@@ -261,8 +250,6 @@ void WindowRun::vblank() {
     });
     if (arcade)
         live->imgui.sync_arcade_settings(arcade->update(machine.sys));
-    if (!sampled_this_vblank)
-        sample_input();
     if (live->stress.point != VideoStress::Point::None)
         measure_vblank(machine.sys.spg.frames());
 #ifdef DREAM_WITH_AUDIO
@@ -288,20 +275,17 @@ void WindowRun::vblank() {
 }
 
 void WindowRun::sample_input() {
-    if (window_state.close_requested.load())
+    if (window_state.close_requested.load() || !opt.replay_input.empty() || machine.tape->scripted)
         return;
-    bool coin1 = false, coin2 = false;
     dream::maple::ControllerState input2{};
-    auto input1 = video.read_input(input2, coin1, coin2);
-    if (machine.replayed.empty() &&
-        (machine.scripted.empty() || machine.pad_ptr->state.buttons == 0xFFFFu)) {
-        machine.socd_p1.clean(input1);
-        machine.socd_p2.clean(input2);
-        machine.pad_ptr->state = input1;
-        machine.pad_b_ptr->state = input2;
-    }
-    machine.finish_input_frame(session.prior_frames + machine.sys.spg.frames(),
-                               session.atomiswave.get(), coin1, coin2);
+    bool unused1 = false, unused2 = false;
+    auto input1 = video.read_input(input2, unused1, unused2);
+    machine.socd_p1.clean(input1);
+    machine.socd_p2.clean(input2);
+    machine.pad_ptr->state = input1;
+    machine.pad_b_ptr->state = input2;
+    if (machine.tape->output)
+        machine.record_input(true);
 }
 
 void WindowRun::pace() {

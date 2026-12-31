@@ -1,6 +1,7 @@
 #include "dream/runtime/pvr/spg.h"
 
 #include "dream/runtime/checkpoint.h"
+#include "dream/runtime/pvr/draw_trace.h"
 
 namespace dream::pvr {
 
@@ -53,6 +54,8 @@ void Spg::on_line() {
     if (scanline_ == vblank_in)
         holly_.raise(holly::Irq::VBlankIn);
     if (scanline_ == vblank_out) {
+        if (auto* trace = DrawTrace::current())
+            trace->event(DrawTrace::VBlank, {static_cast<std::uint32_t>(frames_)});
         holly_.raise(holly::Irq::VBlankOut);
         if (on_vblank_out)
             on_vblank_out();

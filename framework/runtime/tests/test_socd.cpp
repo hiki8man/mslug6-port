@@ -1,4 +1,4 @@
-#include "boot/boot_socd.h"
+#include "machine/socd.h"
 #include <doctest.h>
 
 namespace {

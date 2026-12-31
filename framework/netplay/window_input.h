@@ -1,8 +1,8 @@
 #pragma once
 
 #include "boot/video/panel.h"
-#include "boot/video/video_queue.h"
 #include "netplay/history.h"
+#include "video/video_queue.h"
 
 namespace dream::netplay {
 

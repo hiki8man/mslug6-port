@@ -32,39 +32,38 @@ void join_address(RoomOptions& o, const std::string& address) {
 }
 
 std::string explain(std::string_view what) {
-    const auto& lang = i18n::global().language();
-    const bool tw = lang == "zh_TW";
-    if (tw || lang == "zh_CN") {
-        if (what == "fault" || what == "unexpected guest exception")
-            return tw ? "遊戲執行異常，請查看本機日誌。" : "游戏执行异常，请查看本机日志。";
-        if (what == "Gekko peer disconnected" || what == "input confirmation timeout")
-            return tw ? "對方連線中斷或輸入逾時。" : "对方连接中断或输入超时。";
-        if (what == "confirmed frame mismatch" || what == "Gekko desync detected")
-            return tw ? "雙方遊戲狀態不同步。" : "双方游戏状态不同步。";
-        if (what == "peer left")
-            return tw ? "對方已離開房間。" : "对方已离开房间。";
-        if (what.find("timeout") != what.npos)
-            return tw ? "連線逾時，請檢查位址和連接埠。" : "连接超时，请检查地址和端口。";
-        if (what.find("IPv4") != what.npos || what == "invalid UDP port")
-            return tw ? "請輸入 IPv4 位址，連接埠範圍為 1024–65535。"
-                      : "请输入 IPv4 地址，端口范围为 1024–65535。";
-        if (what == "cannot open UDP port")
-            return tw ? "無法開啟 UDP 連接埠。" : "无法打开 UDP 端口。";
-        if (what == "netplay protocol mismatch")
-            return tw ? "雙方聯機協議版本不同。" : "双方联机协议版本不同。";
-        if (what == "simulation core or mode mismatch")
-            return tw ? "雙方模擬核心或執行模式不同。" : "双方模拟核心或运行模式不同。";
-        if (what == "game revision or cartridge mismatch")
-            return tw ? "雙方遊戲版本或卡帶資料不同。" : "双方游戏版本或卡带数据不同。";
-        if (what == "netplay rules or patches mismatch")
-            return tw ? "雙方聯機規則或補丁不同。" : "双方联机规则或补丁不同。";
-        if (what == "netplay translation plan or patches mismatch")
-            return tw ? "雙方翻譯設定、函式清單或補丁不同。" : "双方翻译设置、函数清单或补丁不同。";
-        if (what == "build or session mismatch")
-            return tw ? "雙方版本或設定不一致。" : "双方版本或设置不一致。";
-    }
     if (what == "fault" || what == "unexpected guest exception")
-        return "Game execution failed. Check the local log.";
+        return i18n::tr("lobby.error.execution");
+    if (what == "Gekko peer disconnected" || what == "input confirmation timeout")
+        return i18n::format("lobby.error.disconnected", {what});
+    if (what == "confirmed frame mismatch" || what == "Gekko desync detected")
+        return i18n::format("lobby.error.desync", {what});
+    if (what == "peer left")
+        return i18n::format("lobby.error.left", {what});
+    if (what.find("timeout") != what.npos)
+        return i18n::format("lobby.error.timeout", {what});
+    if (what.find("IPv4") != what.npos || what == "invalid UDP port")
+        return i18n::format("lobby.error.address", {what});
+    if (what == "cannot open UDP port")
+        return i18n::format("lobby.error.port", {what});
+    if (what == "netplay protocol mismatch")
+        return i18n::format("lobby.error.protocol", {what});
+    if (what == "SH-4 math version mismatch")
+        return i18n::format("lobby.error.math", {what});
+    if (what == "SH-4 timing version mismatch")
+        return i18n::format("lobby.error.timing", {what});
+    if (what == "local core.aot SH-4 execution version mismatch")
+        return i18n::format("lobby.error.local_aot", {what});
+    if (what == "simulation core or mode mismatch")
+        return i18n::format("lobby.error.core", {what});
+    if (what == "game revision or cartridge mismatch")
+        return i18n::format("lobby.error.cartridge", {what});
+    if (what == "netplay rules or patches mismatch")
+        return i18n::format("lobby.error.rules", {what});
+    if (what == "netplay translation plan or patches mismatch")
+        return i18n::format("lobby.error.translation", {what});
+    if (what == "build or session mismatch")
+        return i18n::format("lobby.error.build", {what});
     return std::string(what);
 }
 

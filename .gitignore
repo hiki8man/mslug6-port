@@ -15,6 +15,7 @@
 /gen/
 *.rep
 *.awtrace
+*.awcm
 *.raw
 *.wav
 *.dmp

@@ -9,10 +9,10 @@
 #include "dream/translator/config/candidates.h"
 
 #include "boot/boot_diagnostics.h"
-#include "boot/boot_profile.h"
-#include "boot/discovery.h"
-#include "boot/fallback_report.h"
 #include "doctest.h"
+#include "session/boot_profile.h"
+#include "session/discovery.h"
+#include "session/fallback_report.h"
 
 namespace {
 namespace fs = std::filesystem;

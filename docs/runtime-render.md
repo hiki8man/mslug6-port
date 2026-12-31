@@ -66,6 +66,22 @@ host's presentation rate do not set the emulation speed.
 `dream_render_probe` opens a window, draws a triangle and prints the device's capabilities. It is
 not a test (it needs a display); run it by hand to check a new machine.
 
+## Window memory
+
+The [menu font](../framework/render/ui/menu_font.h) starts with the registered
+translations and menu symbols. Register translated labels before creating the
+window. The renderer adds up to 1,024 extra characters per context for dynamic
+labels such as controller names, titles and save slots. After each upload the
+CPU drops both pixel buffers and retains the source font and glyph ranges for
+device resets.
+
+Vulkan allocates texture staging buffers in 1 MiB chunks per active frame slot.
+A larger upload gets a contiguous allocation. After a slot's fence completes,
+the pool uses the highest number of chunks used in two consecutive windows of
+120 slot reuses to release unused trailing chunks. With `AW_U4_TIMINGS=1`,
+`AW_VK_SLAB` reports the bytes retained at shutdown and the sum of the
+individual slot peaks. The slots can peak at different times.
+
 ## Why Vulkan, and what that costs on each platform
 
 ADR 9 chose Vulkan with the renderer ported from Flycast. One backend covers all three hosts, and

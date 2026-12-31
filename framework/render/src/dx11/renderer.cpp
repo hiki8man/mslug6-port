@@ -1,17 +1,22 @@
 #include "dream/render/dx11/renderer.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <string_view>
 #include <utility>
 
 #include "dream/render/presentation.h"
 #include "dream/render/tsp.h"
 
 #include "../d3d_runtime.h"
+#include "dx11_atlas_pixel.h"
+#include "dx11_atlas_vertex.h"
 #include "dx11_geometry_pixel.h"
 #include "dx11_geometry_vertex.h"
 #include "dx11_present_pixel.h"
@@ -49,11 +54,16 @@ struct DrawConstants {
     std::uint32_t palette_padding[3];
 };
 
-struct DrawItem {
-    const Polygon* polygon;
-    float depth;
-    bool translucent, punch_through;
+constexpr D3D11_INPUT_ELEMENT_DESC kLayout[] = {
+    {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(Vertex, x),
+     D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Vertex, u), D3D11_INPUT_PER_VERTEX_DATA,
+     0},
+    {"COLOR", 0, kColourFormat, 0, offsetof(Vertex, base), D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"COLOR", 1, kColourFormat, 0, offsetof(Vertex, offset), D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"TEXCOORD", 1, DXGI_FORMAT_R16G16_UINT, 1, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
 };
+static_assert(sizeof(TileOrigin) == 4);
 
 D3D11_TEXTURE2D_DESC texture_desc(std::uint32_t width, std::uint32_t height) {
     D3D11_TEXTURE2D_DESC desc{};
@@ -76,6 +86,23 @@ D3D11_TEXTURE_ADDRESS_MODE address_mode(bool clamp, bool flip, bool tiled) {
 
 }  // namespace
 
+Renderer::~Renderer() {
+    if (native_.direct || native_.fallback)
+        std::fprintf(stderr, "AW_U4_DX11 direct=%llu vertices=%llu fallback=%llu\n", native_.direct,
+                     native_.vertices, native_.fallback);
+    if (native_.timings && native_.frames)
+        std::fprintf(stderr,
+                     "AW_U4_DX11_TIME frames=%llu texture_ns=%llu upload_ns=%llu setup_ns=%llu "
+                     "sort_ns=%llu batch_ns=%llu submit_ns=%llu\n",
+                     native_.frames, native_.texture_ns, native_.upload_ns, native_.setup_ns,
+                     native_.sort_ns, native_.batch_ns, native_.submit_ns);
+    if (batch_stats_)
+        std::fprintf(
+            stderr, "dx11 batches: frames=%llu strips=%llu draws=%llu atlas_runs=%llu\n",
+            static_cast<unsigned long long>(frames_), static_cast<unsigned long long>(strips_),
+            static_cast<unsigned long long>(draws_), static_cast<unsigned long long>(atlas_runs_));
+}
+
 bool Renderer::check(HRESULT result, const char* operation) {
     if (SUCCEEDED(result))
         return true;
@@ -86,6 +113,14 @@ bool Renderer::check(HRESULT result, const char* operation) {
 }
 
 bool Renderer::create(SDL_Window* window, bool vsync, bool validation) {
+    const auto mode = batch_mode(batch_mode_, std::getenv("AW_DX11_BATCH"));
+    if (!mode)
+        std::fprintf(stderr, "Invalid AW_DX11_BATCH (expected off, strict or atlas), using off\n");
+    batch_mode_ = mode.value_or(BatchMode::Off);
+    if (const auto* value = std::getenv("AW_DX11_BATCH_STATS"))
+        batch_stats_ = std::string_view(value) == "1";
+    if (const auto* value = std::getenv("AW_U4_TIMINGS"))
+        native_.timings = std::string_view(value) == "1";
     static const D3dRuntime runtime(L"d3d11.dll");
     const auto create_device = runtime.find<decltype(&D3D11CreateDevice)>("D3D11CreateDevice");
     if (!create_device) {
@@ -190,15 +225,7 @@ bool Renderer::create_shaders() {
                                           &present_ps_),
                "present pixel shader"))
         return false;
-    constexpr D3D11_INPUT_ELEMENT_DESC layout[] = {
-        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(Vertex, x),
-         D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Vertex, u),
-         D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {"COLOR", 0, kColourFormat, 0, offsetof(Vertex, base), D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {"COLOR", 1, kColourFormat, 0, offsetof(Vertex, offset), D3D11_INPUT_PER_VERTEX_DATA, 0},
-    };
-    if (!check(device_->CreateInputLayout(layout, ARRAYSIZE(layout), dx11_geometry_vertex,
+    if (!check(device_->CreateInputLayout(kLayout, ARRAYSIZE(kLayout) - 1, dx11_geometry_vertex,
                                           sizeof dx11_geometry_vertex, &input_layout_),
                "geometry input layout"))
         return false;
@@ -211,6 +238,18 @@ bool Renderer::create_shaders() {
         return false;
     desc.ByteWidth = sizeof(DrawConstants);
     return check(device_->CreateBuffer(&desc, nullptr, &draw_constants_), "draw constants");
+}
+
+bool Renderer::create_atlas_shaders() {
+    return check(device_->CreateVertexShader(dx11_atlas_vertex, sizeof dx11_atlas_vertex, nullptr,
+                                             &atlas_vs_),
+                 "atlas vertex shader") &&
+           check(device_->CreatePixelShader(dx11_atlas_pixel, sizeof dx11_atlas_pixel, nullptr,
+                                            &atlas_ps_),
+                 "atlas pixel shader") &&
+           check(device_->CreateInputLayout(kLayout, ARRAYSIZE(kLayout), dx11_atlas_vertex,
+                                            sizeof dx11_atlas_vertex, &atlas_layout_),
+                 "atlas layout");
 }
 
 bool Renderer::ensure_sprite_pipeline(SpriteFilter filter) {
@@ -410,8 +449,7 @@ void Renderer::evict_textures(std::size_t target, bool force) {
 }
 
 Renderer::Binding Renderer::texture(const SpriteAtlas::Entry& source) {
-    const bool gpu_pal =
-        source.valid && is_gpu_palette_eligible(source.info, source.needs_transform);
+    const bool gpu_pal = source.use_gpu_palette();
     const DXGI_FORMAT native16_fmt =
         (!gpu_pal && source.valid && is_native_16bit_eligible(source.info, source.needs_transform))
             ? native16_formats_[static_cast<unsigned>(source.info.format)]
@@ -561,25 +599,80 @@ bool Renderer::update_constants(ID3D11Buffer* buffer, const void* data, std::siz
     return true;
 }
 
-bool Renderer::update_vertices(std::span<const Vertex> vertices) {
-    if (vertices.size_bytes() > vertex_capacity_) {
+bool Renderer::map_stream(StreamBuffer& stream, UINT bind, std::size_t bytes,
+                          D3D11_MAPPED_SUBRESOURCE& mapped) {
+    if (bytes > stream.capacity) {
+        constexpr auto limit = std::numeric_limits<UINT>::max();
+        if (bytes > limit)
+            return check(E_INVALIDARG, "geometry stream size");
         D3D11_BUFFER_DESC desc{};
-        desc.ByteWidth = static_cast<UINT>(std::max(vertices.size_bytes(), vertex_capacity_ * 2));
-        desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+        const auto grow = stream.capacity > limit / 2 ? bytes : stream.capacity * 2;
+        desc.ByteWidth = static_cast<UINT>(std::max(bytes, grow));
+        desc.BindFlags = bind;
         desc.Usage = D3D11_USAGE_DYNAMIC;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        vertices_.Reset();
-        if (!check(device_->CreateBuffer(&desc, nullptr, &vertices_), "vertex buffer"))
+        if (!check(device_->CreateBuffer(&desc, nullptr, &stream.buffer), "geometry buffer")) {
+            stream.capacity = 0;
             return false;
-        vertex_capacity_ = desc.ByteWidth;
+        }
+        stream.capacity = desc.ByteWidth;
     }
+    return check(context_->Map(stream.buffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped),
+                 "map geometry");
+}
+
+bool Renderer::upload(StreamBuffer& stream, UINT bind, std::span<const std::byte> data) {
     D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (!check(context_->Map(vertices_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped),
-               "map vertices"))
+    if (!map_stream(stream, bind, data.size(), mapped))
         return false;
-    std::memcpy(mapped.pData, vertices.data(), vertices.size_bytes());
-    context_->Unmap(vertices_.Get(), 0);
+    std::memcpy(mapped.pData, data.data(), data.size());
+    context_->Unmap(stream.buffer.Get(), 0);
     return true;
+}
+
+void Renderer::prepare_batches(std::size_t vertex_count, float integer_texture_step) {
+    batch_.plan(items_, vertex_count, batch_mode_, [&](const Polygon& p) -> StripBinding {
+        // The filtered paths may override the SRV, UV bounds or ownership mask per strip.
+        if ((!frame_sprites_.empty() && frame_sprites_.contains(p.first)) ||
+            (linear_atlas_.size() && linear_atlas_.find(p.first)))
+            return {nullptr, {}, true};
+        if (!(p.pcw & 8u))
+            return {};
+        if (!p.sprite_group && integer_texture_step > 0.0f)
+            return {nullptr, {}, true};
+        if (batch_mode_ == BatchMode::Atlas && atlas_.page_count()) {
+            const auto it = bindings_.find(SpriteAtlas::key(p));
+            if (it != bindings_.end() && it->second.tile[3] > 0.0f) {
+                const auto& b = it->second;
+                return {
+                    b.view,
+                    {static_cast<std::uint16_t>(b.tile[0]), static_cast<std::uint16_t>(b.tile[1])}};
+            }
+        }
+        return {};
+    });
+    if (batch_.runs.empty())
+        return;
+    const bool atlas = !batch_.origins.empty();
+    if (!upload(indices_, D3D11_BIND_INDEX_BUFFER, std::as_bytes(std::span(batch_.indices))) ||
+        (atlas &&
+         ((!atlas_layout_ && !create_atlas_shaders()) ||
+          !upload(origins_, D3D11_BIND_VERTEX_BUFFER, std::as_bytes(std::span(batch_.origins)))))) {
+        // No geometry has been issued yet. The original items and vertex buffer are intact.
+        std::fprintf(stderr, "dx11: disabled batching after %s\n", error_.c_str());
+        error_.clear();
+        batch_.clear();
+        batch_mode_ = BatchMode::Off;
+        return;
+    }
+    context_->IASetIndexBuffer(indices_.buffer.Get(), DXGI_FORMAT_R32_UINT, 0);
+    if (atlas) {
+        constexpr UINT stride = sizeof(TileOrigin), offset = 0;
+        context_->IASetVertexBuffers(1, 1, origins_.buffer.GetAddressOf(), &stride, &offset);
+        context_->IASetInputLayout(atlas_layout_.Get());
+        context_->VSSetShader(atlas_vs_.Get(), nullptr, 0);
+        context_->PSSetShader(atlas_ps_.Get(), nullptr, 0);
+    }
 }
 
 void Renderer::set_sprite_filter(SpriteFilter filter, unsigned scale) {
@@ -874,6 +967,21 @@ bool Renderer::prepare_filtered_sprites(const Frame& frame) {
 
 bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSettings& fog,
                       float integer_texture_step, const std::function<void()>& textures_ready) {
+    using Clock = std::chrono::steady_clock;
+    const bool timed = native_.timings;
+    auto mark = timed ? Clock::now() : Clock::time_point{};
+    const auto elapsed = [&](unsigned long long& total) {
+        if (timed) {
+            const auto now = Clock::now();
+            total += static_cast<unsigned long long>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(now - mark).count());
+            mark = now;
+        }
+    };
+    // Filtering rewrites sprite UVs or walks each strip's UVs after the buffer is unmapped.
+    const bool native_input = frame.has_native();
+    if (native_input && (sprite_scale_ || integer_texture_step > 0.0f))
+        frame.materialize_vertices();
     ID3D11ShaderResourceView* empty = nullptr;
     context_->PSSetShaderResources(0, 1, &empty);
     if (sprite_scale_ && !sprite_compute_probed_)
@@ -902,8 +1010,11 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
     context_->OMSetRenderTargets(1, target.rtv.GetAddressOf(), target.depth.Get());
     context_->ClearRenderTargetView(target.rtv.Get(), kBlack);
     context_->ClearDepthStencilView(target.depth.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
-    if (frame.vertices.empty())
+    const auto vertex_count = frame.vertex_count();
+    if (!vertex_count)
         return true;
+    elapsed(native_.texture_ns);
+    const bool direct = frame.has_native();
     std::span<const Vertex> vertices = frame.vertices;
     if (!frame_sprites_.empty()) {
         filtered_vertices_ = frame.vertices;
@@ -919,15 +1030,27 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
     } else if (linear_atlas_.size()) {
         vertices = linear_atlas_.vertices(frame);
     }
-    if (!update_vertices(vertices))
+    if (direct) {
+        if (vertex_count > std::numeric_limits<UINT>::max() / sizeof(Vertex))
+            return check(E_INVALIDARG, "native vertex stream size");
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (!map_stream(vertices_, D3D11_BIND_VERTEX_BUFFER, vertex_count * sizeof(Vertex), mapped))
+            return false;
+        // WRITE_DISCARD may return write-combined memory. Emit once in final index order,
+        // including any CPU background, and use strip metadata for all later decisions.
+        frame.write_vertices({static_cast<Vertex*>(mapped.pData), vertex_count});
+        context_->Unmap(vertices_.buffer.Get(), 0);
+    } else if (!upload(vertices_, D3D11_BIND_VERTEX_BUFFER, std::as_bytes(vertices))) {
         return false;
+    }
+    elapsed(native_.upload_ns);
     const D3D11_VIEWPORT viewport{
         0, 0, static_cast<float>(target.width), static_cast<float>(target.height), 0, 1};
     context_->RSSetViewports(1, &viewport);
     context_->IASetInputLayout(input_layout_.Get());
     context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     constexpr UINT stride = sizeof(Vertex), offset = 0;
-    context_->IASetVertexBuffers(0, 1, vertices_.GetAddressOf(), &stride, &offset);
+    context_->IASetVertexBuffers(0, 1, vertices_.buffer.GetAddressOf(), &stride, &offset);
     context_->VSSetShader(geometry_vs_.Get(), nullptr, 0);
     context_->PSSetShader(geometry_ps_.Get(), nullptr, 0);
 
@@ -968,15 +1091,20 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
     context_->VSSetConstantBuffers(0, 2, buffers);
     context_->PSSetConstantBuffers(0, 2, buffers);
 
+    elapsed(native_.setup_ns);
     items_.clear();
     items_.reserve(frame.polygon_count());
     for (const auto list : {ListType::Opaque, ListType::PunchThrough, ListType::Translucent}) {
         const auto first = items_.size();
         for (const auto& p : frame.lists[static_cast<unsigned>(list)]) {
             float depth = 0;
-            if (list == ListType::Translucent)
-                for (const auto& v : std::span(frame.vertices).subspan(p.first, p.count))
-                    depth = std::max(depth, v.z);
+            if (list == ListType::Translucent) {
+                if (direct)
+                    depth = p.native_depth;
+                else
+                    for (const auto& v : std::span(frame.vertices).subspan(p.first, p.count))
+                        depth = std::max(depth, v.z);
+            }
             items_.push_back(
                 {&p, depth, list == ListType::Translucent, list == ListType::PunchThrough});
         }
@@ -985,6 +1113,10 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
                 items_.begin() + static_cast<std::ptrdiff_t>(first), items_.end(),
                 [](const DrawItem& a, const DrawItem& b) { return a.depth < b.depth; });
     }
+    elapsed(native_.sort_ns);
+    if (batch_mode_ != BatchMode::Off)
+        prepare_batches(direct ? vertex_count : vertices.size(), integer_texture_step);
+    elapsed(native_.batch_ns);
     ID3D11DepthStencilState* bound_depth = nullptr;
     ID3D11RasterizerState* bound_raster = nullptr;
     ID3D11BlendState* bound_blend = nullptr;
@@ -992,7 +1124,15 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
     ID3D11SamplerState* bound_sampler = nullptr;
     DrawConstants last_draw{};
     bool first_draw = true;
-    for (const auto& item : items_) {
+    auto next = batch_.runs.begin();
+    if (batch_stats_) {
+        ++frames_;
+        strips_ += items_.size();
+    }
+    for (std::size_t i = 0; i < items_.size();) {
+        const auto& item = items_[i];
+        const auto* run = next != batch_.runs.end() && next->begin == i ? &*next++ : nullptr;
+        i = run ? run->end : i + 1;
         const auto& p = *item.polygon;
         const bool write_depth = !item.translucent && (p.isp & (1u << 26)) == 0;
         auto* depth = depth_states_[(p.isp >> 29) | (write_depth ? 8u : 0u)].Get();
@@ -1051,6 +1191,8 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
         draw.clip[3] = p.clip_y1;
         draw.alpha_ref = alpha_ref;
         draw.sprite_tile = binding.tile;
+        if (run && run->per_vertex_tile)
+            draw.sprite_tile[0] = draw.sprite_tile[1] = 0.0f;
         if (binding.gpu_palette) {
             const auto fmt = static_cast<PixelFormat>((p.tcw >> 27) & 7u);
             draw.mode |= (tsp_filter_mode(p.tsp) ? 2u : 1u) << 13;
@@ -1088,7 +1230,24 @@ bool Renderer::render(Target& target, Frame& frame, float alpha_ref, const FogSe
             last_draw = draw;
         }
         first_draw = false;
-        context_->Draw(p.count, p.first);
+        if (run)
+            context_->DrawIndexed(run->count, run->start, 0);
+        else
+            context_->Draw(p.count, p.first);
+        if (batch_stats_) {
+            ++draws_;
+            if (run && run->per_vertex_tile)
+                ++atlas_runs_;
+        }
+    }
+    elapsed(native_.submit_ns);
+    if (timed)
+        ++native_.frames;
+    if (direct) {
+        ++native_.direct;
+        native_.vertices += vertex_count;
+    } else if (native_input) {
+        ++native_.fallback;
     }
     return true;
 }

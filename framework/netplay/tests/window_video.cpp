@@ -3,6 +3,7 @@
 #include <cstring>
 
 #include "doctest.h"
+#include "video/ninja_batch.h"
 
 namespace dream::netplay {
 namespace {
@@ -187,6 +188,35 @@ TEST_CASE_FIXTURE(VideoTest, "LAN video replaces a preview when real inputs chan
     video.publish(false, queue);
     expect(20);
 }
+
+#ifdef DREAM_NINJA_LIVE
+TEST_CASE_FIXTURE(VideoTest,
+                  "LAN commands follow the published picture across preview and rewind") {
+    const auto put = [&](int frame, bool preview) {
+        video.begin(frame, preview);
+        VideoRender job;
+        job.ninja = std::make_shared<boot::NinjaBatch>();
+        std::weak_ptr<const boot::NinjaBatch> owner = job.ninja;
+        video.stage(std::move(job));
+        return owner;
+    };
+    const auto original = put(4, false);
+    const auto speculative = put(5, true);
+    video.publish(true, queue);
+    CHECK(original.expired());
+    CHECK_FALSE(speculative.expired());
+    REQUIRE(queue.take_or_timeout(work, 0) == VideoQueue::TakeStatus::Work);
+    CHECK(std::get<VideoRender>(work).ninja.get() == speculative.lock().get());
+    const auto corrected = put(5, false);
+    const auto future = put(6, true);
+    video.begin(5, false);
+    CHECK(corrected.expired());
+    CHECK(future.expired());
+    CHECK_FALSE(speculative.expired());
+    work = boot::VideoState{};
+    CHECK(speculative.expired());
+}
+#endif
 
 TEST_CASE_FIXTURE(VideoTest, "LAN video drops a blocked preview and superseded corrections") {
     stage(4, false, 10);

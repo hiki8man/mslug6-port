@@ -1,4 +1,10 @@
+#include <bit>
+#include <cfenv>
 #include <cstring>
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#include <immintrin.h>
+#endif
 
 #include "dream/runtime/fenv.h"
 #include "dream/runtime/sh4/ops.h"
@@ -65,6 +71,86 @@ TEST_CASE("current() reads back what apply() set") {
     reset_host();
 }
 
+TEST_CASE("an unchanged FPSCR still repairs a foreign host mode") {
+    using namespace dream;
+    sh4::Ctx ctx{};
+    sh4::write_fpscr(ctx, 0);
+    const auto changed = std::fesetround(FE_UPWARD);
+    sh4::write_fpscr(ctx, 0);
+    const auto restored = std::fegetround();
+    fenv::reset_host();
+    CHECK(changed == 0);
+    CHECK(restored == FE_TONEAREST);
+}
+
+TEST_CASE("identical host modes still allow SH4 floating-point bank changes") {
+    using namespace dream;
+    sh4::Ctx ctx{};
+    ctx.fr[0] = 1.0f;
+    ctx.xf[0] = 2.0f;
+    sh4::write_fpscr(ctx, fenv::kKatanaDefaultFpscr);
+    const auto bank = ctx.fpscr | sh4::FPSCR_FR;
+    sh4::write_fpscr(ctx, bank);
+    CHECK(ctx.fr[0] == 2.0f);
+    CHECK(ctx.xf[0] == 1.0f);
+    sh4::write_fpscr(ctx, bank);
+    CHECK(ctx.fr[0] == 2.0f);
+    sh4::write_fpscr(ctx, fenv::kKatanaDefaultFpscr);
+    fenv::reset_host();
+    CHECK(ctx.fr[0] == 1.0f);
+    CHECK(ctx.xf[0] == 2.0f);
+}
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+TEST_CASE("apply repairs independent MXCSR changes on the calling thread") {
+    using namespace dream::fenv;
+    for (auto mode : {Mode{Rounding::Nearest, false}, Mode{Rounding::TowardZero, true}}) {
+        for (unsigned bit : {1u << 6, 1u << 15, 1u << 13, 1u << 14}) {
+            apply(mode);
+            const unsigned before = _mm_getcsr();
+            _mm_setcsr(before ^ bit);
+            apply(mode);
+            const unsigned after = _mm_getcsr();
+            reset_host();
+            CHECK((after & bit) == (before & bit));
+        }
+    }
+}
+
+#if !defined(_MSC_VER) || defined(_M_IX86)
+namespace {
+unsigned short read_x87_control() {
+    unsigned short control;
+#if defined(_MSC_VER)
+    __asm { fnstcw control }
+#else
+    asm volatile("fnstcw %0" : "=m"(control));
+#endif
+    return control;
+}
+
+void write_x87_control(unsigned short control) {
+#if defined(_MSC_VER)
+    __asm { fldcw control }
+#else
+    asm volatile("fldcw %0" : : "m"(control));
+#endif
+}
+}  // namespace
+
+TEST_CASE("apply repairs independent x87 rounding changes") {
+    using namespace dream::fenv;
+    reset_host();
+    const auto original = read_x87_control();
+    write_x87_control(static_cast<unsigned short>(original | (3u << 10)));
+    apply(Mode{Rounding::Nearest, false});
+    const auto restored = read_x87_control();
+    write_x87_control(original);
+    CHECK((restored & (3u << 10)) == 0);
+}
+#endif
+#endif
+
 TEST_CASE("SH4 FMAC keeps cancellation bits and rounds a near tie only once") {
     using namespace dream::fenv;
     using dream::sh4::fmac;
@@ -83,4 +169,43 @@ TEST_CASE("SH4 FMAC keeps cancellation bits and rounds a near tie only once") {
     CHECK(low == 0x3f801000u);
     CHECK(negative == 0xbf801001u);
     CHECK(truncate == 0x3f801000u);
+}
+
+TEST_CASE("SH4 FMAC rounds once under both guest rounding modes") {
+    using namespace dream::fenv;
+    using dream::sh4::fmac;
+    volatile float x = std::bit_cast<float>(0x3a1d10ddu);
+    volatile float y = std::bit_cast<float>(0xb9365766u);
+    volatile float z = std::bit_cast<float>(0x2dad9721u);
+    apply(Mode{Rounding::Nearest, true});
+    const auto nearest = bits(fmac(x, y, z));
+    apply(Mode{Rounding::TowardZero, true});
+    const auto truncate = bits(fmac(x, y, z));
+    reset_host();
+    CHECK(nearest == 0xb3dfb45fu);
+    CHECK(truncate == 0xb3dfb45fu);
+}
+
+TEST_CASE("SH4 FMAC observes FPSCR.DN for both operands and results") {
+    using namespace dream::fenv;
+    using dream::sh4::fmac;
+    volatile float tiny = std::bit_cast<float>(0x00400000u);
+    volatile float normal = 0x1p-126f;
+    for (auto rounding : {Rounding::Nearest, Rounding::TowardZero}) {
+        apply(Mode{rounding, false});
+        const auto input = bits(fmac(tiny, 0x1p126f, 1.0f));
+        const auto addend = bits(fmac(normal, 1.0f, tiny));
+        const auto result = bits(fmac(normal, 0.5f, 0.0f));
+        apply(Mode{rounding, true});
+        const auto flushed_input = bits(fmac(tiny, 0x1p126f, 1.0f));
+        const auto flushed_addend = bits(fmac(normal, 1.0f, tiny));
+        const auto flushed_result = bits(fmac(normal, 0.5f, 0.0f));
+        reset_host();
+        CHECK(input == 0x3fc00000u);
+        CHECK(addend == 0x00c00000u);
+        CHECK(result == 0x00400000u);
+        CHECK(flushed_input == 0x3f800000u);
+        CHECK(flushed_addend == 0x00800000u);
+        CHECK(flushed_result == 0u);
+    }
 }

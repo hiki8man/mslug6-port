@@ -8,6 +8,7 @@
 #include "dream/runtime/system.h"
 
 #include "boot/boot_diagnostics.h"
+#include "machine/control.h"
 
 #ifdef DREAM_DEV_INTERPRETER
 #include "dream/runtime/devinterp/replay.h"
@@ -16,12 +17,6 @@
 namespace dream::boot {
 
 struct BootOptions;
-
-struct StopRun {
-    const char* why;
-};
-
-struct SoftReset {};
 
 struct BootDebug {
     std::FILE* hash_file = nullptr;

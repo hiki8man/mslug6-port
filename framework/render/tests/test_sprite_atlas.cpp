@@ -94,6 +94,28 @@ TEST_CASE("sprite atlas: texture selectors keep unrelated standalone uploads eli
     check({hook, [](const TextureInfo& t) { return t.indexed(); }}, false, true, false);
 }
 
+TEST_CASE("sprite atlas: mixed filtering always keeps a shared palette binding in RGBA") {
+    SpriteAtlas atlas;
+    for (const u32 mode : {1u, 2u, 3u}) {
+        for (const bool filtered_first : {false, true}) {
+            Frame frame;
+            const auto first = add_draw(frame, kPal4, filtered_first ? mode << 13 : 0);
+            add_draw(frame, kPal4, filtered_first ? 0 : mode << 13);
+            atlas.prepare(frame, {}, Palette{}, {});
+            REQUIRE(atlas.entries().size() == 1u);
+            CHECK_FALSE(atlas.entries().at(SpriteAtlas::key(first)).use_gpu_palette());
+        }
+    }
+    // The following frame only uses point sampling. A previous filter must
+    // neither pin it to RGBA nor select the RGBA cache entry as an index image.
+    Frame frame;
+    const auto point = add_draw(frame, kPal4, 0);
+    atlas.prepare(frame, {}, Palette{}, {});
+    const auto& entry = atlas.entries().at(SpriteAtlas::key(point));
+    CHECK(entry.use_gpu_palette());
+    CHECK(entry.cache_key() != gpu_palette_cache_key(point.tcw, point.tsp, 0));
+}
+
 TEST_CASE("sprite atlas: callbacks touch only selected slots and clean slots remain reusable") {
     Frame frame;
     const auto selected = add_draw(frame, kPal4);

@@ -15,6 +15,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -41,11 +42,16 @@ struct Vertex {
     std::uint32_t offset = 0;  // offset (specular) colour, 0 when the polygon has none
 };
 
+inline bool texture_repeats(float u, float v) noexcept {
+    constexpr float slack = 1.f / 64;
+    return u < -slack || u > 1.f + slack || v < -slack || v > 1.f + slack;
+}
+
 // One triangle strip, with the raw hardware words that describe how to draw it. The backend
 // decodes those words itself; keeping them raw here means this layer does not have to model
 // blending, depth or texture state, and cannot get them subtly wrong.
 struct Polygon {
-    std::uint32_t first = 0;  // index into Frame::vertices
+    std::uint32_t first = 0;  // absolute index, including any borrowed prefix
     std::uint32_t count = 0;  // vertices in the strip (>= 3), a triangle strip
     std::uint32_t pcw = 0;    // parameter control word
     std::uint32_t isp = 0;    // ISP/TSP instruction word: depth, culling
@@ -58,6 +64,32 @@ struct Polygon {
     // draws only inside it, mode 3 only outside; 0 ignores it.
     std::uint16_t clip_x0 = 0, clip_y0 = 0, clip_x1 = 0, clip_y1 = 0;
     std::uint32_t sprite_group = 0;  // Optional game-provided display-only metadata.
+    float native_depth = 0;          // Same maximum reciprocal depth as the TA translucency sort.
+    bool native_tiles = false;
+};
+
+// One immutable strip owned by the calling render job. A native record omits
+// the packet control word. A raw run includes it (one 32-byte packet per vertex).
+struct VertexRun {
+    using Record = std::array<std::uint32_t, 7>;
+    const Record* records = nullptr;
+    const std::uint32_t* packets = nullptr;
+    std::uint32_t count = 0, pcw = 0;
+
+    const std::uint32_t* words(std::size_t i) const noexcept {
+        return records ? records[i].data() : packets + i * 8 + 1;
+    }
+    template <class Emit>
+    void visit(Emit&& emit) const {
+        const bool textured = pcw & 8;
+        const bool offset = textured && (pcw & 4);
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto* p = words(i);
+            emit(Vertex{std::bit_cast<float>(p[0]), std::bit_cast<float>(p[1]),
+                        std::bit_cast<float>(p[2]), textured ? std::bit_cast<float>(p[3]) : 0.f,
+                        textured ? std::bit_cast<float>(p[4]) : 0.f, p[5], offset ? p[6] : 0u});
+        }
+    }
 };
 
 // A modifier volume triangle (shadows and volume effects). These are not strips: each is three
@@ -71,6 +103,10 @@ struct SpriteLayout;
 
 // Everything one render needs.
 struct Frame {
+    // Only live submissions have a borrowed prefix. The ordinary vertex
+    // vector holds the tail (e.g. a background) until a CPU consumer needs it.
+    std::vector<VertexRun> runs;
+    std::size_t borrowed = 0;
     std::vector<Vertex> vertices;
     std::array<std::vector<Polygon>, kListCount> lists;
     std::vector<ModifierTriangle> modifiers;
@@ -85,6 +121,19 @@ struct Frame {
     std::uint32_t texture_stride = 0;
 
     void clear();
+    bool has_native() const noexcept { return borrowed != 0; }
+    std::size_t vertex_count() const noexcept { return borrowed + vertices.size(); }
+    void release_runs() noexcept {
+        runs.clear();
+        borrowed = 0;
+    }
+    template <class Emit>
+    void for_each_vertex(Emit&& emit) const {
+        for (const auto& run : runs) run.visit(emit);
+        for (const auto& vertex : vertices) emit(vertex);
+    }
+    void write_vertices(std::span<Vertex> dest) const noexcept;
+    void materialize_vertices();
     std::size_t polygon_count() const noexcept;
 };
 

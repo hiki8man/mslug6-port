@@ -14,6 +14,10 @@ except ImportError:  # Python 3.8–3.10 on the developer machine
 from awtool.cartridge import load_cartridge, validate_id
 
 
+_SUBMISSIONS = {"ta": "TA", "kamui": "Kamui", "ninja": "Ninja"}
+_BATCHING = {"off": "Off", "strict": "Strict", "atlas": "Atlas"}
+
+
 def _write(path: Path, contents: str):
     if not path.exists() or path.read_bytes() != contents.encode("utf-8"):
         path.write_bytes(contents.encode("utf-8"))
@@ -27,8 +31,36 @@ def boot_table(boot: dict) -> str:
     return f'[boot]\ntitle = {_cpp(boot["title"])}\nentry = {boot["entry"]:#010x}\n'
 
 
+def _guest_config(text: str, data: dict) -> str:
+    """Keep a standalone [render] table out of MemorySlot's bytewise config identity."""
+    if "render" not in data:
+        return text
+    guest = {key: value for key, value in data.items() if key != "render"}
+    lines = text.splitlines(keepends=True)
+    for start, line in enumerate(lines):
+        if not line.lstrip().startswith("["):
+            continue
+        try:
+            if tomllib.loads(line) != {"render": {}}:
+                continue
+            end = start + 1
+            while end < len(lines) and not lines[end].lstrip().startswith("["):
+                end += 1
+            # Keep the separator before the next table. For an appended section
+            # remove the single blank line used to separate it from the old file.
+            if end == len(lines) and start and not lines[start - 1].strip():
+                start -= 1
+            candidate = "".join(lines[:start] + lines[end:])
+            # An apparent header can also be text inside a multiline string.
+            if tomllib.loads(candidate) == guest:
+                return candidate
+        except tomllib.TOMLDecodeError:
+            continue
+    return text
+
+
 def _check_boot_image(binary: dict, size: int) -> None:
-    # Match boot_machine.cpp: one contiguous 16 MiB RAM mirror, with the
+    # Match framework/machine/machine.cpp: one contiguous 16 MiB RAM mirror, with the
     # entry pointing to a complete instruction in the loaded image.
     for field in ("entry", "load_address", "link_address"):
         addr = binary[field]
@@ -50,6 +82,17 @@ def read_config(directory: Path, cart: dict) -> tuple[str, dict]:
         raise ValueError("[boot] belongs in cartridge.toml, not game.toml")
     if not isinstance(data.get("game"), dict):
         raise ValueError("game.toml requires a [game] table")
+    text = _guest_config(text, data)
+    render = data.setdefault("render", {})
+    if not isinstance(render, dict):
+        raise ValueError("game.toml: render must be a table")
+    for key in render:
+        if key not in ("submission", "batching"):
+            raise ValueError(f"game.toml: unknown render.{key}")
+    for key, choices, default in (("submission", _SUBMISSIONS, "ta"), ("batching", _BATCHING, "off")):
+        value = render.setdefault(key, default)
+        if not isinstance(value, str) or value not in choices:
+            raise ValueError(f"game.toml: render.{key} must be one of {', '.join(choices)}")
     game = data["game"]
     name = game.get("id")
     validate_id(name)
@@ -90,6 +133,8 @@ def read_config(directory: Path, cart: dict) -> tuple[str, dict]:
 def configure(root: Path, out: Path):
     cart = load_cartridge(root / "game/cartridge.toml")
     config, data = read_config(root / "game", cart)
+    submission = data["render"]["submission"]
+    batching = data["render"]["batching"]
     game = data["game"]
     name = game["id"]
     title = game["title"]
@@ -121,6 +166,7 @@ def configure(root: Path, out: Path):
     out.mkdir(parents=True, exist_ok=True)
     _write(out / "project.cmake", f"""set(AW_GAME_ID "{name}")
 set(AW_GAME_EXE "{exe}")
+set(AW_RENDER_SUBMISSION "{submission}")
 set(AW_PAYLOAD_SIZE {cart['payload_size']})
 set(AW_SYMBOLS "{symbols}")
 set(AW_RELOC_UNITS "{';'.join(units)}")
@@ -162,6 +208,9 @@ inline constexpr boot::GameProfile kProfile{{
     .patches = {{}},
     .cartridge = &kCartridge,
     .embedded_config = kConfig,
+#ifdef DREAM_WITH_RENDERER
+    .render = {{render::Submission::{_SUBMISSIONS[submission]}, render::BatchMode::{_BATCHING[batching]}}},
+#endif
 }};
 }}  // namespace dream::project
 """)

@@ -26,12 +26,18 @@ public:
         TextureInfo info;
         bool valid = false;
         bool tiled = false;
+        bool filtered = false;
         bool needs_transform = false;
         std::size_t page = 0;
         std::uint64_t hash = 0;
         // Pixel origin, inverse page side, tile side. Zero for standalone textures.
         std::array<float, 4> tile{};
         bool packed() const noexcept { return tile[3] != 0; }
+        // Shader palette interpolation can round differently from hardware
+        // filtering of decoded RGBA. A frame binding is shared by all samplers.
+        bool use_gpu_palette() const noexcept {
+            return valid && !filtered && is_gpu_palette_eligible(info, needs_transform);
+        }
         // TEXT_CONTROL is constant within a frame, but a persistent texture
         // can be reused with a different pitch next frame. Vulkan uses bit 6
         // for its sampler's tiling mode.

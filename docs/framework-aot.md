@@ -48,9 +48,9 @@ requires replacing the DLL. With external AOT, developers can
 
 **Only install cores from a trusted source.** Despite its extension,
 `data/core.aot` is a Windows dynamic library that runs native code.
-The only compatibility check between the game and a replacement core is
-the game ID. The loader does not require matching build versions, program
-CRCs or a specific core digest. You are responsible for compatibility.
+Offline play checks the replacement core's game ID. The loader does not
+require matching build versions, program CRCs or a specific core digest.
+You are responsible for compatibility.
 Windows must still be able to load the module and its dependencies, and
 the core must contain intact program data.
 
@@ -60,8 +60,10 @@ the core must contain intact program data.
 3. Restart the game and repeat the affected sequence. If the update fails,
    close the game and restore the backup.
 
-The normal cartridge and [netplay checks](netplay.md) still apply. For
-online play, use the same translation update on both peers, each built
+The normal cartridge and [netplay checks](netplay.md#compatibility-checks)
+still apply. For online play the core must export `aw_core_execution_version` and
+report the same SH-4 math and timing revisions as its host. An older core without that
+export can still run offline. Use the same translation update on both peers, each built
 for its own architecture. Passing the handshake alone does not establish
 that two different translations behave identically.
 

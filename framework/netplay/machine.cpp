@@ -9,17 +9,15 @@
 #include <utility>
 
 #include "dream/runtime/fenv.h"
+#include "dream/runtime/pvr/draw_trace.h"
 #include "dream/runtime/sh4/dispatch_slice.h"
 
-#include "boot/boot.h"
-#include "boot/boot_debug.h"
-#include "boot/boot_machine.h"
-#ifdef DREAM_RUNTIME_INTERPRETER
-#include "boot/fallback_report.h"
-#endif
-#include "boot/guest_run.h"
-#include "boot/memory_slot.h"
-#include "boot/miss_log.h"
+#include "session/game_profile.h"
+#include "machine/control.h"
+#include "machine/machine.h"
+#include "session/execution.h"
+#include "machine/guest_run.h"
+#include "machine/memory_slot.h"
 #include "netplay/session_profile.h"
 #include <windows.h>
 #if defined(_M_IX86) && !defined(AW_AOT_DISPATCH_SLICE)
@@ -48,48 +46,15 @@ void switch_fiber(void* target) {
 #endif
 }  // namespace
 
-SessionProfile::SessionProfile(const char* executable, const boot::GameProfile& g,
-                               const std::string& config, Adapter adapter)
-    : game(g), patches(g.patches, g.texture_transform_filter), crop_enabled(adapter.crop_enabled) {
-    boot::BootOptions options;
-    options.config = config;
-    const auto result = boot::load_boot_profile(executable, game, options, profile);
-    if (result == boot::ParseResult::ExitOk) {
-        cancelled = true;
-        return;
-    }
-    if (result != boot::ParseResult::Ok)
-        throw std::runtime_error("could not load game profile");
-    verify_session_data(game, profile.config, adapter.compatibility, adapter.enabled_patches,
-                        profile.cartridge.get());
-    // The window may read local controls and presentation preferences. The
-    // simulated board never inherits personal NVRAM or local patch options.
-    profile.config.atomiswave->flash_path.reset();
-    // The LAN allowlist is independent of offline defaults, including new patches.
-    PatchSettings settings;
-    const auto enabled = adapter.enabled_patches;
-    for (const auto& entry : patches.menu_entries()) {
-        if (entry.option.kind == MenuOption::Kind::Bool)
-            settings[entry.key] = entry.page != PatchPage::Cheats &&
-                                  std::ranges::find(enabled, entry.key) != enabled.end();
-        else
-            settings[entry.key] = std::int64_t{0};
-    }
-    std::string error;
-    if (!patches.configure(settings, {game.id, true, false, false}, error))
-        throw std::runtime_error(error);
-}
-
 struct Machine::Impl {
+    session::Execution execution;
+    const std::uint32_t sdk_modules;
     const boot::GameProfile& game;
     const boot::BootProfile& profile;
     boot::Patches& patches;
     std::unique_ptr<aw::Machine> board;
     boot::BootMachine machine;
-#ifdef DREAM_RUNTIME_INTERPRETER
-    boot::FallbackReport fallback;
-#endif
-    std::optional<boot::TranslationMissLog> misses;
+    std::optional<session::TranslationWatch> translations;
     boot::GuestRun guest;
     boot::BootOptions options;
     decltype(machine.replayed) input_log;
@@ -119,7 +84,7 @@ struct Machine::Impl {
     std::exception_ptr boot_error;
 
     explicit Impl(SessionProfile& session)
-        : game(session.game), profile(session.profile), patches(session.patches) {}
+        : sdk_modules(session.sdk_modules), game(session.game), profile(session.profile), patches(session.patches) {}
     ~Impl() {
 #ifdef AW_AOT_DISPATCH_SLICE
         if (slice.ready)
@@ -279,19 +244,18 @@ void Machine::start(const Boot& args, std::span<const BootInput> prefix,
     p.options.rtc_seed = args.rtc;
     p.options.replay_input = args.replay;
     const auto& cfg = p.profile.config;
-    if (p.game.set_native)
-        p.game.set_native(true);
-    if (!p.machine.init(p.options, p.profile, p.patches, p.game, p.board, std::nullopt, 0))
+    if (const auto* skip = std::getenv("DREAM_SPIN_SKIP"))
+        p.options.spin_skip = std::string_view(skip) != "0";
+    if (!p.execution.start(p.machine, p.options, p.profile, p.patches, p.game, p.board,
+                           std::nullopt, 0, p.sdk_modules))
         throw std::runtime_error("board initialization failed");
-#ifdef DREAM_RUNTIME_INTERPRETER
-    p.fallback.attach(p.machine.sys, p.profile, p.machine.bytes, true);
-#endif
-    p.misses.emplace(p.machine.sys, p.profile, p.machine.bytes);
-    const auto* skip = std::getenv("DREAM_SPIN_SKIP");
-    p.machine.sys.memory.spin_skip = skip ? std::string_view(skip) != "0" : p.options.spin_skip;
+    p.translations.emplace(p.machine, p.profile, true);
     if (p.adapter.set_rules)
         p.adapter.set_rules(args.rules);
     p.input_log = std::move(p.machine.replayed);
+    // Offline tapes may sample more than one list per Out. A peer always
+    // uses the single latched value installed by bind(), including replay.
+    p.machine.maple.before_condition_read = {};
     if (!prefix.empty())
         p.input_log.assign(prefix.begin(), prefix.end());
     p.entry = cfg.entry;
@@ -339,6 +303,8 @@ OutputSink* Machine::sink() const {
     return impl_->sink;
 }
 Output Machine::advance(int frame, Inputs keys, bool preview) {
+    if (auto* trace = pvr::DrawTrace::current())
+        trace->event(pvr::DrawTrace::Step, {static_cast<unsigned>(frame), preview ? 1u : 0u});
     // The receiving side never reinterprets the sender's directions.
     constexpr auto lr = maple::kLeft | maple::kRight;
     constexpr auto ud = maple::kUp | maple::kDown;
@@ -387,6 +353,8 @@ void Machine::restore(Checkpoint::Image devices, Checkpoint::Scope scope) {
 
 void Machine::restore_reused(int frame, Inputs keys, const ReusedStep& step) {
     restore(step.devices);
+    if (auto* trace = pvr::DrawTrace::current())
+        trace->event(pvr::DrawTrace::Step, {static_cast<unsigned>(frame), 2});
     auto& p = *impl_;
     p.latched = p.first + static_cast<std::uint64_t>(frame);
     p.input = keys;

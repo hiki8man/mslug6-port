@@ -130,6 +130,36 @@ TEST_CASE("disconnect keeps only the confirmed branch") {
     CHECK_THROWS_AS(h.abandon_after(1), std::logic_error);
 }
 
+TEST_CASE("automatic and serial fingerprints preserve the original peer checksum") {
+    mem::DcMemory m;
+    m.ram()[0] = 0x51;
+    m.ram()[15] = 0xeb;
+    m.ram()[mem::DcMemory::kRamSize - 1] = 0x81;
+    m.vram()[16] = 0x7d;
+    m.vram()[mem::DcMemory::kVramSize - 1] = 0x17;
+    m.aram()[31] = 0xbc;
+    m.aram()[mem::DcMemory::kAramSize - 1] = 0xc3;
+
+    // Two distinct device pages, one full block and a 31-byte tail.
+    auto devices = std::make_shared<Checkpoint::Buffer>(2 * 16384 + 63);
+    for (std::size_t i = 0; i < devices->size(); ++i)
+        (*devices)[i] = static_cast<std::uint8_t>(i + (i >> 8));
+
+    // Pin the pre-parallel wire value independently of both implementations.
+    constexpr std::uint64_t expected = 0xfcdbbd8df35c2ff5ull;
+    History automatic(m);
+    History serial(m, {}, FingerprintMode::Serial);
+    automatic.reset(59, devices);
+    serial.reset(59, devices);
+    CHECK(serial.fingerprint() == expected);
+    CHECK(automatic.fingerprint() == expected);
+    // An untracked change with the same ticket must still be detected.
+    m.ram()[15] ^= 0x80;
+    CHECK(automatic.fingerprint() != expected);
+    m.ram()[15] ^= 0x80;
+    CHECK(automatic.fingerprint() == expected);
+}
+
 TEST_CASE("a state fingerprint covers the live banks and saved devices, independent of history") {
     mem::DcMemory m;
     History h(m);

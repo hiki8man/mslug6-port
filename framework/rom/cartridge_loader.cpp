@@ -9,6 +9,7 @@
 
 #include "dream/runtime/i18n.h"
 
+#include "aw/chip_storage.h"
 #include "host/paths.h"
 #include "rom/chip_data.h"
 #include "rom/rom_setup.h"
@@ -144,6 +145,21 @@ Result loose(const fs::path& dir, const Cartridge& cart, std::string& error,
     std::vector<ChipData> chips;
     for (std::size_t i = 0; i < files.size(); ++i) {
         const auto& spec = cart.chips[i];
+        // Root imports must remain movable after the whole set passes validation.
+        if (!move_to) {
+            mz_ulong crc = MZ_CRC32_INIT;
+            auto mapped = aw::detail::map_chip(files[i], spec, [&](auto bytes) {
+                crc = mz_crc32(crc, bytes.data(), bytes.size());
+            });
+            if (mapped) {
+                if (crc != spec.expected_crc) {
+                    error = i18n::format("rom.err_extract_fail", {spec.filename});
+                    return {};
+                }
+                chips.push_back({std::move(mapped), 0});
+                continue;
+            }
+        }
         std::ifstream in(files[i], std::ios::binary | std::ios::ate);
         if (!in || in.tellg() != spec.size) {
             error = i18n::format(

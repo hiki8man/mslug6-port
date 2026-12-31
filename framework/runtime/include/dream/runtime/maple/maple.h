@@ -191,7 +191,7 @@ public:
     // Registers
     std::uint32_t mdstar = 0, mdtsel = 0, mden = 0, mdst = 0, msys = 0x3A980000, mshtcl = 0,
                   mdapro = 0x00007F00, mmsel = 1;
-    // Optional host hook invoked at most once per DMA list right before handling kGetCondition.
+    // Optional host hook runs once before the first valid controller GetCondition in each DMA list.
     std::function<void()> before_condition_read;
     // Diagnostics
     std::uint64_t transfers = 0, frames = 0, no_device = 0;

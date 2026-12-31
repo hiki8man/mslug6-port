@@ -14,6 +14,7 @@
 #include "dream/translator/analysis/constprop.h"
 #include "dream/translator/analysis/switch.h"
 #include "dream/translator/sh4/decoder.h"
+#include "dream/translator/sh4/timing.h"
 
 namespace dream::translator {
 
@@ -368,6 +369,18 @@ public:
         for (auto pc : call_returns_) add(pc);
     }
 
+#ifdef DREAM_RUNTIME_INTERPRETER
+    void collect_timing_cuts(std::ostringstream& cuts) const {
+        for (auto start : blocks_) {
+            if (!ends_in_transfer_.at(start) && block_end_.at(start) > start)
+                cuts << "    {" << hexu(block_end_.at(start) - 2) << ", &" << spec_.name << "},\n";
+        }
+        for (auto slot : slot_labels_)
+            if (!blocks_.count(slot))
+                cuts << "    {" << hexu(slot) << ", &" << spec_.name << "},\n";
+    }
+#endif
+
 private:
     void emit_blocks(std::ostringstream& out, bool resumable) {
         for (auto it = blocks_.begin(); it != blocks_.end(); ++it) {
@@ -377,7 +390,8 @@ private:
             if (resumable || jump_targets_.count(start))
                 out << label(start) << ":\n";
             std::uint32_t pc = start;
-            pending_cycles_ = 0;
+            pending_.clear();
+            prior_mode_write_ = {};
             mode_ = block_mode_.at(start);
 #ifdef DREAM_DEV_INTERPRETER
             out << "    if (m.observer) m.observer->code(" << hexu(start) << ", " << hexu(stop)
@@ -656,18 +670,22 @@ public:
                     case Op::BSRF: {
                         std::uint32_t k;
                         call = constant_in_register(b, pc, i.m, k, true);
-                        t = pc + 4 + k;
+                        if (call)
+                            t = pc + 4 + k;
                         break;
                     }
                     default:
                         break;
                 }
+                m = after_slot(m, b, pc, i);
                 if (call) {
                     t = normalise(t);
                     if (known_.count(t) && t != spec_.entry)
                         out.push_back({t, m});
                 }
                 m = transfer(m, b, pc, i);
+                if (sh4::has_delay_slot(i.op))
+                    pc += 2;
             }
         }
     }
@@ -739,6 +757,12 @@ private:
         }
     }
 
+    // The target address is latched by the branch. FPSCR reaches the target after the
+    // slot, and only then can the callee's exit summary change it again.
+    FpMode after_slot(FpMode m, std::uint32_t b, std::uint32_t pc, const Instr& ins) const {
+        return sh4::has_delay_slot(ins.op) ? transfer(m, b, pc + 2, at(pc + 2)) : m;
+    }
+
     FpMode transfer(FpMode m, std::uint32_t block_start, std::uint32_t pc, const Instr& i) const {
         switch (i.op) {
             case Op::FSCHG:
@@ -762,10 +786,11 @@ private:
                 const std::uint32_t t = sh4::pcrel_target(i, pc);
                 return call_effect(m, t, true);
             }
+            case Op::BSRF:
             case Op::JSR: {
                 std::uint32_t t;
-                if (constant_in_register(block_start, pc, i.m, t))
-                    return call_effect(m, t, true);
+                if (constant_in_register(block_start, pc, i.m, t, true))
+                    return call_effect(m, normalise(i.op == Op::BSRF ? pc + 4 + t : t), true);
                 return m;  // unknown target: assume the callee preserves the mode
             }
             default:
@@ -857,7 +882,12 @@ private:
             if (!blocks_.count(b))
                 continue;
             FpMode m = block_mode_[b];
-            for (std::uint32_t pc = b; pc < block_end_[b]; pc += 2) m = transfer(m, b, pc, at(pc));
+            for (std::uint32_t pc = b; pc < block_end_[b]; pc += 2) {
+                const auto ins = at(pc);
+                m = transfer(after_slot(m, b, pc, ins), b, pc, ins);
+                if (sh4::has_delay_slot(ins.op))
+                    pc += 2;
+            }
             // Exits: returns, and tail jumps to other functions (their effect applies before
             // return).
             if (ends_in_transfer_[b]) {
@@ -917,11 +947,42 @@ private:
         summary_ = have_exit ? exit_state : FpMode{kEntry, kEntry};
     }
 
-    void flush_cycles(std::ostringstream& out) {
-        if (pending_cycles_) {
-            out << "    c.cycles += " << pending_cycles_ << ";\n";
-            pending_cycles_ = 0;
-        }
+    // Schedule once during translation. A mode-dependent window with an
+    // unknown entry mode selects between constants, never a runtime decoder.
+    // Changing FPSCR ends a window before the guest writes the new mode.
+    std::string flush_cycles(std::ostringstream& out) {
+        if (pending_.empty())
+            return {};
+        struct Cost {
+            unsigned cycles;
+            unsigned taken;
+        };
+        const auto schedule = [&](bool pr, bool sz) {
+            sh4::timing::Pipeline pipe;
+            if (prior_mode_write_.valid())
+                pipe.restart_after(prior_mode_write_);
+            unsigned n = 0;
+            for (const auto& i : pending_) n += pipe.issue(i, pr, sz);
+            return Cost{n, pipe.taken_penalty()};
+        };
+        const auto choose = [](const char* bit, std::string clear, std::string set) {
+            return clear == set
+                       ? clear
+                       : "((c.fpscr & " + std::string(bit) + ") ? " + set + " : " + clear + ")";
+        };
+        const auto sized = [&](bool pr) {
+            const auto a = schedule(pr, window_mode_.sz == 1);
+            const auto b = window_mode_.sz == kUnknown ? schedule(pr, true) : a;
+            return std::pair{choose("FPSCR_SZ", std::to_string(a.cycles), std::to_string(b.cycles)),
+                             choose("FPSCR_SZ", std::to_string(a.taken), std::to_string(b.taken))};
+        };
+        const auto a = sized(window_mode_.pr == 1);
+        const auto b = window_mode_.pr == kUnknown ? sized(true) : a;
+        out << "    c.cycles += " << choose("FPSCR_PR", a.first, b.first) << ";\n";
+        pending_.clear();
+        prior_mode_write_ = {};
+        const auto penalty = choose("FPSCR_PR", a.second, b.second);
+        return penalty == "0" ? "" : "c.cycles += " + penalty + "; ";
     }
 
     // Bytes of the function's range that discovery never decoded. Some of it is legitimate: a
@@ -1025,7 +1086,15 @@ private:
             default:
                 return {};
         }
-        return "skip_ram_poll(c, m, " + R(load.m) + ", " + std::to_string(width) + "); ";
+        sh4::timing::Pipeline pipe;
+        unsigned cost = pipe.issue(load);
+        cost += pipe.issue(test);
+        cost += pipe.issue(at(pc));
+        if (sh4::has_delay_slot(branch))
+            cost += pipe.issue(at(pc + 2));
+        cost += pipe.taken_penalty();
+        return "skip_ram_poll(c, m, " + R(load.m) + ", " + std::to_string(width) + ", " +
+               std::to_string(cost) + "); ";
     }
 
     // Follow one bounded, read-only path to an unconditional back edge. Replay
@@ -1035,24 +1104,29 @@ private:
         if (at(back).op != Op::BRA || at(back + 2).op != Op::NOP || !blocks_.count(head))
             return {};
         unsigned budget = 64;
-        auto walk = [&](auto& self, std::uint32_t pc, unsigned cost,
+        auto walk = [&](auto& self, std::uint32_t pc, unsigned cost, sh4::timing::Pipeline pipe,
                         std::string body) -> std::string {
             if (pc > back || cost > 20 || !budget)
                 return {};
             --budget;
+            if (blocks_.count(pc))
+                pipe.reset();
+            const Instr ins = at(pc);
+            cost += pipe.issue(ins);
+            if (ins.op == Op::BRA)
+                cost += pipe.issue(at(pc + 2));
             if (pc == back) {
                 if (body.find("ram.read") == std::string::npos)
                     return {};
-                return "skip_verified_poll(c, m, " + std::to_string(cost + 2) +
+                return "skip_verified_poll(c, m, " + std::to_string(cost) +
                        ", [](Ctx& trial, PollReader& ram) { " + body + "return true; }); ";
             }
-            const Instr ins = at(pc);
             switch (ins.op) {
                 case Op::BRA: {
                     const auto to = sh4::pcrel_target(ins, pc);
                     if (to <= pc || !blocks_.count(to) || at(pc + 2).op != Op::NOP)
                         return {};
-                    return self(self, to, cost + 2, std::move(body));
+                    return self(self, to, cost, {}, std::move(body));
                 }
                 case Op::BT:
                 case Op::BF: {
@@ -1061,11 +1135,12 @@ private:
                     const std::string yes = "if (!trial.t) { return false; } ";
                     const std::string no = "if (trial.t) { return false; } ";
                     if (to > pc && blocks_.count(to)) {
-                        auto path = self(self, to, cost + 2, body + (bt ? yes : no));
+                        auto path =
+                            self(self, to, cost + pipe.taken_penalty(), {}, body + (bt ? yes : no));
                         if (!path.empty())
                             return path;
                     }
-                    return self(self, pc + 2, cost + 1, body + (bt ? no : yes));
+                    return self(self, pc + 2, cost, {}, body + (bt ? no : yes));
                 }
                 case Op::MOV_I:
                 case Op::MOV_L_PCREL:
@@ -1092,9 +1167,9 @@ private:
                 line.replace(pos, 2, "trial.");
             if (const auto pos = line.find("m.read"); pos != std::string::npos)
                 line.replace(pos, 1, "ram");
-            return self(self, pc + 2, cost + 1, body + line + " ");
+            return self(self, pc + 2, cost, pipe, body + line + " ");
         };
-        return walk(walk, head, 0, {});
+        return walk(walk, head, 0, {}, {});
     }
 
     std::string irq_check_if_backedge(std::uint32_t target, std::uint32_t pc) {
@@ -1110,28 +1185,36 @@ private:
         const Instr ins = at(pc);
         ++result_.instructions;
         out << "    // " << hex(pc) << ": " << sh4::format(ins, pc) << "\n";
-        const FpMode before = mode_;
-        mode_ = transfer(mode_, current_block_start(pc), pc, ins);
-        (void)before;
+        if (pending_.empty()) {
+            const auto entry = entry_mode(false);
+            window_mode_ = {resolve_bit(mode_.pr, entry.pr), resolve_bit(mode_.sz, entry.sz)};
+        }
+        pending_.push_back(ins);
+        const auto start = current_block_start(pc);
         if (sh4::has_delay_slot(ins.op)) {
+            // Lower the slot in the caller's mode. Its changes are visible to the callee.
             emit_delayed(out, pc, ins, resumable);
+            mode_ = transfer(after_slot(mode_, start, pc, ins), start, pc, ins);
             return pc + 4;
         }
+        mode_ = transfer(mode_, start, pc, ins);
         if (ins.op == Op::BT || ins.op == Op::BF) {
-            ++pending_cycles_;
-            flush_cycles(out);
+            const auto penalty = flush_cycles(out);
             const std::uint32_t t = sh4::pcrel_target(ins, pc);
             const std::string cond = ins.op == Op::BT ? "c.t" : "!c.t";
             if (in_range(t)) {
-                out << "    if (" << cond << ") { c.cycles += 1; " << irq_check_if_backedge(t, pc)
+                out << "    if (" << cond << ") { " << penalty << irq_check_if_backedge(t, pc)
                     << "goto " << label(t) << "; }\n";
             } else {
-                out << "    if (" << cond << ") { c.cycles += 1; " << call_target_expr(t)
+                out << "    if (" << cond << ") { " << penalty << call_target_expr(t)
                     << " return; }\n";
             }
             return pc + 2;
         }
-        ++pending_cycles_;
+        if (sh4::timing::ends_window(ins.op)) {
+            flush_cycles(out);
+            prior_mode_write_ = ins;
+        }
         out << "    " << lower(pc, ins) << "\n";
         return pc + 2;
     }
@@ -1150,8 +1233,8 @@ private:
                 << " (delay slot)\n";
             out << "        " << slot_code << "\n";
         };
-        pending_cycles_ += 2;
-        flush_cycles(out);
+        pending_.push_back(slot);
+        const auto penalty = flush_cycles(out);
         out << "    {\n";
         switch (ins.op) {
             case Op::BT_S:
@@ -1159,6 +1242,8 @@ private:
                 const std::uint32_t t = sh4::pcrel_target(ins, pc);
                 out << "        const bool taken = " << (ins.op == Op::BT_S ? "c.t" : "!c.t")
                     << ";\n";
+                if (!penalty.empty())
+                    out << "        if (taken) { " << penalty << "}\n";
                 emit_slot();
                 if (in_range(t)) {
                     out << "        if (taken) { " << irq_check_if_backedge(t, pc) << "goto "
@@ -1288,6 +1373,8 @@ private:
             // branch skips this copy.
             out << "    goto " << label(pc) << "_skip;\n";
             out << label(pc + 2) << ":\n";
+            pending_.push_back(slot);
+            flush_cycles(out);
             out << "    " << slot_code << "\n";
             out << label(pc) << "_skip:;\n";
         }
@@ -1405,6 +1492,16 @@ private:
         auto set_drn = [&](const std::string& v) {
             return "set_dr(c, " + std::to_string(n & ~1u) + ", " + v + ");";
         };
+        // Only register selection depends on PR here. Share the arithmetic and rounding
+        // rules with the interpreter, including when both PR paths are emitted.
+        const auto& lhs = pr ? drn : frn;
+        const auto& rhs = pr ? drm : frm;
+        auto binary = [&](const char* op) {
+            return std::string("fp::") + op + "(" + lhs + ", " + rhs + ")";
+        };
+        auto write_n = [&](const std::string& value) {
+            return pr ? set_drn(value) : frn + " = " + value + ";";
+        };
         switch (ins.op) {
             case Op::FLDI0:
                 return frn + " = 0.0f;";
@@ -1415,42 +1512,41 @@ private:
             case Op::FSTS:
                 return frn + " = u2f(c.fpul);";
             case Op::FABS:
-                return frn + " = u2f(f2u(" + frn + ") & 0x7fffffffu);";
+                return frn + " = fp::abs(" + frn + ");";
             case Op::FNEG:
-                return frn + " = u2f(f2u(" + frn + ") ^ 0x80000000u);";
+                return frn + " = fp::neg(" + frn + ");";
             case Op::FADD:
-                return pr ? set_drn(drn + " + " + drm) : frn + " += " + frm + ";";
+                return write_n(binary("add"));
             case Op::FSUB:
-                return pr ? set_drn(drn + " - " + drm) : frn + " -= " + frm + ";";
+                return write_n(binary("sub"));
             case Op::FMUL:
-                return pr ? set_drn(drn + " * " + drm) : frn + " *= " + frm + ";";
+                return write_n(binary("mul"));
             case Op::FDIV:
-                return pr ? set_drn(drn + " / " + drm) : frn + " /= " + frm + ";";
+                return write_n(binary("div"));
             case Op::FCMP_EQ:
-                return "c.t = " + (pr ? drn + " == " + drm : frn + " == " + frm) + ";";
+                return "c.t = " + binary("eq") + ";";
             case Op::FCMP_GT:
-                return "c.t = " + (pr ? drn + " > " + drm : frn + " > " + frm) + ";";
+                return "c.t = " + binary("gt") + ";";
             case Op::FMAC:
-                return frn + " = fmac(c.fr[0], " + frm + ", " + frn + ");";
+                return frn + " = fp::fmac(c.fr[0], " + frm + ", " + frn + ");";
             case Op::FLOAT:
-                return pr ? set_drn("static_cast<double>(static_cast<std::int32_t>(c.fpul))")
-                          : frn + " = static_cast<float>(static_cast<std::int32_t>(c.fpul));";
+                return write_n(pr ? "fp::from_i32<double>(c.fpul)" : "fp::from_i32<float>(c.fpul)");
             case Op::FTRC:
-                return "c.fpul = ftrc(" + (pr ? drn : frn) + ");";
+                return "c.fpul = fp::ftrc(" + lhs + ");";
             case Op::FSQRT:
-                return pr ? set_drn("std::sqrt(" + drn + ")") : frn + " = std::sqrt(" + frn + ");";
+                return write_n("fp::sqrt(" + lhs + ")");
             case Op::FSRRA:
-                return frn + " = 1.0f / std::sqrt(" + frn + ");";
+                return frn + " = fp::rsqrt(" + frn + ");";
             case Op::FCNVSD:
-                return set_drn("static_cast<double>(u2f(c.fpul))");
+                return set_drn("fp::widen(u2f(c.fpul))");
             case Op::FCNVDS:
-                return "c.fpul = f2u(static_cast<float>(" + drn + "));";
+                return "c.fpul = f2u(fp::narrow(" + drn + "));";
             case Op::FSCA:
-                return "fsca(c, " + std::to_string(n & ~1u) + ");";
+                return "fp::fsca(c, " + std::to_string(n & ~1u) + ");";
             case Op::FIPR:
-                return "fipr(c, " + std::to_string(m) + ", " + std::to_string(n) + ");";
+                return "fp::fipr(c, " + std::to_string(m) + ", " + std::to_string(n) + ");";
             case Op::FTRV:
-                return "ftrv(c, " + std::to_string(n) + ");";
+                return "fp::ftrv(c, " + std::to_string(n) + ");";
             case Op::FMOV:
                 return sz ? "fmov_pair_load(c, " + std::to_string(n) + ", fmov_pair_store(c, " +
                                 std::to_string(m) + "));"
@@ -1911,7 +2007,9 @@ private:
     std::set<std::uint32_t> slot_labels_;
     std::map<std::uint32_t, SwitchTable> switches_;
     FpMode mode_;
-    unsigned pending_cycles_ = 0;
+    FpMode window_mode_;
+    Instr prior_mode_write_;
+    std::vector<Instr> pending_;
 };
 
 }  // namespace
@@ -1948,7 +2046,8 @@ EmitResult emit_unit(const Image& image, const std::vector<FunctionSpec>& functi
         << ". Do not edit.\n"
         << "#include <cstdint>\n#include \"dream/runtime/memory.h\"\n#include "
            "\"dream/runtime/sh4/abi.h\"\n"
-        << "#include \"dream/runtime/sh4/ctx.h\"\n#include \"dream/runtime/sh4/ops.h\"\n\n";
+        << "#include \"dream/runtime/sh4/ctx.h\"\n#include \"dream/runtime/sh4/math.h\"\n"
+        << "#include \"dream/runtime/sh4/ops.h\"\n\n";
     src << "namespace dream::gen {\nusing namespace dream::sh4;\nusing dream::Memory;\n\n";
     for (const auto& f : specs) {
         hdr << "void " << f.name << "(dream::sh4::Ctx& c, dream::Memory& m);\n";
@@ -2102,14 +2201,29 @@ EmitResult emit_unit(const Image& image, const std::vector<FunctionSpec>& functi
     }
     mark("entry modes", static_cast<int>(specs.size()));
     std::map<std::uint32_t, std::uint32_t> owners;
+#ifdef DREAM_RUNTIME_INTERPRETER
+    std::ostringstream cuts;
+#endif
     for (const auto& f : specs) {
         FunctionEmitter fe(image, f, options, known, summaries, result);
         fe.set_written(&written);
         src << fe.run() << "\n";
+#ifdef DREAM_RUNTIME_INTERPRETER
+        fe.collect_timing_cuts(cuts);
+#endif
         if (!options.overlay)
             fe.collect_resume_owners(owners);
     }
     mark("emit bodies", static_cast<int>(specs.size()));
+#ifdef DREAM_RUNTIME_INTERPRETER
+    if (cuts.tellp() > 0)
+        src << "#ifdef DREAM_RUNTIME_INTERPRETER\nnamespace {\nconstexpr TimingCut kCuts[] = {\n"
+            << cuts.str()
+            << "};\nstruct CutRegistrar {\n"
+               "    CutRegistrar() { register_timing_cuts(kCuts, sizeof kCuts / sizeof kCuts[0]); "
+               "}\n"
+               "} cut_registrar;\n}  // namespace\n#endif\n";
+#endif
     // Keep this with the last body so the unit splitter emits it just once.
     // Exact entries, normal ranges and signature-selected overlays take priority.
     bool has_routes = false;

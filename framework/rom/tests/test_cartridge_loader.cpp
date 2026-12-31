@@ -90,6 +90,37 @@ struct TestCartridge {
     }
 };
 
+TEST_CASE("portable: large loose chips keep their full CRC and board-visible range") {
+    TestCartridge t;
+    t.tail.resize(0x40002, 0xAA);
+    auto& spec = t.chips[1];
+    spec.size = static_cast<std::uint32_t>(t.tail.size());
+    spec.mapped_size = 0x10000;
+    spec.expected_crc = static_cast<std::uint32_t>(mz_crc32(0, t.tail.data(), t.tail.size()));
+    t.cart.region_size = 0x20000;
+    std::string error;
+    SUBCASE("only hidden bytes in the last CRC chunk differ") {
+        t.tail.back() ^= 1;
+        t.loose(t.root / "data");
+        CHECK_FALSE(load_cartridge(t.root, t.cart, error));
+        CHECK_FALSE(error.empty());
+    }
+    SUBCASE("verified root imports are movable and can be reopened concurrently") {
+        t.loose(t.root);
+        const auto first = load_cartridge(t.root, t.cart, error);
+        REQUIRE_MESSAGE(first, error);
+        CHECK_FALSE(fs::exists(t.root / "tail.bin"));
+        const auto second = load_cartridge(t.root, t.cart, error);
+        const auto third = load_cartridge(t.root, t.cart, error);
+        REQUIRE(second);
+        REQUIRE(third);
+        CHECK(second->program_crc == first->program_crc);
+        CHECK(third->image->raw16(256) == 0x0201);
+        CHECK(second->image->raw16(256 + 0xFFFE) == 0xAAAA);
+        CHECK(third->image->raw16(256 + 0x10000) == 0xFFFF);
+    }
+}
+
 TEST_CASE("portable: only organize complete verified sources and never overwrite") {
     TestCartridge t;
     const auto data = t.root / "data";

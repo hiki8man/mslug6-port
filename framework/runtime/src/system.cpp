@@ -120,7 +120,7 @@ void System::arm_next_poll(sh4::Ctx& c) noexcept {
 
 // SH-4 exception entry (SH7750 manual 5.x; Flycast Do_Interrupt): SSR/SPC/SGR saved, BL, MD and
 // RB set (bank swap), then enter the handler at VBR + offset.
-void System::enter_exception(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t vector_offset) {
+bool System::enter_exception(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t vector_offset) {
     c.ssr = sh4::read_sr(c);
     c.spc = c.pc;
     c.sgr = c.r[15];
@@ -143,7 +143,7 @@ void System::enter_exception(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t vect
     // poll deadline until the handler polls or returns via RTE.
     if (dispatch) {
         ++dispatched_depth_;
-        sh4::nonlocal_return(c, m, handler);
+        return true;
     }
 #endif
     // A non-local return inside the handler unwinds through here: keep the frame books straight.
@@ -184,47 +184,69 @@ void System::enter_exception(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t vect
     } else
 #endif
         sh4::call_indirect(c, m, handler);  // returns after the handler's RTE
+    return false;
 }
 
 unsigned System::deliver_pending(sh4::Ctx& c, ::dream::Memory& m) {
     unsigned delivered = 0;
+    if (deliver_pending_impl(c, m, delivered))
+        sh4::nonlocal_return(c, m, c.pc);
+    return delivered;
+}
+
+bool System::deliver_pending_impl(sh4::Ctx& c, ::dream::Memory& m, unsigned& delivered) {
     while (auto sel = intc.select(sh4::read_sr(c))) {
         memory.intevt = sel->intevt;
         ++interrupts_delivered;
         ++delivered;
-        enter_exception(c, m, 0x600);
+        if (enter_exception(c, m, 0x600))
+            return true;
         if (delivered > 64)  // a handler that never clears its source would loop forever
             break;
     }
-    return delivered;
+    return false;
 }
 
 void System::on_poll(sh4::Ctx& c, ::dream::Memory& m) {
+    if (poll_dispatch(c, m))
+        sh4::nonlocal_return(c, m, c.pc);
+}
+
+bool System::poll_dispatch(sh4::Ctx& c, ::dream::Memory& m) {
 #ifdef DREAM_NETPLAY
     const auto pc = c.pc;
 #endif
     if (c.cycles > sched.now())
         sched.advance_to(c.cycles);  // devices raise their interrupts here
 
-    deliver_pending(c, m);
+    unsigned delivered = 0;
+    if (deliver_pending_impl(c, m, delivered))
+        return true;
     arm_next_poll(c);
 #ifdef DREAM_NETPLAY
     // A masked IRQ, or a VBlank raised during MMIO, may leave us in the same
     // translated block. Finish device work before unwinding at this poll.
     if (vblank_pending() && c.pc == pc && can_dispatch(c))
-        sh4::nonlocal_return(c, m, pc);
+        return true;
 #endif
+    return false;
 }
 
 void System::on_trapa(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t imm) {
     memory.tra = (imm & 0xFFu) << 2;
     memory.expevt = 0x160;
     ++traps_taken;
-    enter_exception(c, m, 0x100);
+    if (enter_exception(c, m, 0x100))
+        sh4::nonlocal_return(c, m, c.pc);
     arm_next_poll(c);
 }
 
 void System::on_rte(sh4::Ctx& c, ::dream::Memory& m) {
+    if (rte_dispatch(c, m))
+        sh4::nonlocal_return(c, m, c.pc);
+}
+
+bool System::rte_dispatch(sh4::Ctx& c, [[maybe_unused]] ::dream::Memory& m) {
     const bool switched =
         !frame_pcs.empty() && (c.spc != frame_pcs.back() || c.r[15] != frame_sps.back());
     sh4::write_sr(c, c.ssr);
@@ -248,7 +270,7 @@ void System::on_rte(sh4::Ctx& c, ::dream::Memory& m) {
             nesting = dispatched_depth_ = 0;
         }
 #endif
-        sh4::nonlocal_return(c, m, c.spc);
+        return true;
     }
 #ifdef DREAM_NETPLAY
     if (dispatched_depth_ && nesting == dispatched_depth_) {
@@ -257,12 +279,16 @@ void System::on_rte(sh4::Ctx& c, ::dream::Memory& m) {
         --nesting;
         --dispatched_depth_;
         const auto target = c.pc;
-        deliver_pending(c, m);
+        unsigned delivered = 0;
+        if (deliver_pending_impl(c, m, delivered))
+            return true;  // the new IRQ handler takes priority over the resumed task
         arm_next_poll(c);
-        sh4::nonlocal_return(c, m, target);
+        c.pc = target;
+        return true;
     }
 #endif
     // The emitted `return` after rte() unwinds to enter_exception's call site.
+    return false;
 }
 
 namespace {

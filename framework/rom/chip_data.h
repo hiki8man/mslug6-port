@@ -6,8 +6,8 @@
 
 namespace dream::rom {
 
-// A validated full chip, possibly a slice of a shared 7z solid block.
-// Length and the smaller board-visible range come from the cartridge manifest.
+// CRC covers the full dump. Storage must expose at least the board-visible
+// range and can alias either a read-only file view or a shared 7z solid block.
 struct ChipData {
     std::shared_ptr<const std::uint8_t[]> storage;
     std::size_t offset = 0;

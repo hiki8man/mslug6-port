@@ -68,7 +68,7 @@ void print_usage(const char* argv0, std::FILE* out) {
         "time\n"
         "  --press B@F[,B@F...]   hold a button for 8 frames from frame F (a b c x y z start\n"
         "                         up down left right), to get past screens that wait for input\n"
-        "  --record-input FILE    write the controller state of every frame where it changes\n"
+        "  --record-input FILE    record 1P changes at VBlank Out and Maple reads\n"
         "  --replay-input FILE    play a recording back instead of reading the controls. With the\n"
         "                         same --rtc-seed, boot ROM and memory-card image the run repeats\n"
         "\n"

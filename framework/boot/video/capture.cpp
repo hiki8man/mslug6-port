@@ -89,8 +89,22 @@ void Live::capture(const VideoState& display) {
     char stem[64];
     std::snprintf(stem, sizeof stem, "capture-%03u", captures++);
     screenshot_to(std::string(stem) + ".ppm");
-    if (shown_target_ && !shown_target_->stream.empty()) {
-        const auto& stream = shown_target_->stream;
+    auto words = shown_target_ ? shown_target_->stream.size() : 0;
+#ifdef DREAM_NINJA_LIVE
+    if (shown_target_ && shown_target_->source)
+        words = shown_target_->source->words;
+#endif
+    if (words) {
+        const auto& original = shown_target_->stream;
+#ifdef DREAM_NINJA_LIVE
+        std::vector<std::uint32_t> expanded;
+        if (shown_target_->source) {
+            expanded = shown_target_->source->expanded(original);
+        }
+        const auto& stream = shown_target_->source ? expanded : original;
+#else
+        const auto& stream = original;
+#endif
         if (FILE* f = std::fopen((std::string(stem) + ".ta").c_str(), "wb")) {
             std::fwrite(stream.data(), sizeof(std::uint32_t), stream.size(), f);
             std::fclose(f);
@@ -125,7 +139,7 @@ void Live::capture(const VideoState& display) {
         std::fprintf(f, "display: %s\n", shown.describe().c_str());
         const char* source = shown_target_ ? "the renderer" : "video memory";
         std::fprintf(f, "source: %s\n", shown.blanked ? "video blank" : source);
-        std::fprintf(f, "parameter words: %zu\n", shown_target_ ? shown_target_->stream.size() : 0);
+        std::fprintf(f, "parameter words: %zu\n", words);
         if (shown_target_) {
             const auto& target = *shown_target_;
             const auto& cache = target.sprite_cache;

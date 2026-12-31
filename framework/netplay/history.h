@@ -54,10 +54,13 @@ struct Upload {
 };
 using UploadProbe = std::function<std::optional<Upload>(std::uint32_t vram_offset)>;
 
+// Local scheduling only. Both modes produce identical wire values.
+enum class FingerprintMode { Auto, Serial };
+
 class History {
 public:
     static constexpr int depth = 6;
-    explicit History(mem::DcMemory&, UploadProbe = {});
+    explicit History(mem::DcMemory&, UploadProbe = {}, FingerprintMode = FingerprintMode::Auto);
     ~History();
 
     Ticket reset(int frame, Checkpoint::Image devices);

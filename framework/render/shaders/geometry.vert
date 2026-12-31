@@ -19,8 +19,23 @@ layout(push_constant) uniform Push {
 
 layout(location = 0) in vec3 in_pos;   // x, y in pixels; z is 1/w
 layout(location = 1) in vec2 in_uv;
+#ifdef AW_VK_PACKED
+layout(location = 2) in uint in_base;
+layout(location = 3) in uint in_offset;
+
+// Reproduce round-to-nearest float(channel) / 255 without the one-ULP errors from
+// multiplying by a rounded reciprocal. The binary fraction repeats the normalized
+// byte, so the first 24 bits round up for every nonzero channel.
+vec4 colour(uint argb) {
+    uvec4 c = (uvec4(argb) >> uvec4(16, 8, 0, 24)) & 255u;
+    uvec4 shift = uvec4(ivec4(7) - findMSB(c));
+    uvec4 mantissa = (c << shift) * 0x010101u + min(c, 1u);
+    return vec4(mantissa) * uintBitsToFloat((uvec4(127u - 24u) - shift) << 23u);
+}
+#else
 layout(location = 2) in vec4 in_base;  // ARGB unpacked to RGBA floats by the vertex format
 layout(location = 3) in vec4 in_offset;
+#endif
 
 layout(location = 0) out vec4 v_base;
 layout(location = 1) out vec4 v_offset;
@@ -29,8 +44,13 @@ layout(location = 3) out vec2 v_pos;  // x, y in guest pixels, for the user clip
 
 void main() {
     const float inv_w = in_pos.z;
+#ifdef AW_VK_PACKED
+    v_base = colour(in_base) * inv_w;
+    v_offset = colour(in_offset) * inv_w;
+#else
     v_base = in_base * inv_w;
     v_offset = in_offset * inv_w;
+#endif
     v_uv = vec3(in_uv * inv_w, inv_w);
     v_pos = in_pos.xy;
     // Write linear 1/w depth in the vertex stage for D32_SFLOAT targets (2^-24 maps [0, 16M] into

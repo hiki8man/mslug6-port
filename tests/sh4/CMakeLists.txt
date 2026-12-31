@@ -65,6 +65,33 @@ target_compile_definitions(dream_emit_tests PRIVATE
 target_include_directories(dream_emit_tests SYSTEM PRIVATE ${DREAM_ROOT}/third_party/doctest)
 target_link_libraries(dream_emit_tests PRIVATE dream::runtime)
 dream_target_defaults(dream_emit_tests)
+if(DREAM_RUNTIME_INTERPRETER AND Python3_Interpreter_FOUND)
+  # A synthetic loop, generated from a single list of words for both paths.
+  set(_loop "${_gen_dir}/pipeline")
+  add_custom_command(
+    OUTPUT "${_loop}.cpp" "${_loop}.h" "${_loop}.bin"
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/programs/pipeline.py" "${_loop}.bin"
+    COMMAND dream-translate emit --image "${_loop}.bin" --base 0x8c060000
+            --function 0x8c060000:0x8c060014:pipeline_probe --out "${_loop}.cpp" --header "${_loop}.h"
+    DEPENDS dream-translate "${CMAKE_CURRENT_SOURCE_DIR}/programs/pipeline.py"
+    VERBATIM)
+  target_sources(dream_emit_tests PRIVATE test_pipeline.cpp "${_loop}.cpp")
+  target_compile_definitions(dream_emit_tests PRIVATE DREAM_PIPELINE_IMAGE="${_loop}.bin")
+  if(DREAM_DEV_INTERPRETER)
+    set(_bus "${_gen_dir}/replay_bus")
+    add_custom_command(
+      OUTPUT "${_bus}.cpp" "${_bus}.h" "${_bus}.bin"
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/programs/replay_bus.py" "${_bus}.bin"
+      COMMAND dream-translate emit --image "${_bus}.bin" --base 0x8c070000 --replay-hooks
+              --function 0x8c070000:0x8c070010:replay_bus
+              --function 0x8c070010:0x8c070018:replay_pair
+              --out "${_bus}.cpp" --header "${_bus}.h"
+      DEPENDS dream-translate "${CMAKE_CURRENT_SOURCE_DIR}/programs/replay_bus.py"
+      VERBATIM)
+    target_sources(dream_emit_tests PRIVATE test_replay.cpp "${_bus}.cpp")
+    target_compile_definitions(dream_emit_tests PRIVATE DREAM_REPLAY_IMAGE="${_bus}.bin")
+  endif()
+endif()
 # Generated code is checked with the project's warning set; -Wconversion noise on the casts the
 # emitter writes is intentional feedback, not something to silence.
 add_test(NAME translator.programs COMMAND dream_emit_tests)

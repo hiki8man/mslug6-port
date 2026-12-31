@@ -1,5 +1,6 @@
 #include "dream/runtime/holly/sysblock.h"
 #include "dream/runtime/pvr/core.h"
+#include "dream/runtime/pvr/draw_trace.h"
 #include "dream/runtime/sh4/dmac.h"
 #include "dream/runtime/system.h"
 
@@ -77,6 +78,105 @@ TEST_CASE("sysblock: channel-2 DMA feeds the TA FIFO in 32-byte chunks and compl
     CHECK((m.read32(0xFFA0002Cu) & sh4::Dmac::kTe) != 0);  // channel done
     CHECK(m.read32(0xFFA00028u) == 0);
     CHECK(r.sys.holly.raised(holly::Irq::Ch2Dma));
+}
+
+TEST_CASE("sysblock: bulk polygons stop at both callbacks and credit no extra IRQ") {
+    using Trace = pvr::DrawTrace;
+    using Core = pvr::Core;
+    Rig r;
+    auto& m = r.sys.memory;
+    constexpr std::uint32_t src = 0x0c002000;
+    constexpr std::uint32_t packets[] = {0x808c000a, 0xe0000000, 0xe0000000, 0xf0000000,
+                                         0x808c000a, 0xe0000000, 0xe0000000, 0xf0000000,
+                                         0,          0x828c000a, 0xe0000000, 0};
+    for (unsigned i = 0; i < 12; ++i) m.write32(src + 32 * i, packets[i]);
+    const auto current = [&] { return r.core.reg(Core::kTaItpCurrent); };
+    const auto initial = current();
+    unsigned ends = 0;
+    r.core.on_first_ta_data = [&] {
+        m.write32(src, 0);
+        m.write32(src + 36, 13);
+    };
+    const auto signal = r.core.ta.on_list_end;
+    r.core.ta.on_list_end = [&](unsigned list) {
+        CHECK_FALSE(r.sys.holly.raised(holly::Irq::Ch2Dma));
+        CHECK(current() == initial + (ends ? 11u : 8u) * 32);
+        CHECK(list == ends * 2);
+        if (!ends)
+            m.write32(src + 32 * 10 + 4, 17);
+        ++ends;
+        signal(list);
+    };
+    Trace trace(
+        [](void*, Trace::Event, std::span<const unsigned>, std::span<const std::byte>) noexcept {},
+        nullptr, true);
+    trace.policy(Trace::Policy::Ninja);
+    r.arm_ch2(src, Core::kFifoBase, 12 * 32);
+    r.start_ch2();
+    CHECK(ends == 2);
+    CHECK(current() == initial + 12 * 32);
+    CHECK(r.core.ta.lists[0].polygons == 2);
+    CHECK(r.core.ta.lists[0].vertices == 6);
+    CHECK(r.core.ta.lists[2].vertices == 1);
+    CHECK(r.core.ta.chunks == 12);
+    REQUIRE(r.core.ta.stream.size() == 96);
+    CHECK(r.core.ta.stream[0] == packets[0]);
+    CHECK(r.core.ta.stream[9] == 13);
+    CHECK(r.core.ta.stream[81] == 17);
+    CHECK(r.sys.holly.raised(holly::Irq::Ch2Dma));
+    if (Trace::current()) {
+        CHECK(trace.bulk.ch2_runs == 2);
+        CHECK(trace.bulk.ch2_packets == 8);
+    }
+}
+
+TEST_CASE("sysblock: a TA DMA run preserves RAM mirrors, packet order and list-end visibility") {
+    using SB = holly::SysBlock;
+    using Core = pvr::Core;
+    struct Restore {
+        ~Restore() { SB::set_ta_ram_dma_enabled(false); }
+    } restore;
+    for (const bool enabled : {false, true}) {
+        SB::set_ta_ram_dma_enabled(enabled);
+        Rig r;
+        auto& m = r.sys.memory;
+        // Split a 64-byte polygon header at a physical RAM mirror. Its
+        // second half and the second half of a vertex both resemble EOL.
+        constexpr std::uint32_t src = 0x0cff'ffe0u;
+        constexpr std::uint32_t packets[] = {0x8000002cu, 0, 0x80000018u, 0xe0000000u,
+                                             0,           0, 0x80000000u};
+        for (unsigned i = 0; i < 7; ++i) m.write32(src + 32 * i, packets[i]);
+        const auto current = [&] { return r.core.read(Core::kRegBase + Core::kTaItpCurrent, 4); };
+        const auto initial = current();
+        unsigned starts = 0, ends = 0;
+        r.core.on_first_ta_data = [&] {
+            ++starts;
+            CHECK(r.core.ta.stream.empty());
+            CHECK(current() == initial);
+            m.write32(src + 4, 0xbad0u);       // first packet already latched
+            m.write32(src + 32 + 4, 0xfeedu);  // following packet still in RAM
+        };
+        const auto signal = r.core.ta.on_list_end;
+        r.core.ta.on_list_end = [&](unsigned list) {
+            ++ends;
+            CHECK(list == 0);
+            CHECK_FALSE(r.sys.holly.raised(holly::Irq::Ch2Dma));
+            CHECK(r.core.ta.stream.size() == 48);
+            CHECK(current() == initial + 5 * 32);
+            m.write32(src + 6 * 32 + 4, 0xcafeu);
+            signal(list);
+        };
+        r.arm_ch2(src, Core::kFifoBase, 7 * 32);
+        r.start_ch2();
+        CHECK(starts == 1);
+        CHECK(ends == 1);
+        CHECK(current() == initial + 7 * 32);
+        REQUIRE(r.core.ta.stream.size() == 56);
+        CHECK(r.core.ta.stream[1] == 0);
+        CHECK(r.core.ta.stream[9] == 0xfeedu);
+        CHECK(r.core.ta.stream[49] == 0xcafeu);
+        CHECK(r.sys.holly.raised(holly::Irq::Ch2Dma));
+    }
 }
 
 TEST_CASE(

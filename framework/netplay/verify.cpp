@@ -13,7 +13,7 @@
 #include "dream/log.h"
 #include "dream/runtime/system.h"
 
-#include "boot/boot.h"
+#include "session/game_profile.h"
 #include "host/paths.h"
 #include "netplay/diagnostics/match_trace.h"
 #include "netplay/driver.h"
@@ -25,9 +25,7 @@
 #include "netplay/session_profile.h"
 #include "netplay/timing.h"
 #include <gekko_time_sync.h>
-#ifdef DREAM_WITH_RENDERER
-#include "netplay/lobby_window.h"
-#endif
+#include "netplay/command.h"
 
 namespace dream::netplay {
 namespace {
@@ -500,12 +498,11 @@ void play_pair(Machine& m, const UploadProbe& probe, unsigned first, unsigned st
         traffic.packets, traffic.lost, traffic.burst, net.seed, room ? room->checks_passed() : 0u);
 }
 
-constexpr unsigned window_steps = 1000000;
-constexpr Parameters defaults{{2, 2}, 1};
+}  // namespace
 
 // Both entry points negotiate and cold boot the same guest on the simulation thread.
-auto match_runner(const Boot& boot, const std::function<UploadProbe(System&)>& make_probe,
-                  unsigned steps, bool pulse, std::string record = {}) {
+PlayMatch match_runner(const Boot& boot, const std::function<UploadProbe(System&)>& make_probe,
+                  unsigned steps, bool pulse, std::string record) {
     return [boot, make_probe, steps, pulse, record](SessionProfile& profile, Room& room,
                                                     const RoomOptions& options, Parameters agreed,
                                                     OutputSink* sink) {
@@ -549,7 +546,6 @@ void validate_rules(const Adapter& adapter) {
     require(adapter.rules.empty() == (adapter.set_rules == nullptr),
             "register room rules and their cold-boot callback together");
 }
-}  // namespace
 
 Adapter bind_adapter(const boot::GameProfile& game, Adapter adapter) {
     validate_rules(adapter);
@@ -564,24 +560,9 @@ Adapter bind_adapter(const boot::GameProfile& game, Adapter adapter) {
     return adapter;
 }
 
-#ifdef DREAM_WITH_RENDERER
-boot::LobbyExit open_lobby(boot::Live& live, const std::string& config, boot::StartMatch& match,
-                           const std::function<UploadProbe(System&)>& probe, Adapter adapter) {
-    Boot start;
-    start.config = config;
-    start.first = adapter.first_step;
-    require(start.first >= Adapter::earliest_step, "first VBlank must be positive");
-    validate_rules(adapter);
-    start.adapter = adapter;
-    RoomOptions options(adapter.rules);
-    options.window = options.realtime = true;
-    return visit_lobby(live, match, start, options, defaults,
-                       match_runner(start, probe, window_steps, false));
-}
-#endif
-
-static int run_driver(int argc, char** argv, const boot::GameProfile& game,
-                      const std::function<UploadProbe(System&)>& make_probe, Adapter adapter) try {
+int run_driver(int argc, char** argv, const boot::GameProfile& game,
+               const std::function<UploadProbe(System&)>& make_probe, Adapter adapter,
+               const DriverUI* ui) try {
     Boot boot;
     Parameters params;
     unsigned steps = 12;
@@ -589,10 +570,7 @@ static int run_driver(int argc, char** argv, const boot::GameProfile& game,
     std::string record, replay;
     RoomOptions pair(adapter.rules);
     bool first_set = false, steps_set = false, loopback = false;
-    bool explicit_rules = false, menu = false, explicit_config = false;
-#ifdef DREAM_WITH_RENDERER
-    menu = argc == 1;
-#endif
+    bool explicit_rules = false, menu = ui && argc == 1, explicit_config = false;
     bool set_delay[2]{}, set_ra = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view key(argv[i]);
@@ -740,9 +718,9 @@ static int run_driver(int argc, char** argv, const boot::GameProfile& game,
         require(!explicit_rules || pair.seat == 1, "only the host sets game rules");
         for (unsigned i = 0; i < 2; ++i)
             if (!set_delay[i])
-                params.delay[i] = defaults.delay[i];
+                params.delay[i] = kLobbyDefaults.delay[i];
         if (!set_ra)
-            params.runahead = defaults.runahead;
+            params.runahead = kLobbyDefaults.runahead;
         if (!steps_set)
             steps = pair.window ? window_steps : 1800;
         pair.realtime |= pair.window || pair.audio;
@@ -750,11 +728,9 @@ static int run_driver(int argc, char** argv, const boot::GameProfile& game,
     }
     auto match = match_runner(boot, make_probe, steps, pulse, record);
     if (menu) {
-#ifdef DREAM_WITH_RENDERER
-        return run_lobby(argv[0], game, boot, pair, params, match);
-#else
-        throw std::invalid_argument("--lobby requires a renderer build");
-#endif
+        if (!ui)
+            throw std::invalid_argument("--lobby requires a renderer build");
+        return ui->run_lobby(argv[0], game, boot, pair, params, match);
     }
     SessionProfile profile(argv[0], game, boot.config, adapter);
     if (profile.cancelled)
@@ -769,12 +745,10 @@ static int run_driver(int argc, char** argv, const boot::GameProfile& game,
             return match(profile, room, pair, params, sink);
         };
         if (pair.window || pair.audio) {
-#ifdef DREAM_WITH_RENDERER
-            return run_window(profile, pair.window, pair.volume,
+            if (!ui)
+                throw std::invalid_argument("--audio and --window require a renderer build");
+            return ui->run_window(profile, pair.window, pair.volume,
                               [&](OutputSink& sink) { return run(&sink); });
-#else
-            throw std::invalid_argument("--audio and --window require a renderer build");
-#endif
         }
         return run(nullptr);
     }
@@ -855,12 +829,6 @@ static int run_driver(int argc, char** argv, const boot::GameProfile& game,
     DREAM_LOG_ERROR(Netplay, "Netplay driver stopped with an error");
     std::fprintf(stderr, "netplay: %s\n", error.what());
     return 1;
-}
-
-int headless(int argc, char** argv, const boot::GameProfile& game,
-             const std::function<UploadProbe(System&)>& make_probe, Adapter adapter) {
-    log::Session logging;
-    return run_driver(argc, argv, game, make_probe, std::move(adapter));
 }
 
 }  // namespace dream::netplay

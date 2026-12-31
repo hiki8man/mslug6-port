@@ -15,11 +15,6 @@ using render::ui::kTitleCol;
 using render::ui::MenuNavigation;
 using render::ui::RowKind;
 
-const char* label(const char* en, const char* cn, const char* tw) {
-    const auto& lang = i18n::global().language();
-    return lang == "zh_CN" ? cn : lang == "zh_TW" ? tw : en;
-}
-
 void heading(const char* title) {
     draw_centered_text(title, kTitleCol);
     ImGui::Separator();
@@ -57,21 +52,20 @@ int address_filter(ImGuiInputTextCallbackData* data) {
 
 void LobbyView::draw_home(float scale) {
     heading(i18n::tr("menu.lan"));
-    if (nav_.row("##create", label("Create Room", "创建房间", "建立房間"), scale, ">"))
+    if (nav_.row("##create", i18n::tr("lobby.create"), scale, ">"))
         action = LobbyAction::Create;
-    if (nav_.row("##join", label("Join Room", "加入房间", "加入房間"), scale, ">"))
+    if (nav_.row("##join", i18n::tr("lobby.join"), scale, ">"))
         action = LobbyAction::Join;
     ImGui::Separator();
     const auto* back = paused_game ? "menu.resume" : embedded ? "menu.return_offline" : "menu.exit";
     if (nav_.row("##quit", i18n::tr(back), scale))
         action = LobbyAction::Quit;
-    hint(label("↑/↓ Select   Enter Confirm", "↑/↓ 选择   Enter 确认", "↑/↓ 選擇   Enter 確認"));
+    hint(i18n::tr("lobby.home_hint"));
 }
 
 void LobbyView::draw_join(float scale, bool opening) {
-    heading(label("Join Room", "加入房间", "加入房間"));
-    ImGui::TextUnformatted(label("Host IPv4 address (port optional)", "房主 IPv4 地址（端口可选）",
-                                 "房主 IPv4 位址（連接埠可選）"));
+    heading(i18n::tr("lobby.join"));
+    ImGui::TextUnformatted(i18n::tr("lobby.address"));
     char text[64]{};
     std::copy_n(address.data(), std::min(address.size(), sizeof text - 1), text);
     if (opening)
@@ -84,40 +78,36 @@ void LobbyView::draw_join(float scale, bool opening) {
     ImGui::Spacing();
     // Only the menu handles a fresh Enter. Holding the key that opened this
     // page must not submit the editor's initial value on auto-repeat.
-    if (nav_.row("##connect", label("Connect", "连接", "連線"), scale))
+    if (nav_.row("##connect", i18n::tr("lobby.connect"), scale))
         action = LobbyAction::Connect;
     if (nav_.row("##back", i18n::tr("ui.back"), scale))
         action = LobbyAction::Back;
-    hint(label("Ctrl+V Paste   Enter Connect   Esc Back", "Ctrl+V 粘贴   Enter 连接   Esc 返回",
-               "Ctrl+V 貼上   Enter 連線   Esc 返回"));
+    hint(i18n::tr("lobby.join_hint"));
 }
 
 void LobbyView::draw_room(float scale) {
     heading(i18n::tr("menu.lan"));
     const float info_scale = scale * 0.86f;
-    nav_.row("##port", label("Host port", "房主端口", "房主連接埠"), info_scale,
-             std::to_string(room.port).c_str(), false, RowKind::Disabled);
+    nav_.row("##port", i18n::tr("lobby.port"), info_scale, std::to_string(room.port).c_str(), false,
+             RowKind::Disabled);
     const auto rtt = room.rtt_ms ? std::to_string(*room.rtt_ms) + " ms" : "-- ms";
-    nav_.row("##rtt", label("Round trip (RTT)", "往返延迟 (RTT)", "往返延遲 (RTT)"), info_scale,
-             rtt.c_str(), false, RowKind::Disabled);
+    nav_.row("##rtt", i18n::tr("lobby.rtt"), info_scale, rtt.c_str(), false, RowKind::Disabled);
 
     const auto player = [&](unsigned seat, const char* id, const char* name) {
         const bool local = host == (seat == 0);
         const bool ready = local ? room.local_ready : room.peer_ready;
-        const auto who =
-            std::string(name) + (local ? label("  (You)", "  (本机)", "  (本機)") : "");
-        const auto* status = !local && !room.connected
-                                 ? label("Waiting for player", "等待连接", "等待連線")
-                             : ready ? label("Ready", "已准备", "已準備")
-                                     : label("Not ready", "未准备", "未準備");
+        const auto who = std::string(name) + (local ? i18n::tr("lobby.you") : "");
+        const auto* status = !local && !room.connected ? i18n::tr("lobby.waiting")
+                             : ready                   ? i18n::tr("lobby.ready_status")
+                                                       : i18n::tr("lobby.unready_status");
         nav_.row(id, who.c_str(), info_scale, status, false, RowKind::Disabled);
     };
-    player(0, "##host", label("1P  Host", "1P  房主", "1P  房主"));
-    player(1, "##guest", label("2P  Guest", "2P  客机", "2P  客機"));
+    player(0, "##host", i18n::tr("lobby.host"));
+    player(1, "##guest", i18n::tr("lobby.guest"));
     ImGui::Separator();
 
-    const auto* input_delay = label("Input Delay (D)", "输入延迟 (D)", "輸入延遲 (D)");
-    const auto* ahead = label("Run-Ahead (RA)", "延时抵消 (RA)", "延時抵消 (RA)");
+    const auto* input_delay = i18n::tr("lobby.delay");
+    const auto* ahead = i18n::tr("lobby.runahead");
     const bool editing = host && !room.local_ready;
     if (editing) {
         if (number(nav_, scale, "##delay", input_delay, delay, 0, 8, 2)) {
@@ -138,13 +128,14 @@ void LobbyView::draw_room(float scale) {
         const bool toggle = option.kind == MenuOption::Kind::Bool;
         ImGui::PushID("game_rules");
         if (!editing) {
-            const std::string text = toggle ? i18n::tr(value ? "arcade.on" : "arcade.off")
-                                            : std::to_string(value);
+            const std::string text =
+                toggle ? i18n::tr(value ? "arcade.on" : "arcade.off") : std::to_string(value);
             nav_.row(key, title, scale, text.c_str(), false, RowKind::Disabled);
         } else if (toggle) {
             const auto edit = nav_.row(key, title, scale, i18n::tr(value ? "ui.on" : "ui.off"),
                                        true, RowKind::Bool);
-            if (edit.delta || (edit.clear && value != static_cast<unsigned>(option.default_value))) {
+            if (edit.delta ||
+                (edit.clear && value != static_cast<unsigned>(option.default_value))) {
                 value = !value;
                 action = LobbyAction::Rules;
             }
@@ -156,17 +147,13 @@ void LobbyView::draw_room(float scale) {
     }
 
     ImGui::Separator();
-    const auto* ready = room.local_ready ? label("Cancel Ready", "取消准备", "取消準備")
-                                         : label("Ready", "准备", "準備");
+    const auto* ready = room.local_ready ? i18n::tr("lobby.cancel_ready") : i18n::tr("lobby.ready");
     if (nav_.row("##ready", ready, scale, nullptr, false, RowKind::Action, room.connected))
         action = LobbyAction::Ready;
-    const auto* back = host ? label("Disband Room", "解散房间", "解散房間")
-                            : label("Leave Room", "离开房间", "離開房間");
+    const auto* back = host ? i18n::tr("lobby.disband") : i18n::tr("lobby.leave");
     if (nav_.row("##back", back, scale))
         action = LobbyAction::Back;
-    hint(host ? label("Both players must be ready to start", "双方准备后自动开始",
-                      "雙方準備後自動開始")
-              : label("The host sets the rules", "房间设置由房主调整", "房間設定由房主調整"));
+    hint(host ? i18n::tr("lobby.host_hint") : i18n::tr("lobby.guest_hint"));
 }
 
 void LobbyView::draw(float scale) {
@@ -216,13 +203,11 @@ void LobbyView::draw(float scale) {
                 draw_room(scale);
                 break;
             case LobbyPage::Starting:
-                heading(label("Starting Game", "正在开始游戏", "正在開始遊戲"));
-                draw_centered_text(label("Synchronizing with the other player...",
-                                         "正在与对方同步...", "正在與對方同步..."),
-                                   kHintCol);
+                heading(i18n::tr("lobby.starting"));
+                draw_centered_text(i18n::tr("lobby.sync"), kHintCol);
                 break;
             case LobbyPage::Error:
-                heading(label("Connection Error", "连接错误", "連線錯誤"));
+                heading(i18n::tr("lobby.error"));
                 ImGui::TextWrapped("%s", error.c_str());
                 ImGui::Spacing();
                 if (nav_.row("##back", i18n::tr("ui.back"), scale))

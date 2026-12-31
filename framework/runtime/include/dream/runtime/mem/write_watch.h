@@ -37,7 +37,12 @@ struct WriteWatch {
 
     static __forceinline void before(Bank bank, const std::uint8_t* base, std::size_t off,
                                      std::size_t len) {
-        auto* log = current();
+        before(current(), bank, base, off, len);
+    }
+
+private:
+    static __forceinline void before(WriteWatch* log, Bank bank, const std::uint8_t* base,
+                                     std::size_t off, std::size_t len) {
         if (!log || !len)
             return;
         const auto& range = log->ranges[static_cast<unsigned>(bank)];
@@ -50,7 +55,6 @@ struct WriteWatch {
         log->remember(bank, range, off, len);
     }
 
-private:
     __declspec(noinline) void remember(Bank bank, const Range& range, std::size_t off,
                                        std::size_t len) {
         const auto end = off + (len > range.size - off ? range.size - off : len);
@@ -66,6 +70,27 @@ private:
 #else
     static void before(Bank, const std::uint8_t*, std::size_t, std::size_t) {}
 #endif
+
+public:
+    // Stack-local to a single DSP pass or SQ burst. Cache the thread's slot, not
+    // its value: a capture callback may change the watch before the next write.
+    struct Batch {
+#if defined(DREAM_NETPLAY) && !defined(AW_AOT_CLIENT)
+        __forceinline void before(Bank bank, const std::uint8_t* base, std::size_t off,
+                                  std::size_t len) {
+            if (!slot_)
+                slot_ = &active;
+            WriteWatch::before(*slot_, bank, base, off, len);
+        }
+
+    private:
+        WriteWatch* const* slot_ = nullptr;
+#else
+        void before(Bank bank, const std::uint8_t* base, std::size_t off, std::size_t len) {
+            WriteWatch::before(bank, base, off, len);
+        }
+#endif
+    };
 };
 
 }  // namespace dream::mem

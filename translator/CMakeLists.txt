@@ -3,7 +3,7 @@
 # reused independently (ADR 1).
 # The decoder on its own: the dev interpreter (runtime, behind DREAM_DEV_INTERPRETER) reuses it
 # without pulling the emitter, discovery or TOML into the runtime.
-add_library(dream_sh4_decoder STATIC src/sh4/decoder.cpp)
+add_library(dream_sh4_decoder STATIC src/sh4/decoder.cpp src/sh4/timing.cpp)
 target_include_directories(dream_sh4_decoder PUBLIC include)
 dream_target_defaults(dream_sh4_decoder)
 add_library(dream::sh4dec ALIAS dream_sh4_decoder)

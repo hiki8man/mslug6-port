@@ -12,7 +12,7 @@
 #endif
 
 #include "boot/boot_cli.h"
-#include "boot/discovery.h"
+#include "session/discovery.h"
 
 namespace dream::boot {
 

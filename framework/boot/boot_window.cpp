@@ -14,6 +14,7 @@
 #include "boot/arcade_settings.h"
 #include "boot/boot_video.h"
 #include "patches/patches.h"
+#include "state/slot_store.h"
 
 namespace dream::boot {
 namespace {

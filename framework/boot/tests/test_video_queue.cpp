@@ -1,10 +1,19 @@
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstdint>
 #include <future>
+#include <memory>
+#include <optional>
 #include <utility>
 
-#include "boot/video/video_queue.h"
+#include "dream/runtime/pvr/core.h"
+#include "dream/runtime/system.h"
+
 #include "doctest.h"
+#include "machine/input_tape.h"
+#include "patches/patch.h"
+#include "video/video_queue.h"
 
 namespace {
 using namespace dream::boot;
@@ -157,6 +166,89 @@ TEST_CASE("video: close rejects new submissions and drains or discards pending w
     queue.scan_out(display(2));
     CHECK(queue.take_or_timeout(job, 0) == Status::Closed);
     CHECK_FALSE(queue.take(job));
+}
+
+TEST_CASE("input: scripted buttons keep precedence over Maple rows without losing axes") {
+    using namespace dream::maple;
+    InputTape tape;
+    InputTape::Pad pad{}, replay{};
+    pad.buttons ^= kStart;
+    replay.buttons ^= kA;
+    replay.joy_y = 15;
+    const InputTape::Row rows[]{{4, replay}};
+    tape.at_read.push_back(true);
+    std::size_t cursor = 0;
+    tape.begin(4, rows, cursor, pad);
+    tape.read(rows, cursor, pad, true);
+    CHECK(cursor == 1);
+    CHECK(pad.buttons == (0xffff ^ kStart));
+    CHECK(pad.joy_y == 15);
+}
+
+TEST_CASE("input: old frame rows latch at Out, Maple rows consume one list each") {
+    using namespace dream::maple;
+    InputTape tape;
+    ControllerState p, a, b;
+    a.buttons ^= kA;
+    b.buttons ^= kB;
+    const InputTape::Row rows[]{{11, a}, {11, b}, {11, a}, {11, p}, {13, b}};
+    tape.at_read = {false, false, true, true, false};
+    std::size_t next = 0;
+    tape.begin(11, rows, next, p);
+    CHECK(p.buttons == b.buttons);
+    CHECK(next == 2);
+    tape.read(rows, next, p);
+    CHECK(p.buttons == a.buttons);
+    const auto cursor = next;
+    tape.read(rows, next, p);
+    CHECK(p.buttons == 0xffff);
+    next = cursor;
+    p = a;
+    tape.read(rows, next, p);
+    CHECK(p.buttons == 0xffff);
+    tape.read(rows, next, p);
+    CHECK(next == 4);
+    tape.begin(12, rows, next, p);
+    CHECK(next == 4);
+    tape.begin(13, rows, next, p);
+    CHECK(p.buttons == b.buttons);
+}
+
+TEST_CASE("input: no phantom list at Out, unchanged first list preserves second change and coin") {
+    using namespace dream::maple;
+    InputTape tape;
+    std::vector<InputTape::Row> rows;
+    const auto append = [&](std::uint64_t f, ControllerState p, bool list) {
+        rows.emplace_back(f, p);
+        tape.at_read.push_back(list);
+    };
+    std::size_t cursor = 0;
+    std::uint64_t count = 0;
+    ControllerState last, pad;
+    tape.begin(41, {}, cursor, pad);
+    tape.coin = true;
+    tape.record(pad, false, last, count, append);
+    tape.begin(42, {}, cursor, pad);
+    tape.record(pad, false, last, count, append);
+    tape.record(pad, true, last, count, append);
+    CHECK(rows.size() == 1);
+    pad.buttons ^= kA;
+    tape.record(pad, true, last, count, append);
+    CHECK((pad.buttons & kD) != 0);
+    tape.begin(43, {}, cursor, pad);
+    tape.coin = false;
+    tape.record(pad, false, last, count, append);
+    REQUIRE(rows.size() == 4);
+    ControllerState played;
+    tape.begin(41, rows, cursor, played);
+    CHECK(played.buttons == (0xffff ^ kD));
+    tape.begin(42, rows, cursor, played);
+    tape.read(rows, cursor, played);
+    CHECK(played.buttons == (0xffff ^ kD));
+    tape.read(rows, cursor, played);
+    CHECK(played.buttons == (0xffff ^ kD ^ kA));
+    tape.begin(43, rows, cursor, played);
+    CHECK(played.buttons == pad.buttons);
 }
 
 TEST_CASE("video: guest samples only the latest switch positions on both panels") {
@@ -348,6 +440,42 @@ TEST_CASE("video: restoring clears held buttons and coins only after acknowledge
     CHECK(coin1 == !success);
     CHECK(coin2 == !success);
     CHECK((queue.requests.load() == VideoQueue::ToggleFps) == success);
+}
+
+TEST_CASE("video: snapshots own TA data and skip background patches for render-to-texture") {
+    struct Background : Patch {
+        Background() : Patch({"test", "", "", dream::MenuOption::toggle(true)}) {}
+        bool configure(int, const PatchOptions&) override { return true; }
+        std::optional<std::uint32_t> capture_render_background(dream::System& sys) const override {
+            return static_cast<std::uint32_t>(sys.ctx.cycles);
+        }
+    };
+    const PatchFactory factories[] = {
+        []() -> std::unique_ptr<Patch> { return std::make_unique<Background>(); }};
+    Patches patches(factories);
+    dream::System sys;
+    VideoSnapshots snapshots;
+    constexpr auto target = dream::pvr::Core::kFbWSof1 / 4;
+    decltype(VideoState::regs) regs{};
+    std::array<std::uint32_t, 8> commands{};
+    sys.ctx.cycles = 1234;
+    regs[target] = 0x1000;
+    commands[0] = 0x80000000;
+    const auto screen = snapshots.draw(sys, regs.data(), commands, patches);
+    sys.ctx.cycles += 10;
+    regs[target] = 0x01002000;
+    commands[0] = 0;
+    const auto rtt = snapshots.draw(sys, regs.data(), commands, patches);
+    REQUIRE(screen.stream.size() == commands.size());
+    CHECK(screen.stream.front() == 0x80000000);
+    CHECK(screen.state.regs[target] == 0x1000);
+    CHECK(screen.state.guest_cycles == 1234);
+    CHECK(screen.state.frame == sys.spg.frames());
+    REQUIRE(screen.background_patches.size() == 1);
+    CHECK(screen.background_patches.front().state == 1234);
+    CHECK(rtt.address == 0x2000);
+    CHECK(rtt.background_patches.empty());
+    CHECK(rtt.state.pages == screen.state.pages);
 }
 
 TEST_CASE("video: VRAM snapshots share clean pages and preserve previous frame contents") {

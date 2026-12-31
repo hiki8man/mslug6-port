@@ -26,6 +26,7 @@ namespace render {
 struct Frame;
 struct Polygon;
 struct TextureInfo;
+struct TextureTransform;
 }  // namespace render
 }  // namespace dream
 
@@ -69,6 +70,8 @@ public:
     void on_display_render(std::uint64_t frame);
     bool empty() const noexcept { return patches_.empty(); }
     TextureTransformFilter texture_filter() const noexcept { return texture_filter_; }
+    // Created once when opening a video device. The callback borrows this registry.
+    render::TextureTransform texture_transform() const;
     void on_texture_decoded(const render::TextureInfo& texture, std::uint64_t content_hash,
                             std::span<std::uint32_t> pixels) const;
     std::vector<RenderBackgroundPatch> capture_render_background(System& sys) const;

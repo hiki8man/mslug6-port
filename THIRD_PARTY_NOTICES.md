@@ -81,3 +81,8 @@ MIT, zlib and public-domain texts for the components listed below.
   for reading 7z cartridge dumps.
 - [doctest](https://github.com/doctest/doctest) by Viktor Kirilov provides
   the unit test framework under MIT.
+- [sh4_fpu_approx](third_party/sh4_fpu_approx/UPSTREAM.txt) by Stefanos
+  Kornilios Mitsis Poiitidis provides an independent model for the optional
+  [SH-4 floating-point comparison](tests/sh4/reference/README.md). Its
+  [MIT notice](third_party/sh4_fpu_approx/sh4_fpu_approx.h) is included in
+  the original header. Only the standalone comparison links this model.

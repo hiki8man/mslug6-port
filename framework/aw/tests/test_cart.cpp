@@ -1,8 +1,10 @@
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include "dream/runtime/checkpoint.h"
@@ -10,6 +12,7 @@
 #include "aw/aw_flash.h"
 #include "aw/aw_rom_board.h"
 #include "aw/aw_sram.h"
+#include "aw/chip_storage.h"
 #include "aw/g1_dma.h"
 #include "doctest.h"
 
@@ -255,6 +258,59 @@ TEST_CASE("cart ROM offsets and holes come from the game layout") {
     CHECK_FALSE(image.load(files.dir, invalid, error));
     CHECK(image.extent() == 0x204);
     CHECK(image.raw16(0x200) == 0x5678);
+}
+
+TEST_CASE("a loose chip can be shared and outlive the board that loaded it") {
+    CartFiles files;
+    REQUIRE(std::filesystem::create_directory(files.dir));
+    const auto path = files.dir / "data.rom";
+    constexpr std::array layout = {dream::aw::CartChip{"data.rom", 0, 0x40002, 0x10000}};
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.seekp(0xFFFE);
+        out.put('x').put('y');
+        out.seekp(0x40001);
+        REQUIRE(out.put('z').good());
+    }
+    std::string error;
+    dream::aw::CartImage image, copy;
+    REQUIRE(image.load(files.dir, layout, error));
+    copy = image;
+    image = {};
+    REQUIRE(image.load(files.dir, layout, error));
+    CHECK(image.raw16(0xFFFE) == 0x7978);
+    CHECK(copy.raw16(0xFFFE) == 0x7978);
+    CHECK(copy.extent() == 0x10000);
+    CHECK(copy.raw16(0x10000) == 0);
+
+    // Only platforms and drives that support mapping lock source files.
+    std::size_t seen = 0;
+    auto view = dream::aw::detail::map_chip(path, layout[0], [&](auto bytes) {
+        seen += bytes.size();
+        if (seen == layout[0].size)
+            CHECK(bytes.back() == 'z');
+    });
+    // Fixed-drive test runs can require the view. A silent resident fallback
+    // would otherwise pass every data comparison and hide a memory regression.
+#ifdef _WIN32
+    if (const auto* mode = std::getenv("AW_CART_STORAGE")) {
+        if (std::string_view(mode) == "mapped")
+            REQUIRE(view != nullptr);
+        if (std::string_view(mode) == "resident") {
+            CHECK(view == nullptr);
+            CHECK(seen == 0);
+        }
+    }
+#endif
+    if (view) {
+        CHECK(seen == layout[0].size);
+        CHECK(view[0xFFFF] == 'y');
+        view.reset();
+        image = {};
+        CHECK_FALSE(std::ofstream(path, std::ios::binary | std::ios::app).good());
+    }
+    copy = {};
+    CHECK(std::ofstream(path, std::ios::binary | std::ios::app).good());
 }
 
 TEST_CASE("cart mappings can hide file suffixes while keeping the full dump length") {

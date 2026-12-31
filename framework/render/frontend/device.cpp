@@ -173,11 +173,15 @@ private:
 #endif
 }  // namespace
 
-std::unique_ptr<Device> make_device(Backend backend, ui::ImGuiOverlay& menu) {
+std::unique_ptr<Device> make_device(Backend backend, ui::ImGuiOverlay& menu,
+                                    [[maybe_unused]] BatchMode batching) {
     switch (backend) {
 #ifdef DREAM_WITH_DX11
-        case Backend::Direct3D11:
-            return std::make_unique<SurfaceDevice<dx11::Renderer, dx11::Target>>(menu);
+        case Backend::Direct3D11: {
+            auto device = std::make_unique<SurfaceDevice<dx11::Renderer, dx11::Target>>(menu);
+            device->api.set_batch_mode(batching);
+            return device;
+        }
 #endif
 #ifdef DREAM_WITH_VULKAN
         case Backend::Vulkan:

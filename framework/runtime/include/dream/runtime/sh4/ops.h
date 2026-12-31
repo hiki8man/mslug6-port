@@ -10,6 +10,7 @@
 #include "dream/runtime/fenv.h"
 #include "dream/runtime/memory.h"
 #include "dream/runtime/sh4/ctx.h"
+#include "dream/runtime/sh4/math.h"
 
 namespace dream::sh4 {
 
@@ -291,98 +292,12 @@ inline void write_pair(::dream::Memory& m, std::uint32_t addr, std::uint64_t v) 
     m.write32(addr + 4, static_cast<std::uint32_t>(v));
 }
 
-// FTRC: truncate toward zero with saturation; NaN gives the negative-overflow pattern.
-inline std::uint32_t ftrc(float f) noexcept {
-    if (std::isnan(f))
-        return 0x80000000u;
-    if (f >= 2147483648.0f)
-        return 0x7FFFFFFFu;
-    if (f <= -2147483648.0f)
-        return 0x80000000u;
-    return static_cast<std::uint32_t>(static_cast<std::int32_t>(f));
-}
-inline std::uint32_t ftrc(double d) noexcept {
-    if (std::isnan(d))
-        return 0x80000000u;
-    if (d >= 2147483648.0)
-        return 0x7FFFFFFFu;
-    if (d <= -2147483648.0)
-        return 0x80000000u;
-    return static_cast<std::uint32_t>(static_cast<std::int32_t>(d));
-}
-
-// FMAC: FRn = FR0 * FRm + FRn with a single rounding (the SH-4 FMAC is a fused unit). Recorded
-// here as the one place the choice lives (ADR 16); WP1.5 checks it against the interpreter.
-inline float fmac(float fr0, float frm, float frn) noexcept {
-#if defined(__MINGW32__)
-    // The MinGW fallback fmaf can round the product to float first. A product
-    // of two binary32 values is exact in binary64. Truncating twice is safe,
-    // but nearest can round the sum onto a binary32 midpoint from either side.
-    const double product = static_cast<double>(fr0) * frm;
-    const double addend = frn;
-    double sum = product + addend;
-    const auto bits = std::bit_cast<std::uint64_t>(sum);
-    constexpr auto half = std::uint64_t{1} << 28;  // 52 - 23 - 1
-    if (((bits & (2 * half - 1)) == half || std::abs(sum) < 0x1p-126) && std::isfinite(sum) &&
-        fenv::current().rounding == fenv::Rounding::Nearest) {
-        // TwoSum recovers the lost low bits. Move one double ULP toward the
-        // exact sum before narrowing. Subnormal floats have wider tie spacing.
-        const double b = sum - product;
-        const double error = (product - (sum - b)) + (addend - b);
-        if (error != 0)
-            sum = std::bit_cast<double>(std::signbit(sum) == std::signbit(error) ? bits + 1
-                                                                                 : bits - 1);
-    }
-    return static_cast<float>(sum);
-#else
-    return std::fmaf(fr0, frm, frn);
-#endif
-}
-
-// FSCA: FPUL holds an angle as a 16.16 fixed fraction of a turn in its low 16 bits. The result is
-// a table lookup (fsca.cpp) using the hardware-captured coefficients Flycast ships, not sin/cos:
-// the real unit is a table too, and computing live under the guest's rounding mode gave
-// sin(quarter turn) = 0x3F7FFFFF where hardware and the oracle give exactly 1.0.
-namespace detail {
-struct SinCos {
-    float s, c;
-};
-const SinCos* fsca_table() noexcept;
-}  // namespace detail
-
-inline void fsca(Ctx& c, unsigned n) noexcept {
-    const detail::SinCos& e = detail::fsca_table()[c.fpul & 0xFFFFu];
-    c.fr[n] = e.s;
-    c.fr[n + 1] = e.c;
-}
-
-// FIPR FVm,FVn: FR[n+3] = dot(FV[m], FV[n]). Products are exact in double (24+24 significand
-// bits), the sum is accumulated in double left to right and rounded to single once: this is the
-// reference (Flycast) evaluation and it is contraction-proof, since an FMA of an exact product
-// equals the separate multiply and add.
-inline void fipr(Ctx& c, unsigned m, unsigned n) noexcept {
-    const float* a = &c.fr[n];
-    const float* b = &c.fr[m];
-    double d = static_cast<double>(a[0]) * b[0];
-    d += static_cast<double>(a[1]) * b[1];
-    d += static_cast<double>(a[2]) * b[2];
-    d += static_cast<double>(a[3]) * b[3];
-    c.fr[n + 3] = static_cast<float>(d);
-}
-
-// FTRV XMTRX,FVn: FV[n] = XMTRX * FV[n], XMTRX being the back bank as a 4x4 column-major matrix.
-// Same double accumulation as FIPR, one row at a time, left to right.
-inline void ftrv(Ctx& c, unsigned n) noexcept {
-    const float* v = &c.fr[n];
-    const float x = v[0], y = v[1], z = v[2], w = v[3];
-    const float* xm = c.xf;
-    double r[4];
-    for (unsigned i = 0; i < 4; ++i) {
-        r[i] = static_cast<double>(xm[i]) * x + static_cast<double>(xm[i + 4]) * y +
-               static_cast<double>(xm[i + 8]) * z + static_cast<double>(xm[i + 12]) * w;
-    }
-    for (unsigned i = 0; i < 4; ++i) c.fr[n + i] = static_cast<float>(r[i]);
-}
+// Keep existing generated units, native helpers and tests source-compatible.
+using fp::fipr;
+using fp::fmac;
+using fp::fsca;
+using fp::ftrc;
+using fp::ftrv;
 
 // LDS Rm,FPSCR: store, swap banks if FR changed, and program the host rounding/denormal mode.
 inline void write_fpscr(Ctx& c, std::uint32_t v) noexcept {

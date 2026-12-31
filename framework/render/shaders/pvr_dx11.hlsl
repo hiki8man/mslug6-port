@@ -54,6 +54,14 @@ Fragment geometry_vertex(Vertex v) {
     return out_vertex;
 }
 
+// Keep the guest UV and perspective interpolation unchanged. Each strip owns
+// its vertices, and all vertices of a tile carry the same integer pixel origin.
+Fragment atlas_vertex(Vertex v, uint2 tile : TEXCOORD1,
+                      out nointerpolation float2 origin : TEXCOORD2) {
+    origin = float2(tile);
+    return geometry_vertex(v);
+}
+
 float fog_factor(float depth) {
     const float z = clamp(depth * fog_params.x, 1.0, 255.9999);
     const float exponent = floor(log2(z));
@@ -64,7 +72,7 @@ float fog_factor(float depth) {
     return lerp(factors.x, factors.y, frac(mantissa));
 }
 
-float2 source_uv(float2 uv) {
+float2 source_uv(float2 uv, float2 origin) {
     if (sprite_tile.w == 0.0)
         return uv;
     // Keep both bilinear taps inside the current tile. Resolve nearest texels
@@ -72,7 +80,7 @@ float2 source_uv(float2 uv) {
     float2 local = clamp(uv * sprite_tile.w, 0.5, sprite_tile.w - 0.5);
     if ((mode & 4096) != 0)
         local = floor(local) + 0.5;
-    return (sprite_tile.xy + local) * sprite_tile.z;
+    return (origin + local) * sprite_tile.z;
 }
 
 float4 sprite_pixel(float2 p) {
@@ -142,7 +150,8 @@ float4 sample_grid_texel(float3 uv_w, float2 fallback_uv, float2 dx, float2 dy, 
     else if (pal_mode == 2u)
         tap = sample_palette_bilinear(clamped);
     else
-        tap = source_texture.SampleGrad(source_sampler, source_uv(clamped), dx * scale, dy * scale);
+        tap = source_texture.SampleGrad(source_sampler, source_uv(clamped, sprite_tile.xy),
+                                        dx * scale, dy * scale);
     if (use_texture_alpha)
         tap.rgb *= tap.a;
     return tap;
@@ -175,7 +184,7 @@ float4 sample_integer_texture_grid(Fragment f) {
     return filtered;
 }
 
-float4 geometry_pixel(Fragment f) : SV_Target {
+float4 shade_geometry(Fragment f, float2 origin) {
     float4 grid_texel = 0.0;
     if (texture_step > 0.0)
         grid_texel = sample_integer_texture_grid(f);
@@ -218,7 +227,7 @@ float4 geometry_pixel(Fragment f) : SV_Target {
         else if (pal_mode == 2u)
             texel = sample_palette_bilinear(uv);
         else
-            texel = source_texture.Sample(source_sampler, source_uv(uv));
+            texel = source_texture.Sample(source_sampler, source_uv(uv, origin));
         if ((mode & 1024) != 0)
             texel.rgb = texel.a > 0.0 ? texel.rgb / texel.a : 0.0;
         if ((mode & 8) != 0)
@@ -247,6 +256,14 @@ float4 geometry_pixel(Fragment f) : SV_Target {
     if ((mode & 32) != 0 && colour.a < alpha_ref)
         discard;
     return saturate(colour);
+}
+
+float4 geometry_pixel(Fragment f) : SV_Target {
+    return shade_geometry(f, sprite_tile.xy);
+}
+
+float4 atlas_pixel(Fragment f, nointerpolation float2 origin : TEXCOORD2) : SV_Target {
+    return shade_geometry(f, sprite_tile.xy + origin);
 }
 
 struct PresentVertex {

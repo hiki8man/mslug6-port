@@ -31,12 +31,30 @@ public:
     virtual void on_render_background(std::uint32_t, render::Frame&, const render::Polygon&,
                                       const TextureHash&, bool) const {}
     virtual void on_run_stopped(System&) {}
+    // Optional preflight on frames with a borrowed vertex prefix. Polygon indices are
+    // absolute, but frame.vertices contains only the CPU tail. Return false only if the
+    // callback would have no effect. Existing callbacks always receive all vertices.
+    virtual bool may_patch_background(std::uint32_t, const render::Frame&, const render::Polygon&,
+                                      const TextureHash&, bool) const {
+        return true;
+    }
 
 protected:
     explicit Patch(PatchMenuEntry menu) : menu_(menu) {}
 
 private:
     PatchMenuEntry menu_;
+};
+
+// Opt out of CPU texture transforms for the lifetime of this patch. The final
+// hook keeps an inherited opt-out from silently hiding a future pixel edit.
+class NonTexturePatch : public Patch {
+protected:
+    using Patch::Patch;
+
+private:
+    void on_texture_decoded(const render::TextureInfo&, std::uint64_t,
+                            std::span<std::uint32_t>) const final {}
 };
 
 }  // namespace dream::boot

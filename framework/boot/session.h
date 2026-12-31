@@ -10,7 +10,7 @@
 #ifdef DREAM_WITH_RENDERER
 #include "dream/render/window.h"
 
-#include "boot/lobby.h"
+#include "session/lobby.h"
 #endif
 
 namespace dream::boot {
@@ -23,6 +23,9 @@ struct BootSession {
     std::uint64_t prior_frames = 0;
     std::uint64_t prior_cycles = 0;
     bool restart = false;
+    // A slot load or a host restart ends a linear input recording. Keep
+    // this flag across P2P too, even when the offline clock is reset.
+    bool recording_finished = false;
 #ifdef DREAM_WITH_RENDERER
     dream::render::Window window;
     OpenLobby open_lobby;

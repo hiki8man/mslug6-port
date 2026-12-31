@@ -136,7 +136,6 @@ private:
                                   const char* display = nullptr);
     void draw_choices(float scale);
 
-    void create_ui_context();
     void draw_contents(const OverlayState& state, Actions& actions);
     void draw_main_page(Actions& actions, float scale);
     void draw_more_page(Actions& actions, float scale);
@@ -163,7 +162,6 @@ private:
     void apply_scaled_style(float scale);
     float update_ui_scale();
     void draw_fps_corner(float scale, double fps, double speed);
-    void load_cjk_font();
     void load_config_toml();
     void load_patches_from_file(const std::string& path);
 

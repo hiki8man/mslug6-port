@@ -149,7 +149,7 @@ to force replay for comparison. The session summary reports `reused`.
 
 Each player needs a matching release and local cartridge dump. Install paths,
 TOML formatting, renderer choices and personal controls and volume can differ.
-Use window builds on both PCs. Update both peers to [simulation core 4](#compatibility-checks).
+Use window builds on both PCs. Check [compatibility](#compatibility-checks) before connecting.
 
 1. Open **Tab → P2P Play**. The game pauses and keeps the current
    single-player picture visible behind the lobby.
@@ -209,15 +209,22 @@ without encryption or peer authentication.
 
 ## Compatibility checks
 
-This version uses **protocol 2, simulation core 4**. Core 3 peers must update
-before joining. The protocol works across x86 and x64 without exchanging
+This version uses **protocol 2, simulation core 4, SH-4 math revision 1 and timing revision 1**.
+Update both peers together. The protocol works across x86 and x64 without exchanging
 local save states. Keep the same interpreter mode and game translation on both
 peers. With [external AOT](framework-aot.md#replace-an-external-core) use
 the corresponding core update for each CPU architecture. A successful
 handshake cannot prove that two different translations behave identically.
 
+The mode word carries the [SH-4 math revision](emitter-design.md#fpu-wp13)
+in bits 31–16, the [timing revision](emitter-design.md#sh-4-issue-timing-and-interrupt-checks-adr-7)
+in bits 15–8 and flags in bits 7–0. Peers and traces from builds without the
+timing field have revision zero. A mismatch stops negotiation or trace
+verification before simulation. External AOT cores must also match the local
+framework's math and timing revisions before joining a session.
+
 The lobby and direct IP sessions use the same compatibility record. The
-handshake compares protocol, simulation core, game and rules revisions,
+handshake compares protocol, simulation core, math, timing, game and rules revisions,
 renderer/interpreter modes, translated program CRC32, cartridge identity
 and the ordered list of enabled session patches. Cartridge identity covers
 the game ID, entry and load/link addresses, region, payload layout, board
@@ -237,6 +244,7 @@ first build that requires the change.
 | --- | --- |
 | `Compatibility::protocol` | UDP messages or GekkoNet wire behavior changes |
 | `Compatibility::core` | CPU, device, timing or checkpoint semantics change |
+| [`sh4::fp::kMathVersion`](../framework/runtime/include/dream/runtime/sh4/math/version.h) | Guest-visible floating-point results change |
 | `game_revision` in `game/netplay/load.cpp` | Game translation or native overrides change simulation behavior |
 | `rules_revision` in the same file | Board defaults, room rules or patch behavior change without changing patch names |
 
@@ -316,8 +324,9 @@ selection. Cropping starts at 640×448. Stretch follows the local profile.
 The filter stays on Original to keep local sprite tagging out of synchronized state.
 Direct3D 11 and Vulkan present on a dedicated thread. Direct3D 9Ex and
 OpenGL draw on the SDL window thread, which polls events while waiting for
-new frames. Simulation runs independently in both cases. Offline and online
-play sample the latest controller and coin states once per new VBlank.
+new frames. Simulation runs independently in both cases. Offline play can sample the
+controller again at a Maple read. Online play fixes one controller sample
+per new VBlank for both peers. Coin switches advance at the VBlank boundary.
 Presses released between samples are ignored, including during network waits.
 The session resolves opposing directions once and reuses the result on retries
 of the same frame. Rollback uses the recorded frame inputs. Menu navigation

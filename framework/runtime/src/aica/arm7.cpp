@@ -9,6 +9,8 @@
 #include "dream/runtime/checkpoint.h"
 #include "dream/runtime/mem/write_watch.h"
 
+#include "arm7_manatee.h"
+
 namespace dream::aica {
 
 namespace {
@@ -73,6 +75,10 @@ void Arm7::write(std::uint8_t* ram, std::uint32_t addr, T value) {
     }
     bus_.arm_reg_write(addr & 0x7FFFu, static_cast<std::uint32_t>(value), sizeof(T));
 }
+
+// The native driver tests exercise the same guarded stores from another TU.
+template void Arm7::write<std::uint8_t>(std::uint8_t*, std::uint32_t, std::uint8_t);
+template void Arm7::write<std::uint32_t>(std::uint8_t*, std::uint32_t, std::uint32_t);
 
 std::uint32_t Arm7::fetch(const std::uint8_t* ram, std::uint32_t addr) {
     std::uint32_t v;
@@ -325,10 +331,14 @@ void Arm7::run(int cycles) {
         return;
     // Cache only the address. Fetches still see writes made earlier in this slice.
     auto* const ram = bus_.aram();
+    const bool native_driver = native::sdk::enabled(native::sdk::Module::Manatee);
+    auto* const driver = native_driver && watch.left <= 0 ? &Manatee::cache() : nullptr;
     while (ticks_ < 0 && enabled_) {
         if (r_[INTR_PEND].I)
             fiq();
         const std::uint32_t prev_pc = r_[R15_ARM_NEXT].I;
+        if (driver && driver->advance(*this, ram, prev_pc))
+            continue;
         const bool watched = prev_pc == watch.pc && watch.left > 0;
         if (watched) {
             --watch.left;

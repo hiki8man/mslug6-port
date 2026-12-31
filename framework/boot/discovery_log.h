@@ -12,8 +12,8 @@
 #include "dream/runtime/system.h"
 
 #include "boot/boot.h"
-#include "boot/boot_profile.h"
-#include "boot/discovery.h"
+#include "session/boot_profile.h"
+#include "session/discovery.h"
 
 namespace dream::boot {
 

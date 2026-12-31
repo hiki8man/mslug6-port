@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "dream/render/display_list.h"
+#include "dream/render/dx11/strip_batch.h"
 #include "dream/render/fog.h"
 #include "dream/render/linear_sprite_atlas.h"
 #include "dream/render/presentation.h"
@@ -38,6 +39,8 @@ class Renderer {
 public:
     using TextureTransform = ::dream::render::TextureTransform;
 
+    ~Renderer();
+    void set_batch_mode(BatchMode mode) noexcept { batch_mode_ = mode; }
     bool create(SDL_Window* window, bool vsync, bool validation);
     bool resize_target(Target& target, std::uint32_t width, std::uint32_t height);
     void set_memory(std::span<const std::uint8_t> vram, TextureTransform transform);
@@ -96,13 +99,14 @@ private:
         ID3D11ShaderResourceView* view;
         SpriteRegion region;
     };
-    struct DrawItem {
-        const Polygon* polygon;
-        float depth;
-        bool translucent, punch_through;
+    struct StreamBuffer {
+        ComPtr<ID3D11Buffer> buffer;
+        std::size_t capacity = 0;
     };
 
     bool create_shaders();
+    bool create_atlas_shaders();
+    void prepare_batches(std::size_t vertex_count, float integer_texture_step);
     bool ensure_sprite_pipeline(SpriteFilter filter);
     bool probe_sprite_compute();
     bool prepare_filtered_sprites(const Frame& frame);
@@ -110,7 +114,9 @@ private:
                                    std::span<const std::uint32_t> pixels);
     bool create_states();
     bool update_constants(ID3D11Buffer* buffer, const void* data, std::size_t bytes);
-    bool update_vertices(std::span<const Vertex> vertices);
+    bool map_stream(StreamBuffer& stream, UINT bind, std::size_t bytes,
+                    D3D11_MAPPED_SUBRESOURCE& mapped);
+    bool upload(StreamBuffer& stream, UINT bind, std::span<const std::byte> data);
     bool prepare_textures(const Frame& frame);
     void evict_textures(std::size_t target, bool force);
     Binding texture(const SpriteAtlas::Entry& source);
@@ -128,11 +134,15 @@ private:
     ComPtr<ID3D11VertexShader> geometry_vs_, present_vs_;
     ComPtr<ID3D11PixelShader> geometry_ps_, present_ps_;
     ComPtr<ID3D11InputLayout> input_layout_;
+    ComPtr<ID3D11VertexShader> atlas_vs_;
+    ComPtr<ID3D11PixelShader> atlas_ps_;
+    ComPtr<ID3D11InputLayout> atlas_layout_;
     std::array<ComPtr<ID3D11ComputeShader>, 3> sprite_shaders_;
     ComPtr<ID3D11Buffer> sprite_constants_;
     ComPtr<ID3D11Texture2D> sprite_source_;
     ComPtr<ID3D11ShaderResourceView> sprite_source_view_;
-    ComPtr<ID3D11Buffer> vertices_, frame_constants_, draw_constants_;
+    ComPtr<ID3D11Buffer> frame_constants_, draw_constants_;
+    StreamBuffer vertices_, indices_, origins_;
     std::array<ComPtr<ID3D11DepthStencilState>, 16> depth_states_;
     std::array<ComPtr<ID3D11RasterizerState>, 4> raster_states_;
     std::array<ComPtr<ID3D11BlendState>, 64> blend_states_;
@@ -158,6 +168,16 @@ private:
     std::unordered_map<std::uint32_t, SpriteBinding> frame_sprites_;
     std::vector<SpriteFallbackDraw> sprite_fallbacks_;
     std::vector<DrawItem> items_;
+    StripBatch batch_;
+    BatchMode batch_mode_ = BatchMode::Off;
+    bool batch_stats_ = false;
+    std::uint64_t frames_ = 0, strips_ = 0, draws_ = 0, atlas_runs_ = 0;
+    struct {
+        unsigned long long direct = 0, vertices = 0, fallback = 0;
+        bool timings = false;
+        unsigned long long frames = 0, texture_ns = 0, upload_ns = 0, setup_ns = 0;
+        unsigned long long sort_ns = 0, batch_ns = 0, submit_ns = 0;
+    } native_;
     std::vector<Vertex> filtered_vertices_;
     SpriteFilter sprite_filter_ = SpriteFilter::ScaleNxPlus;
     SpriteCacheStats sprite_cache_;
@@ -169,7 +189,6 @@ private:
     bool sprite_compute_probed_ = false;
     bool sprite_compute_available_ = true;
     Target uploaded_;
-    std::size_t vertex_capacity_ = 0;
     std::uint32_t width_ = 0, height_ = 0, presented_width_ = 0, presented_height_ = 0;
     bool vsync_ = true, allow_tearing_ = false;
     std::string error_;

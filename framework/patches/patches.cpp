@@ -1,6 +1,9 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "dream/render/display_list.h"
+#include "dream/render/texture.h"
+
 #include "patch.h"
 
 namespace dream::boot {
@@ -115,6 +118,18 @@ void Patches::on_display_render(std::uint64_t frame) {
     for (auto& patch : patches_) patch->on_display_render(frame);
 }
 
+render::TextureTransform Patches::texture_transform() const {
+    // Keep the conservative path for unannotated patches, even when currently
+    // disabled. Live settings can change without recreating the texture cache.
+    if (std::ranges::all_of(patches_, [](const auto& patch) {
+            return dynamic_cast<const NonTexturePatch*>(patch.get()) != nullptr;
+        }))
+        return {};
+    return {[this](const render::TextureInfo& info, std::uint64_t hash,
+                   std::span<std::uint32_t> pixels) { on_texture_decoded(info, hash, pixels); },
+            texture_filter_};
+}
+
 void Patches::on_texture_decoded(const render::TextureInfo& texture, std::uint64_t content_hash,
                                  std::span<std::uint32_t> pixels) const {
     for (const auto& patch : patches_) patch->on_texture_decoded(texture, content_hash, pixels);
@@ -132,8 +147,14 @@ std::vector<RenderBackgroundPatch> Patches::capture_render_background(System& sy
 void Patches::on_render_background(std::span<const RenderBackgroundPatch> captured,
                                    render::Frame& frame, const render::Polygon& background,
                                    const TextureHash& texture_hash, bool show_overscan) {
-    for (const auto& [patch, state] : captured)
+    for (const auto& [patch, state] : captured) {
+        if (frame.has_native()) {
+            if (!patch->may_patch_background(state, frame, background, texture_hash, show_overscan))
+                continue;
+            frame.materialize_vertices();
+        }
         patch->on_render_background(state, frame, background, texture_hash, show_overscan);
+    }
 }
 
 void Patches::on_run_stopped(System& sys) {

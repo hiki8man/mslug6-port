@@ -1,7 +1,7 @@
 #include <array>
 
-#include "boot/discovery.h"
 #include "doctest.h"
+#include "session/discovery.h"
 
 using dream::boot::discovery_entry;
 

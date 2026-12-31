@@ -2,13 +2,10 @@
 
 #include <memory>
 
-#include "boot/lobby.h"
-#include "netplay/room.h"
+#include "session/lobby.h"
+#include "netplay/command.h"
 
 namespace dream::netplay {
-
-using PlayMatch =
-    std::function<int(SessionProfile&, Room&, const RoomOptions&, Parameters, OutputSink*)>;
 
 int run_lobby(const char* executable, const boot::GameProfile& game, const Boot& start,
               const RoomOptions& defaults, Parameters requested, const PlayMatch& play);

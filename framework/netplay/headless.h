@@ -4,7 +4,7 @@
 #include "netplay/machine.h"
 
 #ifdef DREAM_WITH_RENDERER
-#include "boot/lobby.h"
+#include "session/lobby.h"
 #endif
 
 namespace dream::netplay {

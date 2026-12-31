@@ -9,8 +9,8 @@
 #include "dream/runtime/pvr/core.h"
 #include "dream/runtime/system.h"
 
-#include "boot/video/render_sequence.h"
 #include "doctest.h"
+#include "video/render_sequence.h"
 
 namespace {
 namespace fs = std::filesystem;

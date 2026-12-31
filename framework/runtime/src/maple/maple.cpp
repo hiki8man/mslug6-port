@@ -393,7 +393,8 @@ void Bus::start_dma() {
                     if (expansion_[port][slot])
                         sender |= static_cast<std::uint8_t>(1u << slot);
             if (dev) {
-                if (!sampled && command == kGetCondition) {
+                if (!sampled && command == kGetCondition && !args.empty() && args[0] == kInput &&
+                    (dev->functions() & kInput) != 0) {
                     sampled = true;
                     if (before_condition_read)
                         before_condition_read();

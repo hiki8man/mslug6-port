@@ -9,20 +9,13 @@
 //   * Hiding a function so the interpreter runs it instead cannot redirect a call the emitter
 //     resolved statically, which is most of them (docs/runtime-devinterp.md).
 //
-// This asks the narrow question instead. At a function's entry the context is saved and stores
-// start being journalled. At its exit the journal is undone, putting memory back as it was, the
-// interpreter runs the same function from the same context, and the two exits are compared:
-// registers, and the sequence of stores. Then the interpreter's stores are undone and the
-// translated ones put back, so the run carries on exactly as it would have.
-//
-// It does not care how the function was called, which is what defeated hiding, and it does not care
-// when interrupts land, which is what defeated whole-run comparison.
-//
-// Some calls cannot be compared and are counted rather than guessed at: one that writes to a device
-// register (the write cannot be undone and must not be repeated), one that does not return
-// normally, and one that takes an interrupt while it runs.
+// Only the translated call owns the machine. Record its guest bus transactions, then give
+// the interpreter a private CPU and a data bus that consumes that record. No second MMIO
+// access, FIFO submission, scheduler invocation, RAM store or write-watch notification.
+// Calls that cross a scheduler poll, trap or non-local return are excluded explicitly.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <unordered_set>
@@ -41,12 +34,16 @@ struct Divergence {
 class Replay {
 public:
     Replay(sh4::Ctx& ctx, mem::DcMemory& memory) : ctx_(ctx), memory_(memory) {}
+    ~Replay();
+    Replay(const Replay&) = delete;
+    Replay& operator=(const Replay&) = delete;
 
     // Called at the entry and the exit of a guest function by hooks the emitter plants under
     // --replay-hooks. Nested calls are ignored: only the outermost function under comparison is
     // replayed, because replaying it replays everything it called.
     void enter(std::uint32_t function, std::uint32_t assumed_mode = 0);
-    void exit(std::uint32_t function);
+    void exit(std::uint32_t function, bool unwinding = false);
+    void interrupt(const sh4::Ctx& ctx);
 
     // Points at the run's delivered-interrupt count. A call that took an interrupt while it ran
     // cannot be compared: the handler's work is in the translated run's stores and the replay does
@@ -66,6 +63,7 @@ public:
 
     std::uint64_t compared = 0, skipped_device = 0, skipped_interrupt = 0, skipped_nonlocal = 0,
                   skipped_too_long = 0;
+    std::uint64_t bus_calls = 0, sq_bursts = 0;
     // Calls that arrived in a floating-point mode other than the one the function was compiled for.
     // This needs no replay at all: the emitter's assumption travels with the hook and is checked
     // against FPSCR on the way in, so one run names every function the inference got wrong.
@@ -78,16 +76,34 @@ public:
     const std::vector<Divergence>& divergences() const noexcept { return divergences_; }
 
 private:
+    friend class mem::DcMemory;
+    friend void set_replay(Replay* r) noexcept;
+    class Bus;
+    struct Access {
+        std::uint32_t address;
+        unsigned size;  // 32 denotes PREF and value indexes packets_
+        bool write;
+        std::uint64_t value;
+    };
+    using Packet = std::array<std::uint32_t, 8>;
+    std::uint64_t capture(std::uint32_t a, unsigned size, bool write, std::uint64_t v = 0);
+    void detach() noexcept;
     void enter_impl(std::uint32_t function);
     bool wanted(std::uint32_t function) const;
     // Compares the interpreted exit against the translated one, appending to divergences_.
-    void compare(std::uint32_t function, const sh4::Ctx& translated,
-                 const std::vector<mem::DcMemory::WriteRecord>& translated_writes);
+    void compare(std::uint32_t function, const sh4::Ctx& interpreted, const std::string& bus_error);
 
     sh4::Ctx& ctx_;
     mem::DcMemory& memory_;
     unsigned depth_ = 0;
+    unsigned active_depth_ = 0;
     bool replaying_ = false;
+    std::uint8_t* fast_read_ = nullptr;
+    std::uint8_t* fast_write_ = nullptr;
+    std::uint32_t entry_sq_[2][8]{};
+    std::vector<Access> events_;
+    std::vector<Packet> packets_;
+    bool bus_call_ = false;
     std::unordered_set<std::uint32_t> too_long_;
     std::uint32_t active_ = 0;
     sh4::Ctx entry_{};

@@ -1156,6 +1156,7 @@ void Mixer::dsp_step() {
     s32 FRC_REG = 0, Y_REG = 0;
     u32 ADRS_REG = 0;
     DspState& st = dsp_;
+    mem::WriteWatch::Batch writes;
     for (int step = 0; step < dsp_end_; ++step) {
         const DspOp& op = dsp_ops_[step];
         if (op.all_zero) {
@@ -1224,7 +1225,7 @@ void Mixer::dsp_step() {
             if (op.mwt) {
                 const u16 w = dsp_pack(SHIFTED);
                 const auto off = ADDR & kAramMask & ~1u;
-                mem::WriteWatch::before(mem::Bank::Aram, aram_, off, 2);
+                writes.before(mem::Bank::Aram, aram_, off, 2);
                 std::memcpy(aram_ + off, &w, 2);
             }
         }

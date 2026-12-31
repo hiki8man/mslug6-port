@@ -1,6 +1,7 @@
 #include "aw/aw_flash.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -8,7 +9,11 @@
 
 namespace dream::aw {
 
-Flash::Flash() : data_(kSize, 0xFF) {}
+Flash::Flash()
+    : data_(kSize, 0xFF),
+      read_zero_(std::getenv("DREAM_AW_FLASH_ZERO") != nullptr),
+      trace_spin_(std::getenv("DREAM_AW_FLASH_SPIN") != nullptr),
+      trace_writes_(std::getenv("DREAM_AW_FLASH_DEBUG") != nullptr) {}
 
 void Flash::reset_interface() noexcept {
     state_ = State::kArray;
@@ -33,9 +38,9 @@ bool Flash::save(const std::filesystem::path& path) const {
 
 std::uint32_t Flash::read(std::uint32_t addr, unsigned size) {
     ++stats_.reads;
-    if (std::getenv("DREAM_AW_FLASH_ZERO"))
+    if (read_zero_)
         return 0;
-    if (std::getenv("DREAM_AW_FLASH_SPIN") && stats_.reads % 2000000u == 0)
+    if (trace_spin_ && stats_.reads % 2000000u == 0)
         std::fprintf(stderr, "flash spin read addr=%05x size=%u\n", addr & (kSize - 1), size);
     if ((addr & 0x10000u) != 0)
         ++stats_.reads_hi;
@@ -68,7 +73,7 @@ void Flash::write(std::uint32_t addr, std::uint32_t value, unsigned size) {
 
 void Flash::write_byte(std::uint32_t addr, std::uint8_t v) {
     const std::uint32_t off = addr & (kSize - 1);
-    if (std::getenv("DREAM_AW_FLASH_DEBUG")) {
+    if (trace_writes_) {
         static unsigned shown = 0;
         if (shown < 80) {
             ++shown;
@@ -138,7 +143,7 @@ void Flash::write_byte(std::uint32_t addr, std::uint8_t v) {
 void Flash::program_byte(std::uint32_t addr, std::uint8_t value) {
     // Programming can only clear bits, and the board is done instantly here, so a polling loop
     // reads back the byte it wrote on its first pass.
-    if (std::getenv("DREAM_AW_FLASH_DEBUG")) {
+    if (trace_writes_) {
         static unsigned shown = 0;
         if (shown < 12) {
             ++shown;
@@ -164,7 +169,7 @@ void Flash::erase_sector(std::uint32_t addr) {
     for (const Sector& s : kSectors) {
         if (off < s.start || off >= s.start + s.len)
             continue;
-        if (std::getenv("DREAM_AW_FLASH_DEBUG"))
+        if (trace_writes_)
             std::fprintf(stderr, "flash erase sector cmd=%05x -> %05x..%05x\n", off, s.start,
                          s.start + s.len - 1);
         data_.erase(s.start, s.len);

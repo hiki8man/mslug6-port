@@ -28,7 +28,8 @@ add_library(dream::render ALIAS dream_render)
 # The device-independent half is tested on every runner, with or without a GPU.
 if(DREAM_BUILD_TESTS)
   add_executable(dream_render_tests tests/test_backend.cpp tests/test_display_list.cpp tests/test_texture.cpp
-    tests/test_sprite_atlas.cpp tests/test_linear_sprite_atlas.cpp tests/test_framebuffer.cpp
+    tests/test_sprite_atlas.cpp tests/test_linear_sprite_atlas.cpp tests/test_strip_batch.cpp
+    tests/test_framebuffer.cpp
     tests/test_presentation.cpp tests/test_tsp.cpp tests/test_background.cpp tests/test_fog.cpp
     tests/test_overlay.cpp tests/test_input.cpp tests/test_input_menu.cpp
     ${DREAM_ROOT}/framework/input/tests/test_profiles.cpp
@@ -109,7 +110,11 @@ if(DREAM_DX11 OR DREAM_VULKAN_DX11 OR DREAM_WINDOWS_DX_GL)
   function(dream_compile_pvr_shaders backend model result)
     set(_hlsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/pvr_${backend}.hlsl)
     set(_headers)
-    foreach(_entry geometry_vertex geometry_pixel present_vertex present_pixel)
+    set(_entries geometry_vertex geometry_pixel present_vertex present_pixel)
+    if(backend STREQUAL "dx11")
+      list(APPEND _entries atlas_vertex atlas_pixel)
+    endif()
+    foreach(_entry IN LISTS _entries)
       if(_entry MATCHES "vertex$")
         set(_profile vs_${model})
       else()
@@ -198,9 +203,20 @@ endif()
 # source and needs no compiler at run time. glslc ships with the Vulkan SDK.
 set(_spv_dir ${_shader_dir})
 set(_spv_headers)
+# Some portable glslc wrappers ignore -D. Generate the packed variant from the same source
+# so the position and interpolation code cannot drift between the two vertex layouts.
+set(_geometry ${CMAKE_CURRENT_SOURCE_DIR}/shaders/geometry.vert)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_geometry}")
+file(READ "${_geometry}" _glsl)
+string(REPLACE "#version 450" "#version 450\n#define AW_VK_PACKED 1" _glsl "${_glsl}")
+file(GENERATE OUTPUT "${_spv_dir}/geometry_packed.vert" CONTENT "${_glsl}")
 foreach(_shader triangle.vert triangle.frag geometry.vert geometry.frag present.vert present.frag
-                sprite_linear_softening.comp sprite_scale_nx_plus.comp sprite_xbrz.comp)
+                geometry_packed.vert sprite_linear_softening.comp sprite_scale_nx_plus.comp sprite_xbrz.comp)
   string(REPLACE "." "_" _sym ${_shader})
+  set(_source ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_shader})
+  if(_shader STREQUAL "geometry_packed.vert")
+    set(_source ${_spv_dir}/${_shader})
+  endif()
   set(_out ${_spv_dir}/${_sym}.h)
   set(_kernel_deps)
   if(_shader MATCHES "^sprite_")
@@ -213,10 +229,10 @@ foreach(_shader triangle.vert triangle.frag geometry.vert geometry.frag present.
   add_custom_command(
     OUTPUT ${_out}
     COMMAND ${DREAM_GLSLC} --target-env=vulkan1.1 -O
-            -mfmt=c -o ${_out}.inc ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_shader}
+            -mfmt=c -o ${_out}.inc ${_source}
     COMMAND ${CMAKE_COMMAND} -DIN=${_out}.inc -DOUT=${_out} -DSYM=${_sym}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/wrap_spirv.cmake
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_shader} ${_kernel_deps}
+    DEPENDS ${_source} ${_kernel_deps}
             ${CMAKE_CURRENT_SOURCE_DIR}/cmake/wrap_spirv.cmake
     COMMENT "glslc ${_shader}"
     VERBATIM)

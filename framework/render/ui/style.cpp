@@ -1,25 +1,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <filesystem>
 
 #include "dream/render/ui/overlay.h"
-#include "dream/runtime/i18n.h"
 
 #include <imgui.h>
 
 namespace dream::render::ui {
-
-void ImGuiOverlay::create_ui_context() {
-    IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.IniFilename = nullptr;
-    // MenuNavigation owns keyboard and controller focus on each page.
-    apply_mame_style();
-    apply_scaled_style(1.0f);
-    load_cjk_font();
-}
 
 void ImGuiOverlay::apply_mame_style() {
     ImGui::StyleColorsDark();
@@ -95,31 +82,6 @@ void ImGuiOverlay::draw_fps_corner(float scale, double fps, double speed) {
 
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(3);
-}
-
-void ImGuiOverlay::load_cjk_font() {
-    ImGuiIO& io = ImGui::GetIO();
-    static ImVector<ImWchar> ranges;
-    ranges.clear();
-    ImFontGlyphRangesBuilder builder;
-    builder.AddRanges(io.Fonts->GetGlyphRangesChineseFull());
-    const std::string glyph_text = dream::i18n::global().collect_glyph_text();
-    builder.AddText(glyph_text.c_str());
-    builder.AddText("×○□△↑↓←→");
-    builder.BuildRanges(&ranges);
-
-    const char* candidates[] = {
-        "C:/Windows/Fonts/msyh.ttc",   "C:/Windows/Fonts/msjh.ttc",    "C:/Windows/Fonts/msyh.ttf",
-        "C:/Windows/Fonts/simhei.ttf", "C:/Windows/Fonts/segoeui.ttf",
-    };
-    for (const char* path : candidates) {
-        std::error_code ec;
-        if (std::filesystem::exists(path, ec)) {
-            if (io.Fonts->AddFontFromFileTTF(path, 30.0f, nullptr, ranges.Data))
-                return;
-        }
-    }
-    io.Fonts->AddFontDefault();
 }
 
 }  // namespace dream::render::ui

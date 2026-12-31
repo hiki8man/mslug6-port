@@ -19,6 +19,14 @@ struct DeferredRte {
 
 void set_idle_skip(bool enabled) noexcept;
 void set_deferred_rte(DeferredRte config) noexcept;
+// A verified scheduler may execute an entire self-yield at the continuation
+// instead of entering translated code. A miss must leave the guest unchanged.
+// Keep DeferredRte and its original setter ABI stable for existing adapters.
+using DeferredIdle = bool (*)(void*, Ctx&, Memory&, std::uint32_t stop_pr, bool dispatch_observed);
+void set_deferred_rte_with_idle(DeferredRte config, DeferredIdle idle) noexcept;
+// A later registration on the same execution thread takes precedence.
+void clear_deferred_rte(void* owner) noexcept;
+bool deferred_rte_same_gbr(const Ctx& c) noexcept;
 bool deferred_rte_pending(const Ctx& c) noexcept;
 
 }  // namespace sh4

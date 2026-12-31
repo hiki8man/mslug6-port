@@ -5,8 +5,10 @@
 
 #include "dream/log_settings.h"
 #include "dream/render/ui/overlay.h"
+#include "dream/runtime/i18n.h"
 
 #include "doctest.h"
+#include "render/ui/menu_font.h"
 #include <imgui.h>
 
 namespace dream::render::ui {
@@ -84,6 +86,75 @@ struct MenuTest {
         REQUIRE(page() == Page::States);
     }
 };
+
+TEST_CASE_FIXTURE(MenuTest, "menu font has a stable fallback when no system font is available") {
+    MenuFont font;
+    ImFontAtlas atlas;
+    constexpr const char* missing[] = {"does-not-exist/aw-test.ttf"};
+    font.install(atlas, missing);
+    REQUIRE(atlas.Build());
+    REQUIRE(atlas.Fonts.Size == 1);
+    CHECK(atlas.Fonts[0]->FindGlyphNoFallback('A') != nullptr);
+    atlas.ClearTexData();
+    font.request("手柄");
+    CHECK_FALSE(font.prepare_upload(atlas));
+    CHECK(atlas.IsBuilt());
+}
+
+TEST_CASE_FIXTURE(MenuTest, "compact menu font extends once and survives texture recreation") {
+    MenuFont font;
+    ImFontAtlas atlas;
+    constexpr const char* paths[] = {"does-not-exist/aw-test.ttf", "C:/Windows/Fonts/msyh.ttc",
+                                     "C:/Windows/Fonts/segoeui.ttf",
+                                     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"};
+    font.install(atlas, paths);
+    REQUIRE(atlas.Sources.Size == 1);
+    if (atlas.Sources[0].GlyphRanges == atlas.GetGlyphRangesDefault())
+        return;  // No scalable system font on this test host.
+    const auto rasterize = [&] {
+        unsigned char* pixels = nullptr;
+        int width = 0, height = 0;
+        atlas.GetTexDataAsRGBA32(&pixels, &width, &height);
+        REQUIRE(pixels != nullptr);
+        REQUIRE(width * height < 4096 * 8192);
+        atlas.ClearTexData();
+        CHECK(atlas.TexPixelsAlpha8 == nullptr);
+        CHECK(atlas.TexPixelsRGBA32 == nullptr);
+        CHECK(atlas.IsBuilt());
+        return atlas.Fonts[0]->Glyphs.Size;
+    };
+    const int first = rasterize();
+    font.request(i18n::global().collect_glyph_text().c_str());
+    CHECK_FALSE(font.prepare_upload(atlas));
+    font.request("USB Ω");
+    REQUIRE(font.prepare_upload(atlas));
+    const int extended = rasterize();
+    CHECK(extended == first + 1);
+    CHECK(atlas.Fonts[0]->FindGlyphNoFallback(0x03a9) != nullptr);
+    font.request("Ω");
+    CHECK_FALSE(font.prepare_upload(atlas));
+    CHECK(rasterize() == extended);
+    font.request("雪山");
+    REQUIRE(font.prepare_upload(atlas));
+    rasterize();
+    font.request("雪山");
+    CHECK_FALSE(font.prepare_upload(atlas));
+    CHECK(atlas.Fonts[0]->FindGlyphNoFallback(0x03a9) != nullptr);
+}
+
+TEST_CASE("lobby labels and connection errors are in the menu's shared glyph catalog") {
+    i18n::Catalog catalog;
+    CHECK(catalog.format("lobby.error.disconnected", {"input confirmation timeout"}) ==
+          "input confirmation timeout");
+    CHECK(catalog.tr("lobby.error.execution") ==
+          std::string("Game execution failed. Check the local log."));
+    REQUIRE(catalog.set_language("zh_CN"));
+    CHECK(catalog.tr("lobby.runahead") == std::string("延时抵消 (RA)"));
+    CHECK(catalog.format("lobby.error.disconnected", {"peer left"}) == "对方连接中断或输入超时。");
+    REQUIRE(catalog.set_language("zh_TW"));
+    CHECK(catalog.tr("lobby.runahead") == std::string("延時抵消 (RA)"));
+    CHECK(catalog.collect_glyph_text().find("對方連線中斷或輸入逾時。") != std::string::npos);
+}
 
 TEST_CASE_FIXTURE(MenuTest, "menu wraps, jumps and restores the parent selection") {
     key(ImGuiKey_UpArrow);

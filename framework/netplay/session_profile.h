@@ -4,9 +4,9 @@
 
 #include "dream/runtime/sh4/translation_plan.h"
 
-#include "boot/boot.h"
-#include "boot/boot_profile.h"
 #include "netplay/adapter.h"
+#include "session/boot_profile.h"
+#include "session/game_profile.h"
 
 namespace dream::netplay {
 
@@ -20,6 +20,7 @@ struct SessionProfile {
     const boot::GameProfile& game;
     boot::BootProfile profile;
     boot::Patches patches;
+    std::uint32_t sdk_modules = 0;
     bool crop_enabled = false;
     bool cancelled = false;
 };

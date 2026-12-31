@@ -8,6 +8,8 @@
 #include <mutex>
 #include <thread>
 
+#include "dream/render/tsp.h"
+
 namespace dream::render {
 namespace {
 
@@ -153,6 +155,7 @@ void SpriteAtlas::prepare(const Frame& frame, std::span<const std::uint8_t> vram
             auto& entry = entries_[key(p)];
             entry.tcw = p.tcw;
             entry.tsp = p.tsp;
+            entry.filtered = entry.filtered || tsp_filter_mode(p.tsp) != 0;
             // Even one repeating use needs a standalone texture with hardware wrap.
             entry.tiled = entry.tiled || polygon_tiles(frame, p);
         }

@@ -111,7 +111,26 @@ bool vertex_is_64(u32 pcw) {
 
 }  // namespace
 
+void Frame::write_vertices(std::span<Vertex> dest) const noexcept {
+    if (dest.size() < vertex_count())
+        return;
+    Vertex* out = dest.data();
+    for_each_vertex([&](const Vertex& v) { *out++ = v; });
+}
+
+void Frame::materialize_vertices() {
+    if (!has_native())
+        return;
+    const auto tail = vertices.size();
+    vertices.resize(vertex_count());
+    std::move_backward(vertices.begin(), vertices.begin() + tail, vertices.end());
+    auto out = vertices.begin();
+    for (const auto& run : runs) run.visit([&](const Vertex& v) { *out++ = v; });
+    release_runs();
+}
+
 void Frame::clear() {
+    release_runs();
     vertices.clear();
     for (auto& l : lists) l.clear();
     modifiers.clear();
@@ -479,14 +498,13 @@ void DisplayList::close_list() {
 // genuinely wraps overshoots by whole multiples, so the tolerance can be loose without ever
 // mistaking a tiled polygon for a clamped one.
 bool polygon_tiles(const Frame& frame, const Polygon& polygon) {
-    constexpr float kSlack = 1.0f / 64.0f;
-    const std::size_t first = polygon.first;
+    if (polygon.first < frame.borrowed)
+        return polygon.native_tiles;
+    const std::size_t first = polygon.first - frame.borrowed;
     const std::size_t last = std::min(frame.vertices.size(), first + polygon.count);
     for (std::size_t i = first; i < last; ++i) {
         const Vertex& v = frame.vertices[i];
-        if (v.u < -kSlack || v.u > 1.0f + kSlack)
-            return true;
-        if (v.v < -kSlack || v.v > 1.0f + kSlack)
+        if (texture_repeats(v.u, v.v))
             return true;
     }
     return false;

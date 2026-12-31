@@ -1,8 +1,11 @@
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 
+#include "dream/render/display_list.h"
+#include "dream/render/texture.h"
 #include "dream/runtime/system.h"
 
 #include "doctest.h"
@@ -71,13 +74,130 @@ TEST_CASE("patch selection survives startup and live synchronization without boo
 TEST_CASE("texture filtering is optional for both empty and legacy patch registries") {
     const Patches empty({});
     CHECK(empty.empty());
+    CHECK_FALSE(empty.texture_transform().apply);
     constexpr std::array factories{make_patch};
     const Patches legacy(factories);
     CHECK_FALSE(legacy.empty());
     CHECK(legacy.texture_filter() == nullptr);
+    CHECK(legacy.texture_transform().matches({}));
     constexpr TextureTransformFilter filter = [](const render::TextureInfo&) { return false; };
     const Patches selected(factories, filter);
     CHECK(selected.texture_filter() == filter);
+}
+
+TEST_CASE("non-texture patches preserve GPU texture paths and legacy callbacks") {
+    struct CpuPatch final : NonTexturePatch {
+        CpuPatch() : NonTexturePatch({"cpu", "CPU", "test", MenuOption::toggle(true)}) {}
+        bool configure(int, const PatchOptions&) override { return true; }
+    };
+    struct PixelPatch final : Patch {
+        PixelPatch() : Patch({"pixel", "Pixel", "test", MenuOption::toggle(false), true}) {}
+        bool configure(int, const PatchOptions&) override { return false; }
+        void on_texture_decoded(const render::TextureInfo&, std::uint64_t hash,
+                                std::span<std::uint32_t> pixels) const override {
+            pixels[0] += static_cast<std::uint32_t>(hash);
+        }
+    };
+    constexpr PatchFactory cpu = []() -> std::unique_ptr<Patch> {
+        return std::make_unique<CpuPatch>();
+    };
+    constexpr PatchFactory pixel = []() -> std::unique_ptr<Patch> {
+        return std::make_unique<PixelPatch>();
+    };
+    constexpr std::array only_cpu{cpu};
+    const Patches cpu_registry(only_cpu);
+    CHECK_FALSE(cpu_registry.empty());
+    const auto none = cpu_registry.texture_transform();
+    CHECK_FALSE(none.apply);
+    render::TextureInfo info;
+    info.format = render::PixelFormat::Palette4;
+    CHECK(render::is_gpu_palette_eligible(info, none.matches(info)));
+    info.format = render::PixelFormat::Rgb565;
+    CHECK(render::is_native_16bit_eligible(info, none.matches(info)));
+
+    constexpr std::array mixed{cpu, pixel};
+    const Patches unfiltered(mixed);
+    CHECK(unfiltered.texture_transform().matches(info));
+    Patches filtered(mixed, [](const render::TextureInfo& t) { return t.vq; });
+    std::string error;
+    REQUIRE(filtered.configure({}, {"test", true, false}, error));
+    const auto transform = filtered.texture_transform();
+    CHECK_FALSE(transform.matches(info));
+    info.vq = true;
+    REQUIRE(transform.matches(info));
+    std::array<std::uint32_t, 1> pixels{42};
+    transform.apply(info, 5, pixels);
+    CHECK(pixels[0] == 47);
+}
+
+render::Frame borrowed_frame() {
+    // Three native vertices precede a four-vertex CPU background.
+    static constexpr render::VertexRun::Record records[] = {
+        {0, 0, 0, 0, 0, 11, 0}, {0, 0, 0, 0, 0, 22, 0}, {0, 0, 0, 0, 0, 33, 0}};
+    render::Frame frame;
+    frame.runs.push_back({records, nullptr, 3, 0});
+    frame.borrowed = 3;
+    frame.vertices.resize(4);
+    frame.vertices.front().base = 44;
+    frame.vertices.back().base = 77;
+    return frame;
+}
+
+class BackgroundPatch : public Patch {
+public:
+    BackgroundPatch() : Patch({"bg", "Background", "test", MenuOption::toggle(true)}) {}
+    bool configure(int, const PatchOptions&) override { return true; }
+    void on_render_background(std::uint32_t state, render::Frame& frame,
+                              const render::Polygon& background, const TextureHash&,
+                              bool) const override {
+        REQUIRE_FALSE(frame.has_native());
+        REQUIRE(frame.vertices.size() == 7);
+        CHECK(frame.vertices[0].base == 11);
+        CHECK(frame.vertices[2].base == 33);
+        CHECK(frame.vertices[background.first].base == 44);
+        CHECK(frame.vertices.back().base == 77);
+        frame.vertices[background.first].base = state;
+    }
+};
+
+TEST_CASE("legacy background patches receive complete vertices at absolute strip indices") {
+    const BackgroundPatch patch;
+    const std::array captured{RenderBackgroundPatch{&patch, 123}};
+    auto frame = borrowed_frame();
+    Patches::on_render_background(captured, frame, {3, 4}, {}, true);
+    REQUIRE_FALSE(frame.has_native());
+    REQUIRE(frame.vertices.size() == 7);
+    CHECK(frame.vertices[3].base == 123);
+}
+
+TEST_CASE("a negative background preflight preserves direct vertex submission") {
+    struct Skip final : BackgroundPatch {
+        mutable bool checked = false;
+        bool may_patch_background(std::uint32_t state, const render::Frame& frame,
+                                  const render::Polygon& background, const TextureHash& lookup,
+                                  bool overscan) const override {
+            CHECK(frame.has_native());
+            CHECK(background.first == frame.borrowed);
+            CHECK(overscan);
+            CHECK(lookup(background) == state);
+            checked = true;
+            return false;
+        }
+    } patch;
+    const std::array captured{RenderBackgroundPatch{&patch, 123}};
+    auto frame = borrowed_frame();
+    Patches::on_render_background(
+        captured, frame, {3, 4}, [](const render::Polygon&) { return 123u; }, true);
+    CHECK(patch.checked);
+    REQUIRE(frame.has_native());
+    CHECK(frame.vertices.size() == 4);
+    REQUIRE(frame.vertex_count() == 7);
+    std::array<render::Vertex, 7> output{};
+    frame.write_vertices(output);
+    CHECK(output[0].base == 11);
+    CHECK(output[2].base == 33);
+    CHECK(output[3].base == 44);
+    CHECK(output[6].base == 77);
 }
 
 TEST_CASE("patch defaults, legacy keys and type checks are shared by the overlay and boot") {

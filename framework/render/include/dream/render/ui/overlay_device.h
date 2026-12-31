@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 #include "dream/render/ui/overlay.h"
 
 #ifdef DREAM_WITH_DX11
@@ -19,11 +21,13 @@ class Window;
 
 namespace dream::render::ui {
 
+class MenuFont;
+
 // Lives inside a graphics device. Tear down ImGui's driver bindings while that
 // device and its window are still valid. Menu state belongs to the caller.
 class OverlayDevice {
 public:
-    explicit OverlayDevice(ImGuiOverlay& menu) : menu_(menu) {}
+    explicit OverlayDevice(ImGuiOverlay& menu);
     ~OverlayDevice();
     OverlayDevice(const OverlayDevice&) = delete;
     OverlayDevice& operator=(const OverlayDevice&) = delete;
@@ -51,8 +55,12 @@ public:
 #endif
 
 private:
+    void create_ui_context();
+    bool finish_init();
+    bool refresh_font();
     void destroy();
     ImGuiOverlay& menu_;
+    std::unique_ptr<MenuFont> font_;
     Window* window_ = nullptr;
 #ifdef DREAM_WITH_VULKAN
     VkDescriptorPool pool_ = VK_NULL_HANDLE;

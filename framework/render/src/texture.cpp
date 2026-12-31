@@ -2,6 +2,7 @@
 #include "dream/render/texture.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 
@@ -86,13 +87,14 @@ u16 read16(const u8* p) {
     return v;
 }
 
-}  // namespace
+// One 4 KiB table covers every PVR texture size, including VQ blocks and YUV pairs.
+constexpr auto spread_bits = [] {
+    std::array<u32, 1024> bits{};
+    for (u32 i = 1; i < bits.size(); ++i) bits[i] = (bits[i >> 1] << 2) | (i & 1u);
+    return bits;
+}();
 
-// The twiddled order interleaves the bits of y and x, y first, taking bits only while each
-// dimension still has some left. For a square texture this is the familiar Morton order; for a
-// rectangular one the longer dimension's remaining bits follow.
-std::uint32_t twiddle_index(std::uint32_t x, std::uint32_t y, std::uint32_t width,
-                            std::uint32_t height) {
+u32 twiddle_generic(u32 x, u32 y, u32 width, u32 height) {
     u32 rv = 0, shift = 0;
     u32 xs = width >> 1, ys = height >> 1;
     while (xs != 0 || ys != 0) {
@@ -110,6 +112,21 @@ std::uint32_t twiddle_index(std::uint32_t x, std::uint32_t y, std::uint32_t widt
         }
     }
     return rv;
+}
+
+}  // namespace
+
+std::uint32_t twiddle_index(std::uint32_t x, std::uint32_t y, std::uint32_t width,
+                            std::uint32_t height) {
+    if (x >= width || y >= height || !std::has_single_bit(width) || !std::has_single_bit(height) ||
+        std::min(width, height) > spread_bits.size())
+        return twiddle_generic(x, y, width, height);
+
+    // Interleave the low bits (y first) within a square. Only the longer axis
+    // can have bits above the mask, selecting a whole square in row order.
+    const u32 side = std::min(width, height);
+    const u32 mask = side - 1u;
+    return (spread_bits[x & mask] << 1) | spread_bits[y & mask] | (((x | y) & ~mask) * side);
 }
 
 std::uint32_t TextureInfo::size_bytes() const noexcept {
@@ -216,6 +233,20 @@ void unpack_palette(const std::uint32_t* palette_ram, PaletteFormat format, std:
 
 namespace {
 
+// The block loops below require full Morton squares. Check direct decoder
+// callers too, before sizing the output or computing mip and stride offsets.
+bool valid_layout(const TextureInfo& info) {
+    if (!info.width || !info.height || info.width > 1024 || info.height > 1024 ||
+        info.stride > 1024)
+        return false;
+    if (info.vq && ((info.width | info.height) & 1u))
+        return false;
+    if (info.format == PixelFormat::Yuv422 && (info.width & 1u))
+        return false;
+    return !info.twiddled ||
+           (!info.stride && std::has_single_bit(info.width) && std::has_single_bit(info.height));
+}
+
 // Where the base level of a mipmapped texture starts. The hardware stores the chain smallest
 // first, each level a quarter of the next, after a few bytes of padding.
 u32 mipmap_base_offset(const TextureInfo& info) {
@@ -262,76 +293,122 @@ u32 unpack_16(PixelFormat format, u16 p) {
     }
 }
 
+// VQ stores each block in column order. Arrange its two rows once so that
+// decoding an index only needs two contiguous writes to the destination.
+struct VqBlock {
+    u32 top[2];
+    u32 bottom[2];
+};
+
+VqBlock unpack_block(PixelFormat format, const u8* entry) {
+    return {{unpack_16(format, read16(entry)), unpack_16(format, read16(entry + 4))},
+            {unpack_16(format, read16(entry + 2)), unpack_16(format, read16(entry + 6))}};
+}
+
+bool decode_vq(const TextureInfo& info, const u8* vram, std::size_t vram_size, u32* out) {
+    constexpr u32 entries = 256;
+    constexpr u32 entry_bytes = 8;
+    const u32 cols = info.width / 2, rows = info.height / 2;
+    const std::size_t indices = entries * entry_bytes + mipmap_base_offset(info);
+    if (info.address > vram_size || indices > vram_size - info.address ||
+        static_cast<std::size_t>(cols) * rows > vram_size - info.address - indices)
+        return false;
+
+    const auto* book = vram + info.address;
+    const auto* codes = book + indices;
+    // Small levels can reference fewer blocks than there are codebook entries.
+    const bool expand = cols * rows > entries;
+    std::array<VqBlock, entries> blocks;
+    if (expand) {
+        for (u32 i = 0; i < entries; ++i)
+            blocks[i] = unpack_block(info.format, book + i * entry_bytes);
+    }
+    for (u32 y = 0; y < rows; ++y) {
+        auto* top = out + static_cast<std::size_t>(2 * y) * info.width;
+        auto* bottom = top + info.width;
+        for (u32 x = 0; x < cols; ++x) {
+            const u32 index = info.twiddled ? twiddle_index(x, y, cols, rows) : y * cols + x;
+            const u32 code = codes[index];
+            const auto block =
+                expand ? blocks[code] : unpack_block(info.format, book + code * entry_bytes);
+            std::memcpy(top + 2 * x, block.top, sizeof block.top);
+            std::memcpy(bottom + 2 * x, block.bottom, sizeof block.bottom);
+        }
+    }
+    return true;
+}
+
+// In PVR order a 2x2 group occupies four consecutive texels. Resolve one
+// address per group and scatter to two adjacent output rows, y bit first.
+template <class Pixel, class Visit>
+void untwiddle_blocks(u32 width, u32 height, Pixel* dst, Visit visit) {
+    for (u32 y = 0; y < height; y += 2) {
+        auto* row = dst + static_cast<std::size_t>(y) * width;
+        for (u32 x = 0; x < width; x += 2)
+            visit(twiddle_index(x, y, width, height), row + x, row + width + x);
+    }
+}
+
+template <class Pixel, class Lookup>
+bool decode_indexed(const TextureInfo& info, const u8* vram, std::size_t vram_size,
+                    std::size_t base, Pixel* dst, Lookup lookup) {
+    const u32 w = info.width, h = info.height;
+    const bool pal4 = info.format == PixelFormat::Palette4;
+    const std::size_t texels = static_cast<std::size_t>(w) * h;
+    const auto bytes = pal4 ? (texels + 1) / 2 : texels;
+    if (base > vram_size || bytes > vram_size - base)
+        return false;
+    const auto* src = vram + base;
+    if (!info.twiddled || w == 1 || h == 1) {
+        for (std::size_t i = 0; i < texels; ++i)
+            dst[i] = lookup(pal4 ? (src[i / 2] >> (4 * (i & 1))) & 15u : src[i]);
+    } else if (pal4) {
+        untwiddle_blocks(w, h, dst, [&](u32 i, Pixel* top, Pixel* bottom) {
+            const u8 a = src[i / 2], b = src[i / 2 + 1];
+            top[0] = lookup(a & 15u);
+            bottom[0] = lookup(a >> 4);
+            top[1] = lookup(b & 15u);
+            bottom[1] = lookup(b >> 4);
+        });
+    } else {
+        untwiddle_blocks(w, h, dst, [&](u32 i, Pixel* top, Pixel* bottom) {
+            top[0] = lookup(src[i]);
+            bottom[0] = lookup(src[i + 1]);
+            top[1] = lookup(src[i + 2]);
+            bottom[1] = lookup(src[i + 3]);
+        });
+    }
+    return true;
+}
+
 }  // namespace
 
 bool decode_texture(const TextureInfo& info, const std::uint8_t* vram, std::size_t vram_size,
                     const std::uint32_t* palette, std::vector<std::uint32_t>& out) {
+    if (!valid_layout(info))
+        return false;
     const u32 w = info.width, h = info.height, pitch = info.row_pitch();
     out.assign(static_cast<std::size_t>(w) * h, 0);
     if (info.format == PixelFormat::Reserved)
         return false;
+    if (info.vq)
+        return decode_vq(info, vram, vram_size, out.data());
 
-    const u32 base = info.address + mipmap_base_offset(info);
-    const auto in_range = [&](u32 offset, u32 bytes) {
-        return static_cast<std::size_t>(offset) + bytes <= vram_size;
-    };
-
-    if (info.vq) {
-        // The 256-entry codebook sits at the texture's address and the block indices follow it,
-        // so the index data starts 2 KB in (plus the mipmap chain when there is one).
-        const u32 codebook = info.address;
-        const u32 indices = info.address + 256u * 8u + mipmap_base_offset(info);
-        if (!in_range(codebook, 256 * 8))
-            return false;
-        const u32 blocks_x = w / 2, blocks_y = h / 2;
-        for (u32 by = 0; by < blocks_y; ++by) {
-            for (u32 bx = 0; bx < blocks_x; ++bx) {
-                const u32 index_offset =
-                    indices + (info.twiddled ? twiddle_index(bx, by, blocks_x, blocks_y)
-                                             : by * blocks_x + bx);
-                if (!in_range(index_offset, 1))
-                    return false;
-                const u8* entry =
-                    vram + codebook + static_cast<std::size_t>(vram[index_offset]) * 8;
-                // Within a codebook entry the four texels are themselves in twiddled order:
-                // (0,0), (0,1), (1,0), (1,1).
-                for (u32 t = 0; t < 4; ++t) {
-                    const u32 tx = t >> 1, ty = t & 1u;
-                    const u32 x = bx * 2 + tx, y = by * 2 + ty;
-                    out[static_cast<std::size_t>(y) * w + x] =
-                        unpack_16(info.format, read16(entry + t * 2));
-                }
-            }
-        }
-        return true;
-    }
+    const u32 offset = mipmap_base_offset(info);
+    if (info.address > vram_size || offset > vram_size - info.address)
+        return false;
+    const std::size_t base = static_cast<std::size_t>(info.address) + offset;
 
     switch (info.format) {
-        case PixelFormat::Palette4: {
-            if (!in_range(base, w * h / 2))
+        case PixelFormat::Palette4:
+        case PixelFormat::Palette8:
+            if (!palette ||
+                info.palette_base > (info.format == PixelFormat::Palette4 ? 1008u : 768u))
                 return false;
-            for (u32 y = 0; y < h; ++y)
-                for (u32 x = 0; x < w; ++x) {
-                    const u32 index = info.twiddled ? twiddle_index(x, y, w, h) : y * w + x;
-                    const u8 byte = vram[base + index / 2];
-                    const u32 nibble = (index & 1u) ? (byte >> 4) : (byte & 0xFu);
-                    out[static_cast<std::size_t>(y) * w + x] = palette[info.palette_base + nibble];
-                }
-            return true;
-        }
-        case PixelFormat::Palette8: {
-            if (!in_range(base, w * h))
-                return false;
-            for (u32 y = 0; y < h; ++y)
-                for (u32 x = 0; x < w; ++x) {
-                    const u32 index = info.twiddled ? twiddle_index(x, y, w, h) : y * w + x;
-                    out[static_cast<std::size_t>(y) * w + x] =
-                        palette[info.palette_base + vram[base + index]];
-                }
-            return true;
-        }
+            return decode_indexed(info, vram, vram_size, base, out.data(),
+                                  [&](u32 i) { return palette[info.palette_base + i]; });
         case PixelFormat::Yuv422: {
-            if (!in_range(base, info.stride ? info.size_bytes() : w * h * 2))
+            if ((info.stride ? info.size_bytes() : w * h * 2) > vram_size - base)
                 return false;
             // Two texels per four bytes. Twiddled YUV is stored as pairs, so the pair index is
             // twiddled over half the width.
@@ -351,7 +428,7 @@ bool decode_texture(const TextureInfo& info, const std::uint8_t* vram, std::size
         case PixelFormat::Rgb565:
         case PixelFormat::Argb4444:
         case PixelFormat::BumpMap: {
-            if (!in_range(base, info.stride ? info.size_bytes() : w * h * 2))
+            if ((info.stride ? info.size_bytes() : w * h * 2) > vram_size - base)
                 return false;
             for (u32 y = 0; y < h; ++y)
                 for (u32 x = 0; x < w; ++x) {
@@ -368,59 +445,37 @@ bool decode_texture(const TextureInfo& info, const std::uint8_t* vram, std::size
 
 bool decode_palette_indices(const TextureInfo& info, const std::uint8_t* vram,
                             std::size_t vram_size, std::vector<std::uint8_t>& out) {
-    if (!info.indexed() || info.vq || info.mipmapped)
+    if (!info.indexed() || info.vq || info.mipmapped || !valid_layout(info))
         return false;
-    const u32 w = info.width, h = info.height;
-    const u32 base = info.address;
-    const auto in_range = [&](u32 offset, u32 bytes) {
-        return static_cast<std::size_t>(offset) + bytes <= vram_size;
-    };
-    out.resize(static_cast<std::size_t>(w) * h);
-    if (info.format == PixelFormat::Palette4) {
-        if (!in_range(base, w * h / 2))
-            return false;
-        for (u32 y = 0; y < h; ++y)
-            for (u32 x = 0; x < w; ++x) {
-                const u32 index = info.twiddled ? twiddle_index(x, y, w, h) : y * w + x;
-                const u8 byte = vram[base + index / 2];
-                out[static_cast<std::size_t>(y) * w + x] =
-                    static_cast<u8>((index & 1u) ? (byte >> 4) : (byte & 0xFu));
-            }
-        return true;
-    }
-    if (!in_range(base, w * h))
-        return false;
-    for (u32 y = 0; y < h; ++y)
-        for (u32 x = 0; x < w; ++x) {
-            const u32 index = info.twiddled ? twiddle_index(x, y, w, h) : y * w + x;
-            out[static_cast<std::size_t>(y) * w + x] = vram[base + index];
-        }
-    return true;
+    out.resize(static_cast<std::size_t>(info.width) * info.height);
+    return decode_indexed(info, vram, vram_size, info.address, out.data(),
+                          [](u32 i) { return static_cast<u8>(i); });
 }
 
 bool decode_texture_16bit(const TextureInfo& info, const std::uint8_t* vram, std::size_t vram_size,
                           std::vector<std::uint16_t>& out) {
-    if (!is_native_16bit_eligible(info, false))
+    if (!is_native_16bit_eligible(info, false) || !valid_layout(info))
         return false;
     const u32 w = info.width, h = info.height, pitch = info.row_pitch();
     const u32 base = info.address;
     const u32 needed = info.stride ? info.size_bytes() : w * h * 2u;
-    if (static_cast<std::size_t>(base) + needed > vram_size)
+    if (base > vram_size || needed > vram_size - base)
         return false;
     out.resize(static_cast<std::size_t>(w) * h);
-    if (!info.twiddled) {
+    if (!info.twiddled || w == 1 || h == 1) {
         for (u32 y = 0; y < h; ++y)
             std::memcpy(out.data() + static_cast<std::size_t>(y) * w,
                         vram + base + static_cast<std::size_t>(y) * pitch * 2u,
                         static_cast<std::size_t>(w) * 2u);
         return true;
     }
-    for (u32 y = 0; y < h; ++y)
-        for (u32 x = 0; x < w; ++x) {
-            const u32 index = twiddle_index(x, y, w, h);
-            out[static_cast<std::size_t>(y) * w + x] =
-                read16(vram + base + static_cast<std::size_t>(index) * 2u);
-        }
+    untwiddle_blocks(w, h, out.data(), [&](u32 i, u16* top, u16* bottom) {
+        const u8* src = vram + base + i * 2u;
+        top[0] = read16(src);
+        bottom[0] = read16(src + 2);
+        top[1] = read16(src + 4);
+        bottom[1] = read16(src + 6);
+    });
     return true;
 }
 

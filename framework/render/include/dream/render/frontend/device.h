@@ -11,6 +11,7 @@
 
 #include "dream/render/fog.h"
 #include "dream/render/frontend/draw_plan.h"
+#include "dream/render/submission.h"
 #include "dream/render/texture.h"
 #include "dream/render/ui/overlay.h"
 #include "dream/render/window.h"
@@ -85,5 +86,6 @@ protected:
 };
 
 // The caller keeps the menu and the window alive through device destruction.
-std::unique_ptr<Device> make_device(Backend backend, ui::ImGuiOverlay& menu);
+std::unique_ptr<Device> make_device(Backend backend, ui::ImGuiOverlay& menu,
+                                    BatchMode batching = BatchMode::Off);
 }  // namespace dream::render::frontend

@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 #include "dream/log.h"
+#include "dream/runtime/pvr/draw_trace.h"
 #include "dream/runtime/system.h"
 
 namespace dream::netplay {
@@ -121,6 +122,10 @@ void Driver::process(GekkoGameEvent* const* events, int count) {
                 }
                 if (save.speculative) {
                     history_.begin();
+#ifdef DREAM_NINJA_LIVE
+                    if (auto* t = pvr::DrawTrace::current(); t && t->kamui())
+                        t->event(pvr::DrawTrace::PreviewBegin);
+#endif
                     preview = true;
                 }
                 break;
@@ -203,7 +208,14 @@ void Driver::process(GekkoGameEvent* const* events, int count) {
                         throw std::logic_error("rollback during synchronized load");
                     if (!lockstep_)
                         history_.begin();
-                    const auto output = machine_.advance(adv.frame, keys);
+                    // The corrected TA is still available if a later step holds
+                    // this picture. Keep all save/restore callbacks outside.
+                    const auto output = [&] {
+#ifdef DREAM_NINJA_LIVE
+                        const pvr::DrawTrace::ReplayScope pause(adv.rolling_back);
+#endif
+                        return machine_.advance(adv.frame, keys);
+                    }();
                     note_output(output);
                     if (lockstep_)
                         history_.reset(adv.frame, machine_.capture());
@@ -226,6 +238,10 @@ void Driver::process(GekkoGameEvent* const* events, int count) {
     if (preview) {
         phase_ = "discard-preview";
         machine_.restore(history_.discard());
+#ifdef DREAM_NINJA_LIVE
+        if (auto* t = pvr::DrawTrace::current(); t && t->kamui())
+            t->event(pvr::DrawTrace::PreviewDiscard);
+#endif
     }
     phase_ = "publish";
     // A held poll can replay several corrected frames. Publish only with

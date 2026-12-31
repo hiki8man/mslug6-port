@@ -4,8 +4,8 @@
 #include <utility>
 #include <vector>
 
-#include "boot/video/video_queue.h"
 #include "netplay/history.h"
+#include "video/video_queue.h"
 
 namespace dream::netplay {
 
@@ -24,10 +24,10 @@ public:
             if (n <= last_real_) {
                 corrected_ = true;
                 if (staged_[0].frame >= n)
-                    staged_[0].frame = -1;
+                    staged_[0].discard();
             }
             last_real_ = n;
-            staged_[1].frame = -1;
+            staged_[1].discard();
         }
         frame_ = n;
         preview_ = preview;
@@ -84,8 +84,7 @@ public:
             if (slot.draw.stream.capacity() > spare_stream_.capacity())
                 spare_stream_ = std::move(slot.draw.stream);
             slot.draw.stream.clear();
-            slot.frame = -1;
-            slot.draw.state.pages.reset();
+            slot.discard();
         }
         corrected_ = false;
     }
@@ -101,6 +100,16 @@ private:
     struct Picture {
         boot::VideoRender draw;
         int frame = -1;
+
+        // Keep the stream allocation for reuse, but release timeline-owned
+        // data as soon as this picture is no longer eligible for publication.
+        void discard() {
+            frame = -1;
+            draw.state.pages.reset();
+#ifdef DREAM_NINJA_LIVE
+            draw.ninja.reset();
+#endif
+        }
     };
     std::array<Picture, 2> staged_;
     std::vector<std::uint32_t> spare_stream_;

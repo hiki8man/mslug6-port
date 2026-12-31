@@ -39,10 +39,26 @@ std::vector<std::uint8_t> g_index_scratch;
 // complete.
 class StagingPool {
 public:
-    static constexpr VkDeviceSize kChunkSize = 8ull * 1024 * 1024;  // 8 MB per chunk
+    // Keep one small upload buffer hot. Large atlas uploads stay contiguous.
+    static constexpr VkDeviceSize kChunkSize = 1ull << 20;
+    static constexpr unsigned kWindow = 120;
     static constexpr VkDeviceSize kAlign = 256;
 
     void reset_frame() noexcept {
+        // This slot's fence has retired. Keep the high water mark from two
+        // adjacent windows so bursts near a window boundary still reuse buffers.
+        if (!chunks_.empty()) {
+            window_used_ = std::max(window_used_, chunk_idx_ + (offset_ != 0));
+            if (++frames_ == kWindow) {
+                const auto keep = std::max({std::size_t{1}, prior_used_, window_used_});
+                while (chunks_.size() > keep) {
+                    reserved_ -= chunks_.back().capacity();
+                    chunks_.pop_back();
+                }
+                prior_used_ = std::exchange(window_used_, 0);
+                frames_ = 0;
+            }
+        }
         chunk_idx_ = 0;
         offset_ = 0;
     }
@@ -72,6 +88,8 @@ public:
             return false;
         chunks_.push_back(std::move(fresh));
         HostBuffer& c = chunks_.back();
+        reserved_ += c.capacity();
+        peak_ = std::max(peak_, reserved_);
         chunk_idx_ = chunks_.size() - 1;
         out_buf = c.handle();
         out_off = 0;
@@ -80,15 +98,22 @@ public:
         return true;
     }
 
+    VkDeviceSize reserved() const noexcept { return reserved_; }
+    VkDeviceSize peak() const noexcept { return peak_; }
+
     void destroy() {
         chunks_.clear();
+        window_used_ = prior_used_ = frames_ = 0;
+        reserved_ = peak_ = 0;
         chunk_idx_ = 0;
         offset_ = 0;
     }
 
 private:
     std::vector<HostBuffer> chunks_;
-    std::size_t chunk_idx_ = 0;
+    std::size_t chunk_idx_ = 0, window_used_ = 0, prior_used_ = 0;
+    unsigned frames_ = 0;
+    VkDeviceSize reserved_ = 0, peak_ = 0;
     VkDeviceSize offset_ = 0;
 };
 
@@ -269,20 +294,18 @@ bool TextureCache::create(Context& ctx, VkDescriptorSetLayout layout) {
         return false;
     }
     palette_dirty_ = true;
-    // Only probe formats valid under the Vulkan 1.1 device created by Context; A4R4G4B4 requires
-    // Vulkan 1.3 or VK_EXT_4444_formats, so Argb4444 falls back to RGBA8.
+    // Use a core packed format plus view swizzle for ARGB4444. If the device
+    // lacks any required feature, keep the existing RGBA8 fallback.
     constexpr std::array<VkFormat, 3> kNative16Candidates{
         VK_FORMAT_A1R5G5B5_UNORM_PACK16,
         VK_FORMAT_R5G6B5_UNORM_PACK16,
-        VK_FORMAT_UNDEFINED,
+        VK_FORMAT_R4G4B4A4_UNORM_PACK16,
     };
     constexpr VkFormatFeatureFlags kNative16Required =
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT |
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
     native16_formats_.fill(VK_FORMAT_UNDEFINED);
     for (std::size_t i = 0; i < kNative16Candidates.size(); ++i) {
-        if (kNative16Candidates[i] == VK_FORMAT_UNDEFINED)
-            continue;
         VkFormatProperties fp{};
         vkGetPhysicalDeviceFormatProperties(ctx.physical_device(), kNative16Candidates[i], &fp);
         if ((fp.optimalTilingFeatures & kNative16Required) == kNative16Required)
@@ -545,6 +568,12 @@ bool TextureCache::create_image(Entry& e, VkImageUsageFlags usage, bool sprite, 
     vci.image = e.image;
     vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vci.format = format;
+    if (format == VK_FORMAT_R4G4B4A4_UNORM_PACK16) {
+        // The guest word from high to low is A,R,G,B. The packed format
+        // reads those nibbles as R,G,B,A. Remap only at the sampled view.
+        vci.components = {VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_A,
+                          VK_COMPONENT_SWIZZLE_R};
+    }
     vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     if (vkCreateImageView(ctx_->device(), &vci, nullptr, &e.view) != VK_SUCCESS)
         return false;
@@ -1064,8 +1093,7 @@ TextureCache::Binding TextureCache::get(VkCommandBuffer cmd, const SpriteAtlas::
     (void)cmd;
     if (!vram_ || !ctx_)
         return {};
-    const bool gpu_pal =
-        source.valid && is_gpu_palette_eligible(source.info, source.needs_transform);
+    const bool gpu_pal = source.use_gpu_palette();
     const std::uint64_t key =
         gpu_pal ? gpu_palette_cache_key(source.tcw, source.tsp, source.info.stride)
                 : source.cache_key();
@@ -1226,6 +1254,18 @@ VkDescriptorSet TextureCache::fallback(VkCommandBuffer cmd) {
 void TextureCache::destroy() {
     if (!ctx_ || !ctx_->device())
         return;
+    const auto* timings = std::getenv("AW_U4_TIMINGS");
+    if (timings && std::strcmp(timings, "1") == 0) {
+        // Slot peaks need not occur at the same time. Capacities are in bytes.
+        VkDeviceSize staging = 0, high = 0;
+        for (const auto& pool : g_staging_pools) {
+            staging += pool.reserved();
+            high += pool.peak();
+        }
+        std::fprintf(stderr, "AW_VK_SLAB staging=%llu slot_peaks=%llu\n",
+                     static_cast<unsigned long long>(staging),
+                     static_cast<unsigned long long>(high));
+    }
     invalidate();
     free_entry(fallback_);
     fallback_ = {};

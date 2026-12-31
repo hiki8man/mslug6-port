@@ -148,6 +148,7 @@ void replay(const Golden& g, const std::filesystem::path& image, dream::sh4::Gue
     } else {
 #ifdef DREAM_DEV_INTERPRETER
         dream::devinterp::Options opt;
+        opt.timing_owner = fn;
         opt.call_translated = md == Mode::Hybrid;
         opt.catch_nonlocal = true;
         opt.max_instructions = 50'000'000;

@@ -33,6 +33,9 @@ public:
     SysBlock(sh4::Dmac& dmac, Intc& holly, mem::DcMemory& memory, pvr::Core& pvr);
     void reset() noexcept;
 
+    // Host policy only. The transfer still enters the TA one burst at a time.
+    static void set_ta_ram_dma_enabled(bool enabled) noexcept;
+
     std::uint32_t read(std::uint32_t addr, unsigned size) override;
     void write(std::uint32_t addr, std::uint32_t value, unsigned size) override;
     std::uint32_t reg(std::uint32_t offset) const noexcept { return regs_[offset >> 2]; }
@@ -54,6 +57,7 @@ public:
 
 private:
     void ch2_dma();
+    bool feed_ta_ram(std::uint32_t src, std::uint32_t dst, std::uint32_t len);
     sh4::Dmac& dmac_;
     Intc& holly_;
     mem::DcMemory& memory_;

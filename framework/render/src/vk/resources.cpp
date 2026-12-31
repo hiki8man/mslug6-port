@@ -40,9 +40,16 @@ bool HostBuffer::ensure(const Context& ctx, VkDeviceSize bytes, VkBufferUsageFla
 
     VkMemoryRequirements req{};
     vkGetBufferMemoryRequirements(device_, buffer_, &req);
-    const std::uint32_t type = find_memory_type(
-        ctx.physical_device(), req.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    constexpr auto coherent =
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    // Readbacks are walked by the CPU (captures and writeback). Upload
+    // buffers are write-only and can keep using write-combined memory.
+    std::uint32_t type = UINT32_MAX;
+    if (usage == VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+        type = find_memory_type(ctx.physical_device(), req.memoryTypeBits,
+                                coherent | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    if (type == UINT32_MAX)
+        type = find_memory_type(ctx.physical_device(), req.memoryTypeBits, coherent);
     if (type == UINT32_MAX) {
         destroy();
         return false;
@@ -55,7 +62,10 @@ bool HostBuffer::ensure(const Context& ctx, VkDeviceSize bytes, VkBufferUsageFla
         destroy();
         return false;
     }
-    vkBindBufferMemory(device_, buffer_, memory_, 0);
+    if (vkBindBufferMemory(device_, buffer_, memory_, 0) != VK_SUCCESS) {
+        destroy();
+        return false;
+    }
     if (vkMapMemory(device_, memory_, 0, req.size, 0, &mapped_) != VK_SUCCESS) {
         destroy();
         return false;

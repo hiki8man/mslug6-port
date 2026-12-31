@@ -1,7 +1,15 @@
 #include <cstdio>
 #include <exception>
 
+#include "dream/runtime/sh4/execution_version.h"
+
 void aw_prepare_core(bool report);
+
+// Keep aw_core_start for offline use. Retire the math-only export so a host
+// unaware of timing revisions cannot approve this core for online play.
+extern "C" __declspec(dllexport) std::uint32_t __cdecl aw_core_execution_version() noexcept {
+    return dream::sh4::kExecutionVersion;
+}
 
 // The core loader and the host can have different statically linked CRTs.
 // Keep loader exceptions and ownership of temporary storage inside the core.

@@ -1,5 +1,8 @@
 # Configure the only game in this checkout. No game code or dump is needed by the framework.
 option(DREAM_WIN32_GUI "Build the game without a Windows console" OFF)
+option(AW_REPLAY_HOOKS "Instrument translated guest entries for developer differential replay" OFF)
+option(AW_SH4_SQ_LOOP "Specialize event-safe SH-4 copies to both store queues" ON)
+option(AW_SH4_RAM_GROUPS "Experimentally share RAM checks in straight-line SH-4 code" OFF)
 
 function(aw_add_game)
   cmake_parse_arguments(G "" "HLE_DEFS;HLE_NAMESPACE;HOOK;PARTS;NETPLAY_ENTRY" "SOURCES;LIBRARIES;HOOK_DEPS" ${ARGN})
@@ -28,6 +31,18 @@ function(aw_add_game)
     configure --root "${DREAM_ROOT}" --out "${_profile}" COMMAND_ERROR_IS_FATAL ANY)
   include("${_profile}/project.cmake")
 
+  # Keep the explicit live diagnostics option independent of the selected game.
+  # Only DX11 can consume a live submission. Do not persist this in the CMake cache.
+  if(TARGET dream::render_window AND NOT AW_RENDER_SUBMISSION STREQUAL "ta" AND NOT DREAM_NINJA_LIVE)
+    get_target_property(_backends dream::render_window INTERFACE_COMPILE_DEFINITIONS)
+    if("DREAM_WITH_DX11" IN_LIST _backends)
+      target_compile_definitions(dream_runtime PUBLIC DREAM_NINJA_LIVE=1)
+      if(NOT DREAM_BUILD_TESTS)
+        dream_add_ninja_sources()
+      endif()
+    endif()
+  endif()
+
   # Compile every handwritten adapter even on CI, where no dump is available.
   set(_entry main.cpp)
   if(DREAM_NETPLAY OR AW_FRAMEWORK_DLL)
@@ -41,7 +56,7 @@ function(aw_add_game)
         set(G_NETPLAY_ENTRY "${_tools}/templates/game/netplay/main.cpp")
       endif()
     endif()
-    list(APPEND G_LIBRARIES dream_netplay_headless)
+    list(APPEND G_LIBRARIES dream_netplay_entry)
   endif()
   add_library(aw_game_support OBJECT ${_entry} game.cpp ${G_SOURCES})
   target_include_directories(aw_game_support PUBLIC "${DREAM_ROOT}" PRIVATE "${_profile}")
@@ -81,13 +96,28 @@ function(aw_add_game)
     list(APPEND _units "${_gen}/${AW_GAME_ID}_part_${i}.cpp")
   endforeach()
   set(_headers "${_gen}/${AW_GAME_ID}.h")
+  set(_args "")
+  if(AW_REPLAY_HOOKS)
+    if(NOT DREAM_DEV_INTERPRETER)
+      message(FATAL_ERROR "AW_REPLAY_HOOKS requires DREAM_DEV_INTERPRETER=ON")
+    endif()
+    list(APPEND _args --replay-hooks)
+  endif()
   foreach(unit IN LISTS AW_RELOC_UNITS)
     list(APPEND _units "${_gen}/${unit}.cpp")
     list(APPEND _headers "${_gen}/${unit}.h")
+    list(APPEND _args --reloc "${unit}")
   endforeach()
-  set(_args "")
-  set(_deps "${_config}" "${_manifest}" "${_payload}" "${_tools}/translate.py"
-      "${_tools}/split_generated_unit.py" "${_tools}/awtool/cartridge.py")
+  set(_deps "${_config}" "${_manifest}" "${_payload}" "${_tools}/translate.py" "${_tools}/native_registry.py"
+      "${_tools}/split_generated_unit.py" "${_tools}/fmac.py" "${_tools}/awtool/cartridge.py")
+  if(AW_SH4_SQ_LOOP)
+    list(APPEND _args --sq-loop)
+    list(APPEND _deps "${_tools}/sq_loop.py")
+  endif()
+  if(AW_SH4_RAM_GROUPS)
+    list(APPEND _args --ram-groups)
+    list(APPEND _deps "${_tools}/ram_group.py")
+  endif()
   set(AW_TRANSLATION_CANDIDATES "" CACHE FILEPATH "Developer-reviewed SH-4 candidates.toml")
   if(AW_TRANSLATION_CANDIDATES)
     list(APPEND _args --candidates "${AW_TRANSLATION_CANDIDATES}")
@@ -105,12 +135,14 @@ function(aw_add_game)
   endif()
   if(G_HOOK)
     list(APPEND _args --hook "${CMAKE_CURRENT_SOURCE_DIR}/${G_HOOK}")
+    list(APPEND _deps "${_tools}/native_sdk.py" "${_tools}/native_adx.py"
+         "${_tools}/native_switch.py" "${_tools}/native_bulk.py")
     foreach(file IN ITEMS "${G_HOOK}" ${G_HOOK_DEPS})
       list(APPEND _deps "${CMAKE_CURRENT_SOURCE_DIR}/${file}")
     endforeach()
   endif()
   add_custom_command(OUTPUT ${_units} ${_headers}
-    BYPRODUCTS "${_gen}/${AW_GAME_ID}.cpp"
+    BYPRODUCTS "${_gen}/${AW_GAME_ID}.cpp" "${_gen}/sdk-bindings.json"
     COMMAND "${Python3_EXECUTABLE}" -B "${_tools}/translate.py"
       --translator "$<TARGET_FILE:dream-translate>" --config "${_config}"
       --id "${AW_GAME_ID}" --out "${_gen}" --parts ${G_PARTS} ${_args}

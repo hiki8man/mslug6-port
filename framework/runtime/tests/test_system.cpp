@@ -2,6 +2,7 @@
 
 #include "dream/runtime/checkpoint.h"
 #include "dream/runtime/sh4/abi.h"
+#include "dream/runtime/sh4/dispatch.h"
 #include "dream/runtime/sh4/ops.h"
 #include "dream/runtime/system.h"
 
@@ -27,6 +28,11 @@ TEST_CASE("SH-4 RAM polling only skips stable complete trips before the deadline
     sh4::skip_ram_poll(c, ram, 0xAC000040u, 4);
     CHECK(c.cycles == 28);
     CHECK(ram.skipped_rounds == 4);
+    c.next_event = 48;
+    sh4::skip_ram_poll(c, ram, 0x0C000040u, 4, 0);
+    CHECK(c.cycles == 28);
+    sh4::skip_ram_poll(c, ram, 0x0C000040u, 4, 5);
+    CHECK(c.cycles == 43);
     for (std::uint64_t deadline = 27; deadline < 78; ++deadline) {
         c.cycles = 28;
         c.next_event = deadline;
@@ -91,6 +97,68 @@ TEST_CASE("scheduler: events run in deadline order and may re-arm") {
     CHECK(!s.armed(a));
     s.cancel(b);
     CHECK(s.next_deadline() == sched::kNever);
+}
+
+TEST_CASE("scheduler: same-cycle rearming and nested advances preserve registration order") {
+    sched::Scheduler s;
+    std::string calls;
+    const int a = s.add("a", [&](auto now, auto late) {
+        CHECK(now == 10);
+        CHECK(late == 0);
+        CHECK_FALSE(s.armed(a));
+        calls += 'a';
+        if (calls.size() == 1)
+            s.request(a, 0);
+    });
+    const int b = s.add("b", [&](auto, auto) {
+        calls += 'b';
+        CHECK(s.next_deadline() == 12);
+        s.advance(2);
+        calls += 'd';
+    });
+    const int c = s.add("c", [&](auto now, auto) {
+        CHECK(now == 12);
+        calls += 'c';
+    });
+    const int cancelled = s.add("cancelled", [](auto, auto) { FAIL("cancelled"); });
+    s.request(b, 10);
+    s.request(c, 12);
+    s.request(a, 1);
+    s.request(cancelled, 11);
+    s.request(a, 10);  // Move the head behind its old deadline, tied with b.
+    s.request(b, 10);
+    s.cancel(cancelled);
+    s.advance_to(10);
+    CHECK(calls == "aabcd");
+    CHECK(s.now() == 12);
+    CHECK(s.next_deadline() == sched::kNever);
+}
+
+TEST_CASE("scheduler: restoring deadlines rebuilds the queue after registration and cancellation") {
+    sched::Scheduler s;
+    std::string calls;
+    const int a = s.add("a", [&](auto, auto) { calls += 'a'; });
+    const int b = s.add("b", [&](auto, auto) { calls += 'b'; });
+    const int c = s.add("c", [&](auto, auto) { calls += 'c'; });
+    s.request(c, 5);
+    s.request(b, 3);
+    s.request(a, 5);
+    Checkpoint slot;
+    s.capture(slot);
+    for (int i = 0; i < 32; ++i)
+        s.add("later", [](auto, auto) { FAIL("registered after checkpoint"); });
+    for (int pass = 0; pass < 2; ++pass) {
+        s.request(a, 1);
+        s.cancel(b);
+        s.request(c + 1, 0);
+        slot.restore();
+        CHECK_FALSE(s.armed(c + 1));
+        CHECK(s.next_deadline() == 3);
+        calls.clear();
+        s.advance_to(5);
+        CHECK(calls == "bac");
+        CHECK(s.next_deadline() == sched::kNever);
+    }
 }
 
 TEST_CASE("checkpoint: repeated restores rewind memory, queued stores and live device deadlines") {
@@ -421,3 +489,113 @@ TEST_CASE("system: TRAPA enters the general exception vector with TRA and EXPEVT
     CHECK(sys.untranslated.total() == 1);
     sh4::set_hooks(nullptr);
 }
+
+#ifdef DREAM_NETPLAY
+namespace {
+// Drive the same guest sequence through both interfaces under a real dispatcher.
+// Observe each handoff before executing the instruction at its destination.
+template <bool Direct>
+void exercise_irq_dispatch(sh4::Ctx& c, Memory& m) {
+    auto& sys = static_cast<System&>(*sh4::hooks());
+    auto step = [&]([[maybe_unused]] auto direct, auto hook) {
+        if constexpr (Direct)
+            return (sys.*direct)(c, m);
+        try {
+            (sys.*hook)(c, m);
+            return false;
+        } catch (const sh4::NonLocalReturn& jump) {
+            CHECK(jump.pc == c.pc);
+            return true;
+        }
+    };
+    const auto poll = [&] { return step(&System::poll_dispatch, &System::on_poll); };
+    const auto rte = [&] { return step(&System::rte_dispatch, &System::on_rte); };
+    constexpr std::uint32_t task = 0x8C010100u;
+    c.pc = task;
+    c.vbr = 0x8C00F400u;
+    c.r[15] = 0x8C100000u;
+    sh4::write_sr(c, sh4::SR_MD | (6u << 4));  // mask IRL9
+    c.r[0] = 42;
+    m.write32(0xA05F6930u, 0x10u);  // VBlank Out -> IRL9
+    sys.spg.on_vblank_out = [&sys] { sys.request_vblank_dispatch(); };
+    const auto line = sys.spg.line_cycles();
+    c.cycles = 21 * line - 1;
+    REQUIRE_FALSE(poll());
+    CHECK_FALSE(sys.vblank_pending());
+    CHECK(c.next_event == 21 * line);
+    ++c.cycles;
+    REQUIRE(poll());
+    REQUIRE(sys.take_vblank_dispatch());
+    CHECK_FALSE(sys.take_vblank_dispatch());
+    CHECK(sys.sched.now() == 21 * line);
+    CHECK(c.next_event == 22 * line);
+    CHECK(c.pc == task);
+    CHECK(sys.interrupts_delivered == 0);
+
+    // Unmask the source. Entry must not arm a new poll or run the handler inline.
+    sh4::write_sr(c, sh4::SR_MD);
+    REQUIRE(poll());
+    CHECK(c.pc == c.vbr + 0x600);
+    CHECK(c.spc == task);
+    CHECK(c.r[0] == 0);
+    CHECK(sys.memory.intevt == 0x320u);
+    CHECK(c.next_event == 0);
+    CHECK(sys.nesting == 1);
+    sys.holly.clear(holly::Irq::VBlankOut);
+    sys.intc.set_pending(sh4::Irq::Irl11, true);
+    REQUIRE(rte());  // another unmasked IRQ wins before the restored task executes
+    CHECK(c.pc == c.vbr + 0x600);
+    CHECK(c.spc == task);
+    CHECK(sys.memory.intevt == 0x360u);
+    CHECK(c.next_event == 0);
+    CHECK(sys.nesting == 1);
+    sys.intc.set_pending(sh4::Irq::Irl11, false);
+    REQUIRE(rte());
+    CHECK(c.pc == task);
+    CHECK(c.r[0] == 42);
+    CHECK(c.next_event == 22 * line);
+    CHECK(sys.nesting == 0);
+
+    // With an eligible IRQ on the next VBlank, suspend at the vector. A switch
+    // inside the handler must install the new task before retrying the live IRQ.
+    c.cycles += sys.spg.frame_cycles();
+    REQUIRE(poll());
+    REQUIRE(sys.take_vblank_dispatch());
+    CHECK(c.pc == c.vbr + 0x600);
+    CHECK(sys.interrupts_delivered == 3);
+    constexpr std::uint32_t next = task + 0x80;
+    c.spc = next;
+    c.r[15] += 0x100;
+    REQUIRE(rte());
+    CHECK(c.pc == next);
+    CHECK(sys.task_switch_rtes == 1);
+    CHECK(sys.frame_pcs.empty());
+    CHECK(sys.frame_sps.empty());
+    CHECK(sys.nesting == 0);
+    CHECK(sys.interrupts_delivered == 3);
+    CHECK(c.next_event == 0);
+    REQUIRE(poll());
+    CHECK(sys.interrupts_delivered == 4);
+    CHECK(c.spc == next);
+    CHECK(c.sgr == c.r[15]);
+    sys.holly.clear(holly::Irq::VBlankOut);
+    REQUIRE(rte());
+    CHECK(c.pc == next);
+    CHECK(sys.nesting == 0);
+    CHECK(c.next_event == c.cycles + line);
+}
+}  // namespace
+
+TEST_CASE("system: direct and unwinding handoffs preserve VBlank, IRQ and RTE ordering") {
+    const sh4::FunctionEntry entries[] = {{0x8C0F7000u, exercise_irq_dispatch<false>},
+                                          {0x8C0F7100u, exercise_irq_dispatch<true>}};
+    sh4::register_functions(entries, 2);
+    for (const auto& entry : entries) {
+        CAPTURE(entry.address);
+        System sys;
+        sys.install();
+        sh4::run_with_dispatch(sys.ctx, sys.memory, entry.address,
+                               [](std::uint32_t&) { FAIL("unexpected non-local transfer"); });
+    }
+}
+#endif

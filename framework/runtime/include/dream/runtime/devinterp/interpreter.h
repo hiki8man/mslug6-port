@@ -5,6 +5,7 @@
 #include <functional>
 
 #include "dream/runtime/memory.h"
+#include "dream/runtime/sh4/abi.h"
 #include "dream/runtime/sh4/ctx.h"
 
 namespace dream::devinterp {
@@ -26,6 +27,8 @@ struct Options {
     bool resume_dispatch = false;
     // Report calls that stay inside the interpreter, without recursing into the miss handler.
     std::function<void(std::uint32_t target, std::uint32_t from)> missing_call;
+    // Optional disambiguation for several test images linked at the same guest address.
+    sh4::GuestFn timing_owner = nullptr;
 };
 
 struct Stats {

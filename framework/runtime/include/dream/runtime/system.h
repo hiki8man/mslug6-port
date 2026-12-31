@@ -54,6 +54,10 @@ public:
     void on_poll(sh4::Ctx& c, ::dream::Memory& m) override;
     void on_trapa(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t imm) override;
     void on_rte(sh4::Ctx& c, ::dream::Memory& m) override;
+    // For callers that can hand control straight back to the dispatcher. On true,
+    // c.pc is the next target and the caller must stop executing guest code.
+    [[nodiscard]] bool poll_dispatch(sh4::Ctx& c, ::dream::Memory& m);
+    [[nodiscard]] bool rte_dispatch(sh4::Ctx& c, ::dream::Memory& m);
     void on_untranslated(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t target) override;
     void on_resume(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t pc) override;
     bool in_exception_frame() const noexcept override { return nesting > 0; }
@@ -104,7 +108,9 @@ private:
     unsigned dispatched_depth_ = 0;
     bool can_dispatch(const sh4::Ctx& c) const noexcept;
 #endif
-    void enter_exception(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t vector_offset);
+    [[nodiscard]] bool enter_exception(sh4::Ctx& c, ::dream::Memory& m,
+                                       std::uint32_t vector_offset);
+    [[nodiscard]] bool deliver_pending_impl(sh4::Ctx& c, ::dream::Memory& m, unsigned& delivered);
     void arm_next_poll(sh4::Ctx& c) noexcept;
 };
 

@@ -39,15 +39,16 @@ struct ListStats {
 // Parameter parser: 32-byte chunks in, list statistics and end-of-list events out.
 class Ta {
 public:
-    void capture(Checkpoint& slot);
+    void capture(Checkpoint& slot, std::uint32_t isp = 0);
     void reset() noexcept;
     void feed(const std::uint32_t words[8]);
     std::function<void(unsigned list)> on_list_end;
 
     std::array<ListStats, 5> lists{};
     std::uint64_t chunks = 0, invalid = 0;
-    unsigned current_list = 7;          // 7: none open
-    std::vector<std::uint32_t> stream;  // raw parameter words since the last list init
+    unsigned current_list = 7;  // 7: none open
+    // Native strips reserve zero words here until a consumer needs the original packets.
+    std::vector<std::uint32_t> stream;
 
     // Sizes from the parameter control word (Flycast TaTypeLut): a 64-byte polygon header is an
     // intensity-coloured textured polygon with offset colour, or an intensity two-volume polygon;
@@ -56,6 +57,8 @@ public:
     static bool vertex_is_64(std::uint32_t pcw) noexcept;
 
 private:
+    friend class Core;
+    unsigned feed_plain(const std::uint8_t* source, unsigned packets);
     enum State { kNs, kPlv32, kPlv64, kMlv64, kPlhv32, kPlhv64, kPlv64H, kMlv64H };
     State state_ = kNs;
     bool pending_v64_ = false;
@@ -85,6 +88,11 @@ public:
     std::uint32_t read(std::uint32_t addr, unsigned size) override;
     void write(std::uint32_t addr, std::uint32_t value, unsigned size) override;
     void write_burst(std::uint32_t addr, const std::uint32_t* words) override;
+    // Contiguous RAM only. Return the number of ordinary packets accepted as a group.
+    unsigned write_plain(const std::uint8_t* source, unsigned packets);
+    // Account for a verified native polygon header and its contiguous 32-byte vertices.
+    // On refusal the caller must feed the original packets starting at the header.
+    bool write_native(std::uint32_t pcw, unsigned vertex_count, bool continuation = false);
 
     std::uint32_t reg(std::uint32_t offset) const noexcept { return regs_[offset >> 2]; }
     // The whole register block, for callers that need several registers as a unit: describing the

@@ -168,7 +168,7 @@ bool add_background(Frame& frame, const std::uint32_t* pvr_regs, const std::uint
     }
 
     Polygon p{};
-    p.first = static_cast<u32>(frame.vertices.size());
+    p.first = static_cast<u32>(frame.vertex_count());
     p.count = 4;
     // The plane carries no parameter control word, so one is made from the ISP word's flags, which
     // is where the hardware takes them from for this polygon.
@@ -183,7 +183,7 @@ bool add_background(Frame& frame, const std::uint32_t* pvr_regs, const std::uint
 
     for (const Vertex& x : v) {
         frame.vertices.push_back(x);
-        if (frame.vertices.size() == 1) {
+        if (frame.vertex_count() == 1) {
             frame.min_z = frame.max_z = x.z;
         } else {
             frame.min_z = std::min(frame.min_z, x.z);

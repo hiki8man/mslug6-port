@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <functional>
 
-#include "boot/lobby.h"
+#include "session/lobby.h"
 
 namespace dream::boot {
 

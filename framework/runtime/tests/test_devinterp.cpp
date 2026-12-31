@@ -46,6 +46,49 @@ struct Registrar {
 
 #ifdef DREAM_RUNTIME_INTERPRETER
 
+TEST_CASE("devinterp: FADD dependency and RTS slot match the AOT PR costs") {
+    System sys;
+    sys.install();
+    auto& c = sys.ctx;
+    sh4::write_sr(c, 0x700000F0u);
+    put(sys.memory, 0x8C020000u, {0xF020, 0xF040, 11, 9});
+    for (unsigned pr : {0u, 1u}) {
+        sh4::write_fpscr(c, pr ? sh4::FPSCR_PR : 0u);
+        const auto start = c.cycles;
+        sh4::call_indirect(c, sys.memory, 0x8C030000u);
+        CHECK(c.cycles - start == (pr ? 12u : 7u));
+    }
+    fenv::reset_host();
+    sh4::set_hooks(nullptr);
+}
+
+TEST_CASE("devinterp: FP misses use the same rounded and flushed square roots as translated code") {
+    System sys;
+    sys.install();
+    auto& c = sys.ctx;
+    sh4::write_sr(c, 0x700000F0u);
+    // fsqrt fr4 ; fsrra fr6 ; rts ; nop
+    put(sys.memory, 0x8C020000u, {0xF46Du, 0xF67Du, 0x000Bu, 0x0009u});
+    sh4::write_fpscr(c, fenv::kFpscrDnBit);
+    c.fr[4] = sh4::u2f(0x80000001u);
+    c.fr[6] = sh4::u2f(1u);
+    sh4::call_indirect(c, sys.memory, 0x8C030000u);
+    const auto zero = sh4::f2u(c.fr[4]);
+    const auto infinity = sh4::f2u(c.fr[6]);
+    // Reuse the same missing target after changing precision and rounding.
+    put(sys.memory, 0x8C020000u, {0xF46Du, 0x000Bu, 0x0009u});
+    sh4::write_fpscr(c, sh4::FPSCR_PR | 1u);
+    sh4::set_dr(c, 4, 2.0);
+    sh4::call_indirect(c, sys.memory, 0x8C030000u);
+    fenv::reset_host();
+    sh4::set_hooks(nullptr);
+    CHECK(zero == 0x80000000u);
+    CHECK(infinity == 0x7f800000u);
+    CHECK(sh4::f2u(c.fr[4]) == 0x3ff6a09eu);
+    CHECK(sh4::f2u(c.fr[5]) == 0x667f3bccu);
+    CHECK(sys.interpreter_runs == 2);
+}
+
 TEST_CASE(
     "devinterp: an untranslated callee runs from memory and returns to the translated caller") {
     System sys;

@@ -420,6 +420,7 @@ struct Lobby::Impl {
 
     Impl(const RoomOptions& o, const Parameters& params, Compatibility id)
         : room(new Room(o, true)), link(*room->link_), host(o.seat == 1) {
+        require_core_version();
         link.reviewed_id = id;
         link.revision = host ? 1 : 0;
         state.port = link.settings.port;
@@ -699,6 +700,7 @@ unsigned Room::checks_passed() const {
     return link_->passed;
 }
 void Room::negotiate(Boot& boot, Parameters& p, unsigned steps) {
+    require_core_version();
     auto& l = *link_;
     const auto& o = l.settings;
     const bool host = o.seat == 1;
@@ -744,9 +746,11 @@ void Room::negotiate(Boot& boot, Parameters& p, unsigned steps) {
     boot.rtc = owner.rtc;
     l.worker = std::make_unique<UdpWorker>(l.fd);
     DREAM_LOG_INFO(Netplay,
-                   "Negotiated seat=%u D=%u/%u RA=%u RB=%u protocol=%u core=%u nvram=fresh",
+                   "Negotiated seat=%u D=%u/%u RA=%u RB=%u protocol=%u core=%u math=%u "
+                   "timing=%u nvram=fresh",
                    o.seat, p.delay[0], p.delay[1], p.effective_ra(), mine.rb,
-                   mine.compatibility.protocol, mine.compatibility.core);
+                   mine.compatibility.protocol, mine.compatibility.core,
+                   mine.compatibility.math_version(), mine.compatibility.timing_version());
     std::printf("LAN ready seat=%u D=%u/%u RA=%u nvram=fresh", o.seat, p.delay[0], p.delay[1],
                 p.effective_ra());
     for (std::size_t i = 0; i < o.definitions.size(); ++i)

@@ -5,10 +5,14 @@
 // log shows what it touched.
 #pragma once
 
+#include <array>
+#include <atomic>
 #include <bitset>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -17,7 +21,12 @@
 
 namespace dream {
 class Checkpoint;
+#ifdef DREAM_DEV_INTERPRETER
+namespace devinterp {
+class Replay;
 }
+#endif
+}  // namespace dream
 
 namespace dream::mem {
 
@@ -98,6 +107,8 @@ public:
     std::uint64_t associative_writes = 0;
 
 private:
+    friend class DcMemory;
+    bool translate_cached(std::uint32_t va, std::uint32_t& pa, unsigned& last_hit) const noexcept;
     static constexpr std::uint32_t kValid = 0x100u;  // shared by the address and data arrays
     std::uint32_t addr_[64]{}, data1_[64]{}, data2_[64]{};
 };
@@ -286,6 +297,80 @@ public:
     std::uint64_t sq_tlb_flushes = 0;  // bursts the UTLB translated
     std::uint64_t sq_tlb_misses = 0;   // bursts it did not map; QACR used instead
 
+    // Check consecutive aligned PREF destinations without changing the saved UTLB hint,
+    // counters or device state. Only main RAM is safe to batch across interrupt polls.
+    // Optional physical RAM offsets for checking aliases before a batch. Only
+    // consume the output on success. Does not modify the UTLB or flush an SQ.
+    bool sq_maps_to_ram(std::uint32_t first, unsigned bursts,
+                        std::span<std::uint32_t> offsets = {}) const noexcept;
+
+    // Uninterrupted SDK submissions may defer a contiguous run of RAM stores.
+    // Probe without touching saved state. Commit only after the consumer has
+    // taken ownership of the complete run, including all retained SQ lanes.
+    using StoreQueues = std::array<std::array<std::uint32_t, 8>, 2>;
+    struct SqRun {
+        std::uint32_t offset;
+        unsigned hint, translated, missed;
+    };
+    bool probe_sq_run(std::uint32_t first, unsigned bursts, SqRun& run) const noexcept;
+    StoreQueues store_queues() const noexcept {
+        StoreQueues queues;
+        std::memcpy(queues.data(), sq_, sizeof sq_);
+        return queues;
+    }
+    void commit_sq_run(const SqRun& run, const StoreQueues& queues) noexcept;
+
+    // Host-only opt-in for native strips. The caller has already ruled out interrupts
+    // and devices. Prepare stages one packet in SQ0/1 and must not change the mapping.
+    // A miss does not call prepare or modify either queue. Keep one PREF per packet:
+    // the next input can alias this output and untouched lanes persist in each SQ.
+    static void set_sq_run_enabled(bool enabled) noexcept;
+    // Only for a preflighted SDK strip with no events or guest-visible reads
+    // of SQ between vertices. Generate each packet directly in RAM. Retain
+    // untouched lanes from the correct queue and publish both final SQs.
+    template <unsigned Fields, bool PairStores, class Prepare>
+    bool try_vertex_run(std::uint32_t first, unsigned count, Prepare prepare) noexcept {
+        static_assert(Fields == 4 || Fields == 6 || Fields == 7);
+        auto* out = begin_vertex_run(first, count);
+        if (!out)
+            return false;
+        for (unsigned i = 0; i < count; ++i, out += 32) {
+            const auto* v = reinterpret_cast<const std::uint8_t*>(prepare(i));
+            auto* sq = sq_[((first >> 5) + i) & 1u];
+            if constexpr (Fields == 4) {
+                std::memcpy(out, v, 16);
+                std::memcpy(out + 16, sq + 4, 8);
+                std::memcpy(out + 24, v + 16, 4);
+            } else {
+                std::memcpy(out, v, PairStores || Fields == 7 ? 32 : 28);
+            }
+            if constexpr (Fields == 4 || (Fields == 6 && !PairStores))
+                std::memcpy(out + 28,
+                            PairStores ? v + 28 : reinterpret_cast<const std::uint8_t*>(sq + 7), 4);
+            if (i + 2 >= count)
+                std::memcpy(sq, out, 32);
+        }
+        return true;
+    }
+    template <class Prepare>
+    bool try_sq_ram_run(std::uint32_t first, unsigned bursts, Prepare prepare) noexcept {
+        if (!sq_run_enabled_.load(std::memory_order_relaxed))
+            return false;
+        const auto offset = sq_run_offset(first, bursts);
+        if (offset == kRamSize)
+            return false;
+        const bool translated = (ccn_[4] & 1u) != 0;
+        for (unsigned i = 0; i < bursts; ++i) {
+            prepare(i);
+            if (translated)
+                ++sq_tlb_flushes;
+            const auto pos = offset + i * 32;
+            WriteWatch::before(Bank::Ram, ram_.get(), pos, 32);
+            std::memcpy(ram_.get() + pos, sq_[((first >> 5) + i) & 1u], 32);
+        }
+        return true;
+    }
+
     // Memory interface (slow paths; RAM reads/writes and sq_write32 are inlined on Memory)
     void sq_flush(std::uint32_t a) override;
 
@@ -304,6 +389,18 @@ public:
     static std::uint32_t vram_map32(std::uint32_t offset32) noexcept;
 
 private:
+#ifdef DREAM_DEV_INTERPRETER
+    // Installed only during the live pass of a developer comparison. Replay uses
+    // its own Memory and never calls this bus a second time.
+    friend class ::dream::devinterp::Replay;
+    devinterp::Replay* recording_ = nullptr;
+    std::uint16_t code16(std::uint32_t a) override;
+#endif
+    static std::atomic<bool> sq_run_enabled_;
+    std::uint32_t sq_run_offset(std::uint32_t first, unsigned bursts,
+                                bool native = false) const noexcept;
+    std::uint8_t* begin_vertex_run(std::uint32_t first, unsigned count) noexcept;
+
     struct Target {
         enum Kind { kNone, kBytes, kMmio } kind = kNone;
         std::uint8_t* bytes = nullptr;  // kBytes: host pointer to the first byte

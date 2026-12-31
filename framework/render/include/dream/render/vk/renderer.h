@@ -88,10 +88,11 @@ private:
         std::uint32_t src_blend : 3;  // TSP SrcInstr
         std::uint32_t dst_blend : 3;  // TSP DstInstr
         std::uint32_t blend : 1;      // blending on at all (the translucent list)
-        std::uint32_t padding : 19;
+        std::uint32_t packed : 1;
+        std::uint32_t padding : 18;
         std::uint32_t bits() const noexcept {
             return depth_mode | (depth_write << 3) | (cull_mode << 4) | (src_blend << 6) |
-                   (dst_blend << 9) | (blend << 12);
+                   (dst_blend << 9) | (blend << 12) | (packed << 13);
         }
         bool operator==(const PipelineKey& o) const noexcept { return bits() == o.bits(); }
     };
@@ -99,12 +100,17 @@ private:
         std::size_t operator()(const PipelineKey& k) const noexcept { return k.bits(); }
     };
 
+    bool ensure_packed_shader();
     VkPipeline pipeline_for(const PipelineKey& key);
     void prepare_sprites(VkCommandBuffer upload, const Frame& frame);
+    bool upload_vertices(const Frame& frame, bool packed);
 
     Context* ctx_ = nullptr;
     VkRenderPass render_pass_ = VK_NULL_HANDLE;
     VkShaderModule vs_ = VK_NULL_HANDLE, fs_ = VK_NULL_HANDLE;
+    VkShaderModule packed_vs_ = VK_NULL_HANDLE;
+    bool packed_enabled_ = false;
+    bool prepared_native_ = false;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     std::unordered_map<PipelineKey, VkPipeline, KeyHash> pipelines_;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
@@ -129,11 +135,19 @@ private:
         float depth;  // 1/w: larger is nearer
         bool blended;
         bool alpha_test;
+        VkPipeline packed_pipeline;
     };
     std::vector<DrawItem> items_;
     std::array<HostBuffer, kFramesInFlight> vertices_;
     std::size_t frame_slot_ = kFramesInFlight - 1;
     std::vector<float> staging_;  // vertex data in the shader's layout
+    struct SubmissionStats {
+        unsigned long long direct = 0, vertices = 0, fallback = 0;
+        unsigned long long packed = 0, packed_failures = 0;
+        unsigned long long frames = 0, texture_ns = 0, upload_ns = 0, setup_ns = 0, sort_ns = 0,
+                           submit_ns = 0;
+    } submission_;
+    bool timings_ = false;
     std::string error_;
 };
 

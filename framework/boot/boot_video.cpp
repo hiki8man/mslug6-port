@@ -1,5 +1,7 @@
 #include "boot/boot_video.h"
 
+#include "video/ninja_live.h"
+
 #ifdef DREAM_WITH_RENDERER
 
 #include <algorithm>
@@ -15,7 +17,8 @@
 
 namespace dream::boot {
 
-Live::Live(render::Window& host_window) : window(host_window) {}
+Live::Live(render::Window& host_window, render::RenderProfile profile)
+    : window(host_window), profile_(profile) {}
 
 Live::~Live() {
     if (device_)
@@ -30,19 +33,18 @@ bool Live::start(unsigned scale_steps, bool validation, const std::string& title
         return false;
     }
     imgui.set_crop_locked(patches.requires_full_height());
-    render::TextureTransform transform;
-    if (!patches.empty()) {
-        transform.filter = patches.texture_filter();
-        transform.apply = [&patches](const render::TextureInfo& texture, std::uint64_t hash,
-                                     std::span<std::uint32_t> texels) {
-            patches.on_texture_decoded(texture, hash, texels);
-        };
-    }
-    device_ = render::frontend::make_device(backend, imgui);
-    if (!device_ || !device_->start(window, validation, vram_, transform)) {
+    device_ = render::frontend::make_device(backend, imgui, profile_.batching);
+    if (!device_ || !device_->start(window, validation, vram_, patches.texture_transform())) {
         error = device_ ? device_->error() : "backend not compiled";
         return false;
     }
+#ifdef DREAM_NINJA_LIVE
+    ninja.mode =
+        backend == render::Backend::Direct3D11 ? ninja_mode(profile_.submission) : NinjaMode::Off;
+    const char* host = std::getenv("AW_NINJA_HLE");
+    host_draw = backend == render::Backend::Direct3D11 && ninja.mode == NinjaMode::Ninja && host &&
+                std::string_view(host) == "1";
+#endif
     return true;
 }
 
@@ -91,6 +93,9 @@ void Live::select_vram(const std::shared_ptr<const VideoPages>& pages) {
 }
 
 void Live::set_video_filter(render::VideoFilter filter) {
+#ifdef DREAM_NINJA_LIVE
+    need_tag_stream.store(render::uses_sprite_tags(filter));
+#endif
     video_filter_ = filter;
     if (enable_sprite_tags)
         enable_sprite_tags(render::uses_sprite_tags(filter));
@@ -103,9 +108,21 @@ bool Live::render(VideoRender& job) {
     select_vram(job.state.pages);
     const auto* regs = job.state.regs.data();
     const auto& stream = job.stream;
+#ifdef DREAM_NINJA_LIVE
+    const bool eligible = !job.writeback && !(regs[0x060 / 4] & 0x01000000u);
+    const auto* batch = eligible ? job.ninja.get() : nullptr;
+    auto& frame = ninja.decode(decoder, stream, job.sprite_groups, batch);
+    // The job (or the presentation slot after the swap) owns the spans.
+    // Never cache borrowed pointers after the device finishes recording.
+    struct Release {
+        render::Frame& frame;
+        ~Release() { frame.release_runs(); }
+    } release{frame};
+#else
     decoder.reset();
     decoder.feed_stream(stream.data(), stream.size(), job.sprite_groups);
     auto& frame = decoder.frame();
+#endif
     frame.texture_stride = render::texture_stride_from_regs(regs);
     const bool has_background =
         dream::render::add_background(frame, regs, vram_.data(), vram_.size());
@@ -115,7 +132,7 @@ bool Live::render(VideoRender& job) {
     if (std::getenv("DREAM_TA_SIZE_TRACE"))
         std::fprintf(stderr, "render f=%llu words=%zu polys=%zu verts=%zu first=%08x %08x %08x\n",
                      (unsigned long long)job.state.frame, stream.size(), frame.polygon_count(),
-                     frame.vertices.size(), stream.size() > 0 ? stream[0] : 0u,
+                     frame.vertex_count(), stream.size() > 0 ? stream[0] : 0u,
                      stream.size() > 1 ? stream[1] : 0u, stream.size() > 2 ? stream[2] : 0u);
     const auto format = static_cast<dream::render::PaletteFormat>(regs[0x108 / 4] & 3u);
     if (device_->set_palette(regs + 0x1000 / 4, format))
@@ -164,12 +181,48 @@ bool Live::render(VideoRender& job) {
         return true;
     if (status == render::frontend::DrawStatus::Failed)
         return report_render_error();
+#ifdef DREAM_NINJA_LIVE
+    if (ninja.using_commands())
+        ++ninja.submitted;
+    if (host_draw) {
+        static const bool trace = std::getenv("AW_U3_TRACE") != nullptr;
+        if (trace) {
+            unsigned packets = 0, omitted = 0, origins[4]{}, lists = 0, mixed = 0;
+            if (batch) {
+                for (const auto& item : batch->strips)
+                    lists |= 1u << ((item.material[0] >> 24) & 7);
+                for (const auto& run : batch->host) {
+                    const auto& r = *run.strip;
+                    packets += r.size();
+                    ++origins[static_cast<unsigned>(r.source)];
+                    omitted += r.size() - r.guest_packets;
+                    if (r.guest_packets)
+                        mixed |= 1u << ((r.material[0] >> 24) & 7);
+                }
+                if (batch->raw_strips)
+                    mixed = lists;
+            }
+            std::fprintf(stderr,
+                         "AW_U3_DRAW frame=%llu native=%zu raw=%u bypass=%u total=%zu "
+                         "whole=%u segmented=%u header=%u fifo=%u sq_saved=%u pure_mask=%u "
+                         "restored=%u\n",
+                         static_cast<unsigned long long>(job.state.frame),
+                         batch ? batch->host.size() : 0, batch ? batch->raw_strips : 0, packets,
+                         batch ? std::size_t(batch->words / 8) : stream.size() / 8, origins[0],
+                         origins[1], origins[2], origins[3], omitted, lists & ~mixed,
+                         job.restored_strips);
+        }
+    }
+#endif
     ++rendered;
     if (slot) {
         slot->address = target.address;
         slot->last_render = rendered;
         slot->guest_frame = job.state.frame;
         std::swap(slot->stream, job.stream);
+#ifdef DREAM_NINJA_LIVE
+        slot->source = batch && !batch->host.empty() ? job.ninja : nullptr;
+#endif
         slot->sprite_groups = std::move(job.sprite_groups);
         slot->width = result.width;
         slot->height = result.height;

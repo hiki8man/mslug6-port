@@ -3,6 +3,7 @@
 #ifdef DREAM_WITH_RENDERER
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -14,14 +15,16 @@
 #include "dream/render/display_list.h"
 #include "dream/render/framebuffer.h"
 #include "dream/render/frontend/device.h"
+#include "dream/render/submission.h"
 #include "dream/render/ui/overlay.h"
 #include "dream/render/video_options.h"
 #include "dream/render/window.h"
 #include "dream/runtime/maple/maple.h"
 #include "dream/runtime/mem/dc_memory.h"
 
-#include "boot/video/video_queue.h"
 #include "patches/patches.h"
+#include "video/ninja_commands.h"
+#include "video/video_queue.h"
 
 namespace dream::boot {
 
@@ -49,6 +52,9 @@ struct Live {
         unsigned active_sprite_level = 0;
         render::VideoFilter sprite_filter = render::VideoFilter::Original;
         std::vector<std::uint32_t> stream;
+#ifdef DREAM_NINJA_LIVE
+        std::shared_ptr<const NinjaBatch> source;
+#endif
         std::vector<std::uint32_t> sprite_groups;
         std::uint32_t address = 0;
         std::uint64_t last_render = 0;
@@ -56,7 +62,7 @@ struct Live {
         std::uint32_t width = 0, height = 0;
     };
 
-    explicit Live(dream::render::Window& host_window);
+    explicit Live(dream::render::Window& host_window, render::RenderProfile profile = {});
     ~Live();
 
     bool start(unsigned scale_steps, bool validation, const std::string& title,
@@ -91,6 +97,12 @@ struct Live {
     dream::render::Window& window;
     dream::render::ui::ImGuiOverlay imgui;
     dream::render::DisplayList decoder;
+#ifdef DREAM_NINJA_LIVE
+    NinjaFrames ninja;
+    bool host_draw = false;
+    bool compact_native = false;
+    std::atomic<bool> need_tag_stream{false};
+#endif
     dream::render::FramebufferInfo shown;
     std::vector<std::uint32_t> pixels;
     std::string error;
@@ -128,6 +140,7 @@ private:
     std::shared_ptr<const VideoPages> vram_pages_;
     unsigned pending_requests_ = 0;
     unsigned fixed_scale_steps_ = 0;
+    const render::RenderProfile profile_;
     render::PresentationOptions presentation_{};
     std::array<RenderedTarget, kRenderTargetCount> targets_;
     RenderedTarget* shown_target_ = nullptr;

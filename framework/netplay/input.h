@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <stdexcept>
 
-#include "boot/boot_socd.h"
+#include "machine/socd.h"
 #include "netplay/machine.h"
 
 namespace dream::netplay {

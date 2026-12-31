@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <string_view>
 #include <utility>
 
 #include "dream/log.h"
@@ -11,11 +12,12 @@
 #include "boot/boot.h"
 #include "boot/boot_cli.h"
 #include "boot/boot_debug.h"
-#include "boot/boot_machine.h"
-#include "boot/boot_profile.h"
-#include "boot/guest_run.h"
 #include "boot/session.h"
 #include "boot/window_renderer.h"
+#include "machine/guest_run.h"
+#include "machine/machine.h"
+#include "session/boot_profile.h"
+#include "video/ninja_live.h"
 
 namespace dream::boot {
 
@@ -39,7 +41,7 @@ bool WindowRun::open(const BootProfile& profile) {
         session.renderer_options_loaded = true;
     }
     const auto make_live = [&] {
-        auto candidate = std::make_unique<Live>(session.window);
+        auto candidate = std::make_unique<Live>(session.window, game.render);
         candidate->imgui.set_lobby_available(static_cast<bool>(session.open_lobby));
         candidate->imgui.set_game_menu(game.title, patches.menu_entries());
         candidate->imgui.set_crop(game.crop);
@@ -70,6 +72,24 @@ bool WindowRun::open(const BootProfile& profile) {
             render::Window::show_error("No available renderer", failures.c_str());
         return false;
     }
+#if defined(DREAM_NINJA_LIVE) && defined(_WIN64) && (defined(_M_X64) || defined(__x86_64__))
+    // This is the offline window. A lobby or match sharing the same SDL
+    // window must retain its own submission policy, even after a reset.
+    if (const char* setting = std::getenv("AW_U4")) {
+        const std::string_view mode(setting);
+        const auto backend = live->window.backend();
+        const auto* host = std::getenv("AW_NINJA_HLE");
+        if ((mode == "1" || mode == "queue" || mode == "direct") &&
+            (backend == render::Backend::Direct3D11 || backend == render::Backend::Vulkan) &&
+            (!host || std::string_view(host) == "1") &&
+            ninja_mode(render::Submission::Ninja) == NinjaMode::Ninja) {
+            live->ninja.mode = NinjaMode::Ninja;
+            live->host_draw = true;
+            live->ninja.direct = mode != "queue";
+            live->compact_native = mode != "direct";
+        }
+    }
+#endif
     machine.sysblock.on_texture_dma = [] {
         if (std::getenv("DREAM_TEX_DMA_TRACE"))
             std::fprintf(stderr, "tex-dma: dirty\n");
@@ -109,6 +129,13 @@ void WindowRun::run(GuestRun& guest, std::uint32_t entry) {
     const auto result = run_window(
         *live, video, *store, patches, arcade.get(), window_state,
         [&] {
+#ifdef DREAM_NINJA_LIVE
+            pvr::HostDraw host(machine.sys.memory, live->host_draw && !opt.writeback &&
+                                                       !previous_render && !opt.stop_on_ta);
+            snapshots.compact_native = live->compact_native;
+            NinjaCapture capture(opt.writeback || pvr::HostDraw::current() ? NinjaMode::Off
+                                                                           : live->ninja.mode);
+#endif
             guest.execute(machine, opt, entry);
             return guest.soft_reset;
         },
@@ -127,10 +154,12 @@ void WindowRun::run(GuestRun& guest, std::uint32_t entry) {
         }
     }
     if (result == WindowExit::Lobby) {
+        finish_recording("P2P match");
         DREAM_LOG_INFO(Core, "Switching to P2P");
         guest.soft_reset = true;
         guest.stop = "starting P2P match";
     } else if (result == WindowExit::Restart || result == WindowExit::RestartRenderer) {
+        finish_recording("host restart");
         guest.soft_reset = true;
         restart_renderer = result == WindowExit::RestartRenderer;
         DREAM_LOG_INFO(Core, "Restart reason=%s", restart_renderer ? "renderer" : "menu");
@@ -146,6 +175,16 @@ void WindowRun::run(GuestRun& guest, std::uint32_t entry) {
     detach();
     if (arcade)
         arcade->update(machine.sys, true);
+}
+
+void WindowRun::finish_recording(const char* reason) {
+    if (!machine.tape->output)
+        return;
+    machine.tape->close();
+    session.recording_finished = true;
+    DREAM_LOG_INFO(Core, "Input recording stopped at %s", reason);
+    std::fprintf(stderr, "input: recording stopped at %s, kept %s\n", reason,
+                 opt.record_input.c_str());
 }
 
 void WindowRun::report_timing() {

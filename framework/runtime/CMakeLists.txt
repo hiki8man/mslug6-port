@@ -6,6 +6,7 @@ if(DREAM_NETPLAY AND DREAM_RENDERER)
 endif()
 add_library(dream_runtime STATIC
   src/fenv.cpp
+  src/sdk.cpp
   src/sh4/abi_bare.cpp
   src/sh4/fsca.cpp
   src/mem/dc_memory.cpp
@@ -18,6 +19,8 @@ add_library(dream_runtime STATIC
   src/sh4/dmac.cpp
   src/pvr/spg.cpp
   src/pvr/core.cpp
+  src/pvr/draw_trace.cpp
+  src/pvr/host_draw.cpp
   src/system.cpp
   src/gdrom/disc.cpp
   src/hle/flash.cpp
@@ -34,6 +37,15 @@ target_include_directories(dream_runtime PUBLIC include)
 target_include_directories(dream_runtime SYSTEM PUBLIC ${DREAM_ROOT}/third_party/libchdr/include)
 target_link_libraries(dream_runtime PUBLIC chdr-static dream::log PRIVATE dream::toml)
 dream_target_defaults(dream_runtime)
+option(DREAM_DRAW_TRACE "Include the offline SDK to TA diagnostic in non-test builds" OFF)
+option(DREAM_NINJA_LIVE "Enable experimental live Ninja commands for DX11 and Vulkan" OFF)
+if(DREAM_NINJA_LIVE)
+  target_compile_definitions(dream_runtime PUBLIC DREAM_NINJA_LIVE=1)
+endif()
+if(NOT DREAM_DRAW_TRACE AND NOT DREAM_BUILD_TESTS)
+  # With no live observer either, current() folds to null on every SQ flush.
+  target_compile_definitions(dream_runtime PUBLIC DREAM_NO_DRAW_TRACE=1)
+endif()
 if(DREAM_NETPLAY)
   target_compile_definitions(dream_runtime PUBLIC DREAM_NETPLAY=1)
 endif()

@@ -10,13 +10,14 @@
 #include <vector>
 
 #include "dream/runtime/pvr/spg.h"
+#include "dream/runtime/sdk.h"
 #include "dream/runtime/sh4/translation_plan.h"
 #include "dream/translator/config/game_config.h"
 
-#include "boot/boot.h"
 #include "doctest.h"
 #include "netplay/peer_health.h"
 #include "rom/rom_setup.h"
+#include "session/game_profile.h"
 #include <gekko_time_sync.h>
 
 namespace dream::netplay {
@@ -116,7 +117,7 @@ TEST_CASE("UDP queue drops and peaks follow the local phase at receipt") {
     CHECK(stats.by_phase[ReceiveStats::Finish].packets == 0);
 }
 
-constexpr Compatibility test_id{2, 1, 1, 1, 0x12345678, 1, 456, 789};
+constexpr Compatibility test_id{2, 1, 1, 1, 0x12345678, Compatibility{}.mode | 1u, 456, 789};
 
 constexpr RoomRule test_rules[]{
     {"rounds", "test.rounds", MenuOption::number(2, 10, 1, 4)},
@@ -178,6 +179,47 @@ TEST_CASE("compatibility ignores paths and formatting but preserves game and pat
     static constexpr std::string_view patches[] = {"a", "bc"};
     auto identify = [&] { return linked_compatibility(game, 1, 1, 42, patches); };
     const auto id = identify();
+    {
+        using native::sdk::Module;
+        // The lobby may run on top of a paused local --no-native session.
+        native::sdk::Session local(false, nullptr);
+        CHECK(identify() == id);
+        std::array<std::uint64_t, native::sdk::module_count> seen{};
+        for (std::size_t i = 0; i < seen.size(); ++i) {
+            auto module = static_cast<Module>(i);
+            const auto prior = native::sdk::configured(module);
+            native::sdk::set_enabled(module, !prior);
+            const auto peer = identify();
+            native::sdk::set_enabled(module, prior);
+            CHECK_THROWS(require_compatible(id, peer));
+            CHECK_THROWS(require_compatible(peer, id));
+            CHECK_NOTHROW(require_compatible(peer, peer));
+            CHECK(identify() == id);
+            for (std::size_t j = 0; j < i; ++j)
+                CHECK(seen[j] != peer.patches);
+            seen[i] = peer.patches;
+        }
+        // Static builds must keep the old default and helpers-only identities.
+        if (!(id.mode & 2u) && native::sdk::module_overrides() == 0) {
+            CHECK(id.patches == 0xa49db729a8992b5aull);
+            CHECK(seen[static_cast<unsigned>(Module::Helpers)] == 0xda86d084b9adc5afull);
+        }
+        const bool audio = native::sdk::configured(Module::Audio);
+        const bool system = native::sdk::configured(Module::System);
+        native::sdk::set_enabled(Module::Audio, !audio);
+        native::sdk::set_enabled(Module::System, !system);
+        const auto both = identify();
+        native::sdk::set_enabled(Module::Audio, audio);
+        native::sdk::set_enabled(Module::System, system);
+        native::sdk::set_enabled(Module::System, !system);
+        native::sdk::set_enabled(Module::Audio, !audio);
+        CHECK(identify() == both);
+        CHECK_THROWS(require_compatible(both, id));
+        native::sdk::set_enabled(Module::System, system);
+        native::sdk::set_enabled(Module::Audio, audio);
+    }
+    CHECK(id.math_version() == sh4::fp::kMathVersion);
+    CHECK(id.timing_version() == sh4::kTimingVersion);
     CHECK(id.cartridge == 0xd2facf4a16707a9dull);  // Original layout fingerprint.
     chips[0].mapped_size = 2048;
     CHECK(identify().cartridge != id.cartridge);
@@ -268,7 +310,8 @@ TEST_CASE("fallback netplay compares semantic discovery rules and dispatch overr
                       "netplay translation plan or patches mismatch");
 #else
     CHECK((id.mode & 2u) == 0);
-    CHECK(id.patches == 14695981039346656037ull);  // Original empty patch fingerprint.
+    if (!native::sdk::module_overrides())
+        CHECK(id.patches == 14695981039346656037ull);  // Original empty patch fingerprint.
 #endif
 }
 
@@ -288,6 +331,39 @@ TEST_CASE("netplay checks every compatibility field independently") {
     reject(&Compatibility::cartridge, "game revision or cartridge mismatch");
     reject(&Compatibility::rules, "netplay rules or patches mismatch");
     reject(&Compatibility::patches, "netplay rules or patches mismatch");
+}
+
+TEST_CASE("SH-4 revisions share the wire mode word without changing execution flags") {
+    CHECK(test_id.mode == 0x00010101u);  // Math v1, timing v1, window checkpoint mode.
+    auto legacy = test_id;
+    legacy.mode = 1;
+    CHECK_THROWS_WITH(require_compatible(test_id, legacy), "SH-4 math version mismatch");
+    CHECK_THROWS_WITH(require_compatible(legacy, legacy), "SH-4 math version mismatch");
+    auto newer = test_id;
+    newer.mode += 1u << 16;
+    CHECK_THROWS_WITH(require_compatible(test_id, newer), "SH-4 math version mismatch");
+    auto old_timing = test_id;
+    old_timing.mode &= ~0xff00u;
+    CHECK(old_timing.mode == 0x00010001u);
+    CHECK_THROWS_WITH(require_compatible(test_id, old_timing), "SH-4 timing version mismatch");
+    CHECK_THROWS_WITH(require_compatible(old_timing, old_timing), "SH-4 timing version mismatch");
+    newer = test_id;
+    newer.mode += 1u << 8;
+    CHECK_THROWS_WITH(require_compatible(test_id, newer), "SH-4 timing version mismatch");
+}
+
+TEST_CASE("an unversioned or mismatched external core cannot negotiate as its host") {
+    struct Reset {
+        ~Reset() { set_external_core_version(sh4::kExecutionVersion); }
+    } reset;
+    for (auto version :
+         {0u, sh4::kExecutionVersion + (1u << 16), sh4::kExecutionVersion + (1u << 8)}) {
+        set_external_core_version(version);
+        CHECK_THROWS_WITH(require_compatible(test_id, test_id),
+                          "local core.aot SH-4 execution version mismatch");
+    }
+    set_external_core_version(sh4::kExecutionVersion);
+    CHECK_NOTHROW(require_compatible(test_id, test_id));
 }
 
 template <typename Poll>
@@ -569,6 +645,28 @@ TEST_CASE("LAN lobby rejects incompatible rules or pacing and reuses the port") 
     Lobby host(one, {}, test_id);
     two.port = host.state().port;
     {
+        auto legacy = test_id;
+        legacy.mode &= 0xffffu;
+        Lobby mismatch(two, {}, legacy);
+        CHECK_THROWS_WITH(until([&] {
+                              host.poll();
+                              return !!mismatch.poll();
+                          }),
+                          "SH-4 math version mismatch");
+        CHECK_FALSE(host.state().connected);
+    }
+    {
+        auto legacy = test_id;
+        legacy.mode &= ~0xff00u;
+        Lobby mismatch(two, {}, legacy);
+        CHECK_THROWS_WITH(until([&] {
+                              host.poll();
+                              return !!mismatch.poll();
+                          }),
+                          "SH-4 timing version mismatch");
+        CHECK_FALSE(host.state().connected);
+    }
+    {
         auto stale = test_id;
         ++stale.rules;
         Lobby mismatch(two, {}, stale);
@@ -612,21 +710,27 @@ TEST_CASE("direct LAN rematches use a new session and validate before applying h
     two.rules[0] = 8;
     two.rules[1] = false;
     std::uint64_t previous = 0;
-    for (const int attempt : {0, 1, 2}) {
+    constexpr const char* failures[] = {"game revision or cartridge mismatch",
+                                        "build or session mismatch", "SH-4 math version mismatch",
+                                        "SH-4 timing version mismatch"};
+    for (unsigned attempt = 0; attempt <= std::size(failures); ++attempt) {
         Room host(one), guest(two);
         Boot first, second;
         first.adapter.compatibility = second.adapter.compatibility = test_id;
         if (attempt == 0)
             ++second.adapter.compatibility.program_crc;
+        if (attempt == 2)
+            second.adapter.compatibility.mode += 1u << 16;
+        if (attempt == 3)
+            second.adapter.compatibility.mode += 1u << 8;
         first.config.clear();
         second.config.clear();
         second.rtc = 123;
         Parameters d1{{4, 0}, 3}, d2{{0, 2}, 1};
         auto join = std::async(std::launch::async,
                                [&] { guest.negotiate(second, d2, attempt == 1 ? 61 : 60); });
-        if (attempt != 2) {
-            const char* reason = attempt == 0 ? "game revision or cartridge mismatch"
-                                              : "build or session mismatch";
+        if (attempt < std::size(failures)) {
+            const char* reason = failures[attempt];
             CHECK_THROWS_WITH(host.negotiate(first, d1, 60), reason);
             CHECK_THROWS_WITH(join.get(), reason);
             CHECK(second.rtc == 123);

@@ -108,6 +108,7 @@ public:
     std::uint64_t fiqs_by_level[8] = {};
 
 private:
+    friend struct Manatee;
     template <typename T>
     T read(const std::uint8_t* ram, std::uint32_t addr);
     template <typename T>

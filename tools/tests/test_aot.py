@@ -15,6 +15,61 @@ from aot import exports, pack
 ZSTD = os.environ.get("AW_AOT_ZSTD_LIBRARY")
 
 
+class TestCoffRelocations(unittest.TestCase):
+    def test_extended_text_relocations_survive_packing(self):
+        # Many call sites need just one distinct host binding. The overflow
+        # marker counts itself and must never become a site in the manifest.
+        count = 71061
+        code = bytes(4 * count)
+        relocs = pack.RELOC.pack(count + 1, 0, 0) + b"".join(
+            pack.RELOC.pack(4 * n, 2, 20) for n in range(count))
+        start = pack.HEADER.size + 2 * pack.SECTION.size
+        ctor = start + len(code)
+        table = ctor + 4
+        init = table + len(relocs)
+        symbols = init + pack.RELOC.size
+        strings = b"register_functions\0__resume\0"
+        data = b"".join([
+            pack.HEADER.pack(0x14C, 2, 0, symbols, 3, 0, 0),
+            pack.SECTION.pack(b".text", 0, 0, len(code), start, table, 0, 0xFFFF, 0, 0x61300020),
+            pack.SECTION.pack(b".ctors", 0, 0, 4, ctor, init, 0, 1, 0, 0),
+            code, bytes(4), relocs, pack.RELOC.pack(0, 0, 6),
+            pack.SYMBOL.pack(b".text", 0, 1, 0, 3, 1), bytes(pack.SYMBOL.size),
+            pack.SYMBOL.pack(b"external", 0, 0, 0, 2, 0),
+            pack.WORD.pack(len(strings) + 4), strings,
+        ])
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "demo_part_08.cpp.obj"
+            path.write_bytes(data)
+            obj, raw, _, size, sites, refs = pack.split_unit(path, 8, 32)
+        self.assertEqual((size, sites, refs), (len(code), count, 1))
+        self.assertEqual(raw[size:], bytes(8) + (pack.WORD.pack(4) + bytes(4)) * (count - 1))
+        text = pack.SECTION.unpack_from(obj, pack.HEADER.size)
+        self.assertEqual((text[5], text[7], text[9] & pack.IMAGE_SCN_LNK_NRELOC_OVFL), (0, 0, 0))
+
+    def test_marker_is_only_present_with_overflow_flag(self):
+        section = [0] * 10
+        section[5], section[7] = 1, 0xFFFF
+        data = bytes(1 + 0xFFFF * pack.RELOC.size)
+        offsets = pack.relocation_range(data, section, len(data))
+        self.assertEqual((offsets[0], len(offsets)), (1, 0xFFFF))
+
+    def test_malformed_overflow_records_are_rejected(self):
+        section = [0] * 10
+        section[5], section[7], section[9] = 1, 0xFFFF, pack.IMAGE_SCN_LNK_NRELOC_OVFL
+        for marker in [(0xFFFF, 0, 0), (71062, 1, 0), (71062, 0, 1)]:
+            data = b"X" + pack.RELOC.pack(*marker)
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "overflow marker"):
+                pack.relocation_range(data, section, len(data))
+        data = b"X" + pack.RELOC.pack(71062, 0, 0) + bytes(71061 * pack.RELOC.size)
+        for limit in (pack.RELOC.size, len(data) - 1):
+            with self.subTest(limit=limit), self.assertRaises(ValueError):
+                pack.relocation_range(data, section, limit)
+        section[7] = 1
+        with self.assertRaisesRegex(ValueError, "overflow header"):
+            pack.relocation_range(data, section, len(data))
+
+
 class TestExternalExports(unittest.TestCase):
     def test_host_supplies_cache_runtime_and_adapter_only(self):
         runtime = [

@@ -1,7 +1,9 @@
+#include <cstring>
 #include <vector>
 
 #include "dream/runtime/checkpoint.h"
 #include "dream/runtime/mem/dc_memory.h"
+#include "dream/runtime/sh4/sq_loop.h"
 
 #include "doctest.h"
 
@@ -147,6 +149,133 @@ TEST_CASE("memory: store queues flush to the area QACR selects") {
     CHECK(ta.burst[0] == 0x200u);
     CHECK(ta.burst[7] == 0x207u);
     CHECK(m.faults().total() == 0);
+}
+
+TEST_CASE("memory: counted copy preserves both SQ orders and waits for each PREF") {
+    for (auto dst : {0xe0001000u, 0xe0001020u}) {
+        DcMemory fast, scalar;
+        for (auto* m : {&fast, &scalar}) {
+            m->set_qacr(0, 12);
+            m->set_qacr(1, 12);
+            for (unsigned i = 0; i < 16; ++i) m->write32(0x8cffffc0u + i * 4, 0xabc00000u + i);
+        }
+        dream::sh4::Ctx c{};
+        c.r[12] = 0xadffffc0u;  // P2 mirror, ending exactly at the physical RAM boundary
+        c.r[8] = dst;
+        c.r[15] = 16;
+        c.pc = 0x8c001000u;
+        c.sr = c.t = 1;
+        c.cycles = 100;
+        c.next_event = 212;
+        auto ref = c;
+        do {
+            ref.r[5] = scalar.read32(ref.r[12]);
+            ref.r[12] += 4;
+            scalar.write32(ref.r[8], ref.r[5]);
+            ref.r[8] += 4;
+            ref.t = static_cast<std::int32_t>(--ref.r[15]) > 0;
+            ref.cycles += 6 + ref.t;
+        } while (ref.t);
+        REQUIRE((dream::sh4::try_sq_loop<12, 8, 5, 15>(c, fast)));
+        CHECK(std::memcmp(&c, &ref, sizeof c) == 0);
+        for (unsigned i = 0; i < 64; i += 4) CHECK(fast.read32(dst + i) == scalar.read32(dst + i));
+        const auto target = 0x8c000000u | (dst & 0xffffffu);
+        for (unsigned offset = 0; offset < 64; offset += 32) {
+            CHECK(fast.read32(target + offset) == 0);
+            fast.sq_flush(dst + offset);
+            scalar.sq_flush(dst + offset);
+            for (unsigned i = 0; i < 32; i += 4)
+                CHECK(fast.read32(target + offset + i) == scalar.read32(target + offset + i));
+        }
+    }
+}
+
+TEST_CASE("memory: counted SQ copy rejection leaves registers, queues and diagnostics untouched") {
+    DcMemory m;
+    constexpr auto src = 0x8c000000u, dst = 0xe0000000u;
+    for (unsigned i = 0; i < 64; i += 4) m.sq_write32(dst + i, i + 1);
+    dream::sh4::Ctx seed{};
+    seed.r[0] = src;
+    seed.r[1] = dst;
+    seed.r[2] = 0x1234u;
+    seed.r[3] = 16;
+    seed.t = 1;
+    seed.cycles = 100;
+    const auto reject = [&] {
+        auto c = seed;
+        CHECK_FALSE((dream::sh4::try_sq_loop<0, 1, 2, 3>(c, m)));
+        CHECK(std::memcmp(&c, &seed, sizeof c) == 0);
+    };
+    for (auto deadline : {99u, 100u, 107u, 211u}) {
+        seed.next_event = deadline;
+        reject();
+    }
+    seed.next_event = UINT64_MAX;
+    seed.cycles = UINT64_MAX - 8;
+    reject();
+    seed.cycles = 100;
+    seed.r[3] = 15;
+    reject();
+    seed.r[3] = 16;
+    for (auto a : {src + 2, 0x8cffffc4u, 0x04000000u, 0xffffffc4u}) {
+        seed.r[0] = a;
+        reject();
+    }
+    seed.r[0] = src;
+    for (auto a : {dst + 4, 0xe3ffffe0u, 0xe4000000u, src}) {
+        seed.r[1] = a;
+        reject();
+    }
+    seed.r[1] = dst;
+    m.journaling = true;
+    reject();
+    CHECK(m.journal.empty());
+    m.journaling = false;
+    m.hash_writes = true;
+    reject();
+    CHECK(m.writes_hashed == 0);
+    m.hash_writes = false;
+    m.watch_lo = 0;
+    m.watch_hi = 64;
+    unsigned observed = 0;
+    m.on_watch_write = [&](auto, auto, auto) { ++observed; };
+    reject();
+    CHECK(observed == 0);
+    m.on_watch_write = {};
+    m.disable_fast_writes();
+    reject();
+    for (unsigned i = 0; i < 64; i += 4) CHECK(m.read32(dst + i) == i + 1);
+    CHECK(m.faults().total() == 0);
+    dream::BareMemory bare;
+    CHECK_FALSE(dream::sh4::fill_sq_pair(bare, src, dst, seed.r[2]));
+    CHECK(seed.r[2] == 0x1234u);
+}
+
+TEST_CASE("memory: SQ preflight exposes mirrored and translated offsets without flushing") {
+    DcMemory m;
+    m.write32(0xff000038u, 12);
+    m.write32(0xff00003cu, 12);
+    std::uint32_t offsets[3]{};
+    CHECK_FALSE(m.sq_maps_to_ram(0xe0000000u, 4, offsets));
+    REQUIRE(m.sq_maps_to_ram(0xe0ffffe0u, 3, offsets));
+    CHECK(offsets[0] == 0x00ffffe0u);
+    CHECK(offsets[1] == 0);
+    CHECK(offsets[2] == 32);
+    m.write32(0xf6000000u, 0xe1000100u);
+    m.write32(0xf7000000u, 0x0c2001beu);
+    m.write32(0xff000010u, 1);
+    REQUIRE(m.sq_maps_to_ram(0xe0ffffe0u, 3, offsets));
+    CHECK(offsets[0] == 0x00ffffe0u);
+    CHECK(offsets[1] == 0x00200000u);
+    CHECK(offsets[2] == 0x00200020u);
+    CHECK(m.sq_tlb_flushes == 0);
+    CHECK(m.sq_tlb_misses == 0);
+    for (unsigned i = 0; i < 3; ++i) {
+        const auto addr = 0xe0ffffe0u + 32 * i;
+        m.sq_write32(addr, 0xdead0000u + i);
+        m.sq_flush(addr);
+        CHECK(m.read32(0x8c000000u + offsets[i]) == 0xdead0000u + i);
+    }
 }
 
 TEST_CASE("memory: with the MMU on, store queues flush through the UTLB, not QACR") {

@@ -45,13 +45,19 @@ public:
     const std::string& name(int id) const { return events_[static_cast<std::size_t>(id)].name; }
 
 private:
+    // Only armed events participate. Index links survive vector growth and are
+    // reconstructed from the absolute deadlines when restoring a checkpoint.
+    static constexpr int kNone = -1;
     struct Event {
         std::string name;
         Callback cb;
         std::uint64_t deadline = kNever;
+        int next = kNone;
     };
+    void insert(int id) noexcept;
     std::vector<Event> events_;
     std::uint64_t now_ = 0;
+    int head_ = kNone;
 };
 
 }  // namespace dream::sched

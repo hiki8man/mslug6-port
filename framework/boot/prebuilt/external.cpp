@@ -10,6 +10,8 @@
 #ifdef DREAM_NETPLAY
 #include "dream/runtime/mem/write_watch.h"
 
+#include "netplay/compatibility.h"
+
 namespace dream::mem {
 extern "C" __declspec(dllexport) WriteWatch* aw_active_write_watch() noexcept {
     return WriteWatch::active;
@@ -68,4 +70,13 @@ void aw_prepare_core(bool report) {
     char error[384]{};
     if (start(report, error, sizeof(error)))
         throw std::runtime_error(error);
+#ifdef DREAM_NETPLAY
+    // An unversioned core is still valid for offline play.
+    const auto query = GetProcAddress(module, "aw_core_execution_version");
+    using Version = std::uint32_t(__cdecl*)() noexcept;
+    Version version;
+    static_assert(sizeof(version) == sizeof(query));
+    std::memcpy(&version, &query, sizeof(version));
+    dream::netplay::set_external_core_version(version ? version() : 0);
+#endif
 }

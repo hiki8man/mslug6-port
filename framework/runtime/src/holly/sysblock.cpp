@@ -1,8 +1,21 @@
 #include "dream/runtime/holly/sysblock.h"
 
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+
 #include "dream/runtime/checkpoint.h"
+#include "dream/runtime/pvr/draw_trace.h"
+#include "dream/runtime/pvr/host_draw.h"
 
 namespace dream::holly {
+namespace {
+std::atomic<bool> ta_ram_dma{false};
+}
+
+void SysBlock::set_ta_ram_dma_enabled(bool enabled) noexcept {
+    ta_ram_dma.store(enabled, std::memory_order_relaxed);
+}
 
 void SysBlock::capture(Checkpoint& slot) {
     slot.keep(regs_);
@@ -86,6 +99,62 @@ void SysBlock::write(std::uint32_t addr, std::uint32_t v, unsigned) {
     }
 }
 
+bool SysBlock::feed_ta_ram(std::uint32_t src, std::uint32_t dst, std::uint32_t len) {
+    // SAR2 and C2DLEN are 32-byte aligned here. Stop at the end of the last
+    // physical mirror, where a read may hit a device. Check before feeding.
+    auto* trace = pvr::DrawTrace::current();
+    const bool native = trace && trace->ninja();
+    auto* host = pvr::HostDraw::current();
+    if ((!host && !native && !ta_ram_dma.load(std::memory_order_relaxed)) || !len || (len & 31u) ||
+        dst >= pvr::Core::kYuvBase - pvr::Core::kFifoBase || len > 0x10000000u - src ||
+        !memory_.stable_poll_address(src, 32) || memory_.tracing_writes())
+        return false;
+#ifdef DREAM_DEV_INTERPRETER
+    if (memory_.observer)
+        return false;
+#endif
+    constexpr auto size = mem::DcMemory::kRamSize;
+    while (len) {
+        const auto offset = src & (size - 1);
+        const auto chunk = std::min<std::uint32_t>(len, size - offset);
+        if (host)
+            host->fifo_range(offset, chunk);
+        // Do not prefetch the next packet across a list callback. First-data
+        // and list-end handlers can inspect TA_ITP_CURRENT and change RAM.
+        for (std::uint32_t pos = 0; pos < chunk;) {
+            std::uint32_t words[8];
+            if (host) {
+                const auto n = host->transfer(memory_, pvr_, offset + pos, (chunk - pos) / 32);
+                if (n) {
+                    pos += 32 * n;
+                    continue;
+                }
+                // A raw packet can share a page with a deferred strip. Read just the
+                // requested packet, without materializing unrelated graphics data.
+                host->read_packet(offset + pos, words);
+            } else {
+                const auto* data = memory_.ram() + offset + pos;
+                if (native) {
+                    // Leave the first packet and every list boundary to write_burst.
+                    const auto n = pvr_.write_plain(data, (chunk - pos) / 32);
+                    if (n) {
+                        trace->bulk.ch2_packets += n;
+                        ++trace->bulk.ch2_runs;
+                        pos += 32 * n;
+                        continue;
+                    }
+                }
+                std::memcpy(words, data, sizeof(words));
+            }
+            pvr_.write_burst(pvr::Core::kFifoBase + dst, words);
+            pos += 32;
+        }
+        src += chunk;
+        len -= chunk;
+    }
+    return true;
+}
+
 void SysBlock::ch2_dma() {
     std::uint32_t src = dmac_.sar(2) & 0x1FFFFFE0u;
     const std::uint32_t stat = regs_[kC2dStat >> 2];
@@ -108,11 +177,35 @@ void SysBlock::ch2_dma() {
     }
     if ((dst & 0x01000000u) == 0) {
         // TA FIFO (or YUV converter) path: 32-byte parameter chunks, all to the same FIFO address.
-        std::uint32_t words[8];
-        for (std::uint32_t off = 0; off + 32 <= len; off += 32) {
-            for (unsigned k = 0; k < 8; ++k) words[k] = memory_.read32(src + off + 4 * k);
-            pvr_.write_burst(pvr::Core::kFifoBase + dst, words);
+        auto* trace = pvr::DrawTrace::current();
+        const bool fifo = trace && dst < pvr::Core::kYuvBase - pvr::Core::kFifoBase;
+        const auto first = fifo ? static_cast<std::uint32_t>(pvr_.ta.stream.size()) : 0u;
+        bool handoff = fifo && trace->kamui();
+        if (handoff) {
+            // Do not borrow the DMA source. A list callback can rewrite
+            // pending RAM packets before the hardware reads them.
+            handoff =
+                memory_.stable_poll_address(src, 32) && !memory_.tracing_writes() && !(len & 31u);
+#ifdef DREAM_DEV_INTERPRETER
+            if (memory_.observer)
+                handoff = false;
+#endif
+            if (handoff)
+                trace->begin_transfer();
+            else
+                trace->event(pvr::DrawTrace::Gap, {pvr::DrawTrace::Dma});
+        } else if (fifo) {
+            trace->event(pvr::DrawTrace::Dma, {first, src, len / 32});
         }
+        if (!feed_ta_ram(src, dst, len)) {
+            std::uint32_t words[8];
+            for (std::uint32_t off = 0; off + 32 <= len; off += 32) {
+                for (unsigned k = 0; k < 8; ++k) words[k] = memory_.read32(src + off + 4 * k);
+                pvr_.write_burst(pvr::Core::kFifoBase + dst, words);
+            }
+        }
+        if (handoff)
+            trace->transfer(first, src, len / 32, pvr_.ta.stream);
         ch2_ta_bytes += len;
         // The YUV converter has its own end-of-transfer interrupt, separate from the channel-2 one
         // below: hardware raises it when the converter has consumed the macroblocks it was told to

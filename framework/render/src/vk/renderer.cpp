@@ -3,15 +3,19 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <optional>
 #include <vector>
 
 #include "dream/render/tsp.h"
 
 #include "geometry_frag.h"
+#include "geometry_packed_vert.h"
 #include "geometry_vert.h"
 
 namespace dream::render::vk {
@@ -19,9 +23,18 @@ namespace dream::render::vk {
 namespace {
 
 // Vertex layout handed to the shaders: position (x, y, 1/w), texture coordinates, base colour and
-// offset colour as floats. Nine floats; unpacking the colours here keeps the shader simple and the
-// cost is a frame's worth of arithmetic on the CPU, which is nothing beside the draw calls.
+// offset colour as floats. A packed native frame keeps the two ARGB words instead.
 constexpr std::size_t kFloatsPerVertex = 3 + 2 + 4 + 4;
+static_assert(sizeof(Vertex) == 28 && offsetof(Vertex, u) == 12 && offsetof(Vertex, base) == 20 &&
+              offsetof(Vertex, offset) == 24);
+
+using SubmissionClock = std::chrono::steady_clock;
+
+void accumulate_ns(SubmissionClock::time_point& start, unsigned long long& total) {
+    const auto now = SubmissionClock::now();
+    total += std::chrono::duration_cast<std::chrono::nanoseconds>(now - start).count();
+    start = now;
+}
 
 // ISP/TSP instruction word (Flycast's ISP_TSP union): the fields that decide pipeline state.
 constexpr std::uint32_t isp_depth_mode(std::uint32_t isp) {
@@ -197,6 +210,10 @@ Renderer::~Renderer() {
 bool Renderer::create(Context& ctx, VkRenderPass render_pass) {
     ctx_ = &ctx;
     render_pass_ = render_pass;
+    const auto* timings = std::getenv("AW_U4_TIMINGS");
+    timings_ = timings && std::strcmp(timings, "1") == 0;
+    const auto* packed = std::getenv("AW_U4_VK_PACKED");
+    packed_enabled_ = !packed || std::strcmp(packed, "0") != 0;
     vs_ = make_module(ctx.device(), geometry_vert, sizeof geometry_vert);
     fs_ = make_module(ctx.device(), geometry_frag, sizeof geometry_frag);
     if (!vs_ || !fs_) {
@@ -301,6 +318,17 @@ bool Renderer::create(Context& ctx, VkRenderPass render_pass) {
     return true;
 }
 
+bool Renderer::ensure_packed_shader() {
+    if (packed_vs_)
+        return true;
+    VkFormatProperties props{};
+    vkGetPhysicalDeviceFormatProperties(ctx_->physical_device(), VK_FORMAT_R32_UINT, &props);
+    if (!(props.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT))
+        return false;
+    packed_vs_ = make_module(ctx_->device(), geometry_packed_vert, sizeof geometry_packed_vert);
+    return packed_vs_ != VK_NULL_HANDLE;
+}
+
 VkPipeline Renderer::pipeline_for(const PipelineKey& key) {
     if (auto it = pipelines_.find(key); it != pipelines_.end())
         return it->second;
@@ -308,7 +336,7 @@ VkPipeline Renderer::pipeline_for(const PipelineKey& key) {
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = vs_;
+    stages[0].module = key.packed ? packed_vs_ : vs_;
     stages[0].pName = "main";
     stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -317,14 +345,18 @@ VkPipeline Renderer::pipeline_for(const PipelineKey& key) {
 
     VkVertexInputBindingDescription binding{};
     binding.binding = 0;
-    binding.stride = static_cast<std::uint32_t>(kFloatsPerVertex * sizeof(float));
+    binding.stride = key.packed ? sizeof(Vertex) : kFloatsPerVertex * sizeof(float);
     binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-    const std::array<VkVertexInputAttributeDescription, 4> attributes{{
+    std::array<VkVertexInputAttributeDescription, 4> attributes{{
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
         {1, 0, VK_FORMAT_R32G32_SFLOAT, 3 * sizeof(float)},
         {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 5 * sizeof(float)},
         {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 9 * sizeof(float)},
     }};
+    if (key.packed) {
+        attributes[2] = {2, 0, VK_FORMAT_R32_UINT, offsetof(Vertex, base)};
+        attributes[3] = {3, 0, VK_FORMAT_R32_UINT, offsetof(Vertex, offset)};
+    }
     VkPipelineVertexInputStateCreateInfo vi{};
     vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     vi.vertexBindingDescriptionCount = 1;
@@ -399,7 +431,8 @@ VkPipeline Renderer::pipeline_for(const PipelineKey& key) {
     VkPipeline pipeline = VK_NULL_HANDLE;
     if (vkCreateGraphicsPipelines(ctx_->device(), VK_NULL_HANDLE, 1, &gpci, nullptr, &pipeline) !=
         VK_SUCCESS) {
-        error_ = "vkCreateGraphicsPipelines failed";
+        if (!key.packed)
+            error_ = "vkCreateGraphicsPipelines failed";
         return VK_NULL_HANDLE;
     }
     pipelines_.emplace(key, pipeline);
@@ -416,17 +449,29 @@ void Renderer::set_memory(const std::uint8_t* vram, std::size_t vram_size,
 // Textures are decoded and uploaded before the render pass begins, because a copy cannot be
 // recorded inside one. The descriptor sets are remembered for the draw that follows.
 void Renderer::prepare(VkCommandBuffer upload, const Frame& frame) {
+    auto start = timings_ ? SubmissionClock::now() : SubmissionClock::time_point{};
+    prepared_native_ = frame.has_native();
     frame_slot_ = next_slot();
     textures_.begin_frame(frame_slot_);
     frame_textures_.clear();
     frame_sprites_.clear();
     sprite_fallbacks_.clear();
     fallback_set_ = textures_.fallback(upload);
-    if (filter_sprites)
-        prepare_sprites(upload, frame);
+    if (filter_sprites) {
+        if (frame.has_native()) {
+            // The sprite atlas needs random access to CPU positions and UVs.
+            Frame cpu = frame;
+            cpu.materialize_vertices();
+            prepare_sprites(upload, cpu);
+        } else {
+            prepare_sprites(upload, frame);
+        }
+    }
     textures_.prepare_frame(
         upload, frame, [&](const Polygon& p) { return frame_sprites_.contains(p.first); },
         frame_textures_);
+    if (timings_)
+        accumulate_ns(start, submission_.texture_ns);
 }
 
 std::uint64_t Renderer::texture_hash(const Polygon& polygon) const noexcept {
@@ -436,20 +481,28 @@ std::uint64_t Renderer::texture_hash(const Polygon& polygon) const noexcept {
                : textures_.content_hash(it->second, polygon.tcw);
 }
 
-void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry& geometry,
-                    VkExtent2D target) {
-    drawn_polygons = 0;
-    drawn_vertices = 0;
-    textured_polygons = 0;
-    blended_polygons = 0;
-    punch_through_polygons = 0;
-    if (frame.vertices.empty())
-        return;
+bool Renderer::upload_vertices(const Frame& frame, bool packed) {
+    const auto count = frame.vertex_count();
+    const auto stride = packed ? sizeof(Vertex) : kFloatsPerVertex * sizeof(float);
+    if (!count || count > std::numeric_limits<std::size_t>::max() / stride)
+        return false;
+    const auto bytes = count * stride;
+    auto& vertex_buffer = vertices_[frame_slot_];
+    if (!vertex_buffer.ensure(*ctx_, bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))
+        return false;
 
-    // Pack the vertices into the shader's layout.
-    staging_.resize(frame.vertices.size() * kFloatsPerVertex);
-    float* out = staging_.data();
-    for (const Vertex& v : frame.vertices) {
+    // The frontend retired this slot's fence before prepare(). Stream native strips and
+    // the CPU background tail straight into coherent, persistently mapped storage. The
+    // queue submission makes these stores visible without a flush or transfer command.
+    if (packed) {
+        frame.write_vertices({static_cast<Vertex*>(vertex_buffer.mapped()), count});
+        return true;
+    }
+    const bool direct = frame.has_native();
+    if (!direct)
+        staging_.resize(count * kFloatsPerVertex);
+    float* out = direct ? static_cast<float*>(vertex_buffer.mapped()) : staging_.data();
+    const auto pack = [&](const Vertex& v) {
         out[0] = v.x;
         out[1] = v.y;
         out[2] = v.z;
@@ -458,19 +511,49 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         unpack_colour(v.base, out + 5);
         unpack_colour(v.offset, out + 9);
         out += kFloatsPerVertex;
+    };
+    if (direct) {
+        frame.for_each_vertex(pack);
+        return true;
     }
+    for (const Vertex& v : frame.vertices) pack(v);
     for (const auto& [first, binding] : frame_sprites_) {
+        if (first > count || count - first < 4)
+            return false;
         for (unsigned corner = 0; corner < 4; ++corner) {
             const auto base = (first + corner) * kFloatsPerVertex;
             staging_[base + 3] = (corner & 2u) ? binding.region.u1 : binding.region.u0;
             staging_[base + 4] = (corner & 1u) ? binding.region.v1 : binding.region.v0;
         }
     }
-    const VkDeviceSize bytes = staging_.size() * sizeof(float);
-    auto& vertex_buffer = vertices_[frame_slot_];
-    if (!vertex_buffer.ensure(*ctx_, bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))
+    vertex_buffer.write(staging_.data(), bytes);
+    return true;
+}
+
+void Renderer::draw(VkCommandBuffer cmd, const Frame& source, const FrameGeometry& geometry,
+                    VkExtent2D target) {
+    drawn_polygons = 0;
+    drawn_vertices = 0;
+    textured_polygons = 0;
+    blended_polygons = 0;
+    punch_through_polygons = 0;
+    if (!source.vertex_count())
         return;
-    vertex_buffer.write(staging_.data(), static_cast<std::size_t>(bytes));
+
+    auto start = timings_ ? SubmissionClock::now() : SubmissionClock::time_point{};
+    const bool trace_polygons = std::getenv("DREAM_POLY_TRACE") != nullptr;
+    // Keep CPU-only consumers away from both the native prefix and write-combined memory.
+    // Rebuild after textures_ready(), which may have edited the background vertices.
+    std::optional<Frame> cpu;
+    if (source.has_native() &&
+        (trace_polygons || geometry.integer_texture_step > 0.0f || !frame_sprites_.empty())) {
+        cpu.emplace(source);
+        cpu->materialize_vertices();
+    }
+    const Frame& frame = cpu ? *cpu : source;
+    const bool direct = frame.has_native();
+    if (prepared_native_ && !direct)
+        ++submission_.fallback;
 
     // The guest draws to its own framebuffer size; the window may be any size, and the viewport
     // the caller set already stretches one to the other.
@@ -481,9 +564,6 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
     push.offset[1] = -1.0f - 2.0f * geometry.top / geometry.height;
     (void)target;
 
-    const VkDeviceSize zero = 0;
-    VkBuffer buffer = vertex_buffer.handle();
-    vkCmdBindVertexBuffers(cmd, 0, 1, &buffer, &zero);
     const FogUniform fog = fog_uniform(geometry.fog);
     static_assert(sizeof(FogUniform) == 1104);
     if (!have_fog_[frame_slot_] ||
@@ -494,6 +574,8 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
     }
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 1, 1,
                             &fog_sets_[frame_slot_], 0, nullptr);
+    if (timings_)
+        accumulate_ns(start, submission_.setup_ns);
 
     // Opaque geometry only in this step. Punch-through and translucent lists need the alpha test
     // and the sorted pass, which are steps 4 and 5.
@@ -506,14 +588,37 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
     // come out right and a per-strip sort cannot. Per-pixel sorting is a later refinement
     // (docs/runtime-render.md); a per-strip sort is what most Dreamcast rendering used for years
     // and is right for all but intersecting transparency.
+    const bool allow_blend = std::getenv("DREAM_NO_BLEND") == nullptr;
+    const auto make_key = [&](const Polygon& p, bool blended, bool packed) {
+        PipelineKey key{};
+        key.depth_mode = isp_depth_mode(p.isp) & 7u;
+        // Translucent surfaces test depth without hiding surfaces behind them.
+        key.depth_write = (blended || isp_z_write_disable(p.isp)) ? 0u : 1u;
+        key.cull_mode = isp_cull_mode(p.isp) & 3u;
+        key.blend = blended && allow_blend ? 1u : 0u;
+        key.src_blend = tsp_src_instr(p.tsp) & 7u;
+        key.dst_blend = tsp_dst_instr(p.tsp) & 7u;
+        key.packed = packed;
+        return key;
+    };
+    // Resolve the entire frame before binding a vertex buffer. If any optional pipeline
+    // fails, every strip (including earlier ones) uses the original 52-byte input layout.
+    bool packed = direct && packed_enabled_ && ensure_packed_shader();
     items_.clear();
     items_.reserve(frame.polygon_count());
     const auto add_list = [&](ListType list, bool blended, bool alpha_test) {
         for (const Polygon& p : frame.lists[static_cast<unsigned>(list)]) {
-            float nearest = 0.0f;
-            for (std::uint32_t i = 0; i < p.count; ++i)
-                nearest = std::max(nearest, frame.vertices[p.first + i].z);
-            items_.push_back({&p, nearest, blended, alpha_test});
+            float nearest = direct ? p.native_depth : 0.0f;
+            if (!direct) {
+                for (std::uint32_t i = 0; i < p.count; ++i)
+                    nearest = std::max(nearest, frame.vertices[p.first + i].z);
+            }
+            VkPipeline pipeline = VK_NULL_HANDLE;
+            if (packed) {
+                pipeline = pipeline_for(make_key(p, blended, true));
+                packed = pipeline != VK_NULL_HANDLE;
+            }
+            items_.push_back({&p, nearest, blended, alpha_test, pipeline});
         }
     };
     add_list(ListType::Opaque, false, false);
@@ -523,15 +628,34 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
     // Back to front: the farthest surface has the smallest 1/w and must be drawn first.
     std::stable_sort(items_.begin() + static_cast<std::ptrdiff_t>(translucent_start), items_.end(),
                      [](const DrawItem& a, const DrawItem& b) { return a.depth < b.depth; });
+    if (timings_)
+        accumulate_ns(start, submission_.sort_ns);
+
+    if (packed && !upload_vertices(frame, true))
+        packed = false;
+    if (direct && packed_enabled_ && !packed) {
+        packed_enabled_ = false;
+        ++submission_.packed_failures;
+    }
+    if (!packed && !upload_vertices(frame, false))
+        return;
+    if (direct) {
+        ++submission_.direct;
+        submission_.packed += packed;
+        submission_.vertices += frame.vertex_count();
+    }
+    const VkDeviceSize zero = 0;
+    VkBuffer buffer = vertices_[frame_slot_].handle();
+    vkCmdBindVertexBuffers(cmd, 0, 1, &buffer, &zero);
+    if (timings_)
+        accumulate_ns(start, submission_.upload_ns);
 
     // Reading the process environment for every strip dominates sprite-heavy frames.
     const bool trace_draw = std::getenv("DREAM_DRAW_TRACE") != nullptr;
-    const bool trace_polygons = std::getenv("DREAM_POLY_TRACE") != nullptr;
-    const bool allow_blend = std::getenv("DREAM_NO_BLEND") == nullptr;
     if (trace_draw)
         std::fprintf(stderr, "draw: polys=%zu opaque=%zu punch=%zu translucent=%zu verts=%zu\n",
                      frame.polygon_count(), frame.lists[0].size(), frame.lists[1].size(),
-                     frame.lists[2].size(), frame.vertices.size());
+                     frame.lists[2].size(), frame.vertex_count());
     VkPipeline bound = VK_NULL_HANDLE;
     VkDescriptorSet bound_texture = VK_NULL_HANDLE;
     PushConstants last_push{};
@@ -539,23 +663,16 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
     for (const DrawItem& item : items_) {
         const Polygon& p = *item.poly;
         const auto sprite = frame_sprites_.find(p.first);
-        PipelineKey key{};
-        key.depth_mode = isp_depth_mode(p.isp) & 7u;
-        // A translucent surface tests depth but does not write it: writing would hide surfaces
-        // behind it that still have to be blended in.
-        key.depth_write = (item.blended || isp_z_write_disable(p.isp)) ? 0u : 1u;
-        key.cull_mode = isp_cull_mode(p.isp) & 3u;
-        key.blend = item.blended && allow_blend ? 1u : 0u;
-        key.src_blend = tsp_src_instr(p.tsp) & 7u;
-        key.dst_blend = tsp_dst_instr(p.tsp) & 7u;
-        key.padding = 0;
-        VkPipeline pipeline = pipeline_for(key);
+        VkPipeline pipeline =
+            packed ? item.packed_pipeline : pipeline_for(make_key(p, item.blended, false));
         if (!pipeline) {
-            if (trace_draw)
+            if (trace_draw) {
+                const auto key = make_key(p, item.blended, packed);
                 std::fprintf(stderr,
                              "draw: no pipeline depth=%u write=%u cull=%u blend=%u src=%u dst=%u\n",
                              key.depth_mode, key.depth_write, key.cull_mode, key.blend,
                              key.src_blend, key.dst_blend);
+            }
             continue;
         }
         if (pipeline != bound) {
@@ -676,11 +793,29 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         ++drawn_polygons;
         drawn_vertices += p.count;
     }
+    if (timings_) {
+        ++submission_.frames;
+        accumulate_ns(start, submission_.submit_ns);
+    }
 }
 
 void Renderer::destroy() {
     if (!ctx_ || !ctx_->device())
         return;
+    if (submission_.direct || submission_.fallback)
+        std::fprintf(stderr,
+                     "AW_U4_VK direct=%llu vertices=%llu fallback=%llu packed=%llu "
+                     "expanded=%llu packed_failures=%llu\n",
+                     submission_.direct, submission_.vertices, submission_.fallback,
+                     submission_.packed, submission_.direct - submission_.packed,
+                     submission_.packed_failures);
+    if (timings_ && submission_.frames)
+        std::fprintf(stderr,
+                     "AW_U4_VK_TIME frames=%llu texture_ns=%llu upload_ns=%llu setup_ns=%llu "
+                     "sort_ns=%llu submit_ns=%llu\n",
+                     submission_.frames, submission_.texture_ns, submission_.upload_ns,
+                     submission_.setup_ns, submission_.sort_ns, submission_.submit_ns);
+    submission_ = {};
     vkDeviceWaitIdle(ctx_->device());
     for (auto& [key, pipeline] : pipelines_) vkDestroyPipeline(ctx_->device(), pipeline, nullptr);
     pipelines_.clear();
@@ -707,6 +842,10 @@ void Renderer::destroy() {
     if (vs_) {
         vkDestroyShaderModule(ctx_->device(), vs_, nullptr);
         vs_ = VK_NULL_HANDLE;
+    }
+    if (packed_vs_) {
+        vkDestroyShaderModule(ctx_->device(), packed_vs_, nullptr);
+        packed_vs_ = VK_NULL_HANDLE;
     }
     if (fs_) {
         vkDestroyShaderModule(ctx_->device(), fs_, nullptr);

@@ -10,14 +10,16 @@
 #include <thread>
 #include <utility>
 
-#include "boot/window_renderer.h"
 #include "dream/log.h"
+
+#include "boot/window_renderer.h"
 #include "netplay/lobby_window.h"
 #include "netplay/playback.h"
 #include "netplay/room.h"
 #include "netplay/session_profile.h"
 #include "netplay/window_input.h"
 #include "netplay/window_video.h"
+#include "video/ninja_live.h"
 #include <SDL3/SDL.h>
 
 namespace dream::netplay {
@@ -75,8 +77,7 @@ public:
               System& sys) override {
         if (!video_ || words.size() <= 8 || (regs[0x060 / 4] & 0x01000000u))
             return;
-        pictures.stage(
-            snapshots_.draw(sys, regs, words, patches_, pictures.take_stream()));
+        pictures.stage(snapshots_.draw(sys, regs, words, patches_, pictures.take_stream()));
     }
     void publish(bool preview) override {
         if (video_)
@@ -245,7 +246,8 @@ void display(boot::Live& live, boot::VideoQueue& queue, MatchMenu& menu, Present
             shown = visible;
             continue;
         }
-        const boot::VideoState* scanout = pending ? &*pending : std::get_if<boot::VideoState>(&work);
+        const boot::VideoState* scanout =
+            pending ? &*pending : std::get_if<boot::VideoState>(&work);
         if (!scanout) {
             auto& job = std::get<boot::VideoRender>(work);
             const auto before = live.rendered;
@@ -304,7 +306,7 @@ std::unique_ptr<boot::Live> start_window(render::Window& host, const SessionProf
     }
     // The match reads the local settings without migrating or saving them.
     const auto make_live = [&] {
-        auto candidate = std::make_unique<boot::Live>(host);
+        auto candidate = std::make_unique<boot::Live>(host, session.game.render);
         candidate->imgui.set_crop(session.game.crop);
         candidate->imgui.set_match_mode(session.crop_enabled);
         candidate->imgui.set_game_menu(title, {});
@@ -341,6 +343,9 @@ int play_window(boot::Live& live, const SessionProfile& session, unsigned volume
     std::atomic<bool> graphics_done{false};
     std::jthread guest([&] {
         try {
+#ifdef DREAM_NINJA_LIVE
+            boot::NinjaCapture capture(live.ninja.mode);
+#endif
             result = run(bridge);
         } catch (...) {
             error = std::current_exception();
@@ -379,8 +384,7 @@ int play_window(boot::Live& live, const SessionProfile& session, unsigned volume
                 }
                 graphics_done = true;
             });
-            while (!graphics_done && poll())
-                render::sleep_precise_ns(2'000'000);
+            while (!graphics_done && poll()) render::sleep_precise_ns(2'000'000);
         }
     } catch (...) {
         DREAM_LOG_ERROR(Video, "Match window stopped unexpectedly");

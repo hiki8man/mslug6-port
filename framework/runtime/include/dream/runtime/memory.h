@@ -239,6 +239,55 @@ public:
     virtual void sq_flush(std::uint32_t addr) = 0;
 
     void disable_fast_writes() noexcept { fast_ram_write_ = nullptr; }
+    bool fast_writes_enabled() const noexcept { return fast_ram_write_ != nullptr; }
+
+    // Only for straight-line translated groups. A pointer never survives a poll, label,
+    // call, base-register change or any operation that could invoke a bus callback.
+    template <unsigned Span, unsigned Alignment, bool Writes>
+    std::uint8_t* ram_group(std::uint32_t addr) const noexcept {
+        static_assert(Span > 0 && Span <= 64);
+        static_assert(Alignment == 1 || Alignment == 2 || Alignment == 4);
+        const auto off = addr & 0x00ffffffu;
+        if (!fast_ram_read_ || journaling || hash_writes || !is_fast_ram(addr) ||
+            (addr & (Alignment - 1)) || off > 0x01000000u - Span)
+            return nullptr;
+        if constexpr (Writes) {
+            if (fast_ram_write_ != fast_ram_read_)
+                return nullptr;
+#ifdef DREAM_NETPLAY
+            // A first write must still pass through the scalar store at its original
+            // position. Never pre-save gaps or a subsequent block on the group's behalf.
+            constexpr auto block = mem::WriteWatch::block;
+            // No bitmap means no proof. Do not import the host's TLS into AOT code.
+            if (!ram_flags_ || off % block > block - Span || !ram_flags_[off / block])
+                return nullptr;
+#endif
+        }
+        return fast_ram_read_ + off;
+    }
+    template <class T>
+    static T group_read(const std::uint8_t* p) noexcept {
+        T v;
+        std::memcpy(&v, p, sizeof(v));
+        return v;
+    }
+    template <class T>
+    static void group_write(std::uint8_t* p, T v) noexcept {
+        std::memcpy(p, &v, sizeof(v));
+    }
+
+    // Instruction fetches and translation signatures do not appear in an
+    // AOT data trace. PC-relative literals may be folded into the code too.
+    // Keep these distinct from ordinary data reads in developer replay only.
+#ifdef DREAM_DEV_INTERPRETER
+    virtual std::uint16_t code16(std::uint32_t a) { return read16(a); }
+    virtual std::uint16_t literal16(std::uint32_t a) { return read16(a); }
+    virtual std::uint32_t literal32(std::uint32_t a) { return read32(a); }
+#else
+    std::uint16_t code16(std::uint32_t a) { return read16(a); }
+    std::uint16_t literal16(std::uint32_t a) { return read16(a); }
+    std::uint32_t literal32(std::uint32_t a) { return read32(a); }
+#endif
 
     // Checked inline by write* so differential hashing and replay journaling never miss a store.
     bool hash_writes = false;
@@ -260,6 +309,17 @@ public:
 #endif
 
 protected:
+    // SQ uses the same mirrors and per-step saved blocks as scalar RAM writes.
+    // Only skip the tracker when the entire burst was already captured.
+    void before_sq_ram(const std::uint8_t* base, std::uint32_t off) const {
+#ifdef DREAM_NETPLAY
+        constexpr auto block = mem::WriteWatch::block;
+        if (ram_flags_ && off % block <= block - 32u && ram_flags_[off / block])
+            return;
+#endif
+        mem::WriteWatch::before(mem::Bank::Ram, base, off, 32);
+    }
+
     virtual std::uint8_t read8_slow(std::uint32_t addr) = 0;
     virtual std::uint16_t read16_slow(std::uint32_t addr) = 0;
     virtual std::uint32_t read32_slow(std::uint32_t addr) = 0;

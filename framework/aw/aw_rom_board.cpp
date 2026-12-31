@@ -10,6 +10,11 @@
 #include <fstream>
 #include <utility>
 
+#include "aw/chip_storage.h"
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace dream::aw {
 namespace {
 
@@ -133,6 +138,67 @@ std::uint16_t BoardCipher::decrypt(std::uint16_t cipher, std::uint32_t address,
                                       static_cast<std::uint16_t>(kXor[key & 0xF]));
 }
 
+std::shared_ptr<const std::uint8_t[]> detail::map_chip(const std::filesystem::path& path,
+                                                       const CartChip& chip,
+                                                       const ChipReader& consume) {
+#ifdef _WIN32
+    // Avoid pinning a file and reserving a whole allocation granule for tiny chips.
+    const char* mode = std::getenv("AW_CART_STORAGE");
+    if (chip.visible_size() < 65536 || (mode && std::strcmp(mode, "resident") == 0))
+        return {};
+    std::error_code ec;
+    const auto volume = std::filesystem::canonical(path, ec).root_path();
+    if (ec || volume.empty() || GetDriveTypeW(volume.c_str()) != DRIVE_FIXED)
+        return {};
+
+    // Deny writers and deletion for the lifetime of every alias of this image.
+    // This also lets two local players share the same read-only file pages.
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return {};
+    LARGE_INTEGER size{};
+    HANDLE section = nullptr;
+    if (GetFileSizeEx(file, &size) && size.QuadPart == chip.size)
+        section = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if (!section) {
+        CloseHandle(file);
+        return {};
+    }
+    const auto* view = static_cast<const std::uint8_t*>(
+        MapViewOfFile(section, FILE_MAP_READ, 0, 0, chip.visible_size()));
+    CloseHandle(section);
+    if (!view) {
+        CloseHandle(file);
+        return {};
+    }
+    std::shared_ptr<const std::uint8_t[]> image(view, [file](const std::uint8_t* p) {
+        UnmapViewOfFile(p);
+        CloseHandle(file);
+    });
+    if (consume) {
+        // Check the same locked object via buffered reads. Walking the view for
+        // CRC would put every chip page into the process working set at boot.
+        std::vector<std::uint8_t> buf(256 * 1024);
+        for (auto left = chip.size; left;) {
+            const auto want = std::min(left, static_cast<std::uint32_t>(buf.size()));
+            DWORD got = 0;
+            if (!ReadFile(file, buf.data(), want, &got, nullptr) || got != want)
+                return {};
+            consume({buf.data(), want});
+            left -= want;
+        }
+    }
+    return image;
+#else
+    // A shared POSIX mapping cannot prevent a concurrent write or truncation.
+    (void)path;
+    (void)chip;
+    (void)consume;
+    return {};
+#endif
+}
+
 bool CartImage::load(const std::filesystem::path& dir, std::span<const CartChip> chips,
                      std::string& error, CartRegion region) {
     const auto extent = region.checked_extent(chips);
@@ -145,6 +211,10 @@ bool CartImage::load(const std::filesystem::path& dir, std::span<const CartChip>
     loaded.reserve(chips.size());
     for (const CartChip& chip : chips) {
         const auto path = dir / chip.filename;
+        if (auto mapped = detail::map_chip(path, chip)) {
+            loaded.push_back({chip.offset, chip.visible_size(), std::move(mapped)});
+            continue;
+        }
         const auto utf8_path = path.u8string();
         const std::string label(utf8_path.begin(), utf8_path.end());
         std::ifstream file(path, std::ios::binary | std::ios::ate);

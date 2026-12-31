@@ -8,6 +8,15 @@
 #include <type_traits>
 
 #include "dream/runtime/checkpoint.h"
+#ifdef DREAM_DEV_INTERPRETER
+#include "dream/runtime/devinterp/replay.h"
+#endif
+#include "dream/runtime/pvr/core.h"
+#include "dream/runtime/pvr/draw_trace.h"
+#if defined(_M_X64) || defined(__x86_64__)
+#include "dream/runtime/pvr/host_draw.h"
+#endif
+#include "dream/runtime/sh4/sq_loop.h"
 
 namespace dream::mem {
 
@@ -200,10 +209,14 @@ void Utlb::write(std::uint32_t addr, std::uint32_t value, unsigned size) {
 }
 
 bool Utlb::translate(std::uint32_t va, std::uint32_t& pa) const noexcept {
+    return translate_cached(va, pa, g_utlb_last_hit);
+}
+
+bool Utlb::translate_cached(std::uint32_t va, std::uint32_t& pa,
+                            unsigned& last_hit) const noexcept {
     static constexpr std::uint32_t kPageMask[4] = {0xFFFFFC00u, 0xFFFFF000u, 0xFFFF0000u,
                                                    0xFFF00000u};  // 1 KB, 4 KB, 64 KB, 1 MB
     // Consecutive store-queue bursts almost always stay within the same 64 KB / 1 MB UTLB page.
-    auto& last_hit = g_utlb_last_hit;
     {
         const std::uint32_t d = data1_[last_hit];
         if (d & kValid) {
@@ -538,13 +551,36 @@ void DcMemory::redo_journal() {
     }
 }
 
+#ifdef DREAM_DEV_INTERPRETER
+std::uint16_t DcMemory::code16(std::uint32_t a) {
+    if (recording_ && is_fast_ram(a) && !(a & 1)) {
+        std::uint16_t op;
+        std::memcpy(&op, ram() + (a & (kRamSize - 1)), sizeof op);
+        return op;
+    }
+    return read16(a);
+}
+#endif
+
 std::uint8_t DcMemory::read8_slow(std::uint32_t a) {
+#ifdef DREAM_DEV_INTERPRETER
+    if (recording_)
+        return static_cast<std::uint8_t>(recording_->capture(a, 1, false));
+#endif
     return load<std::uint8_t>(a);
 }
 std::uint16_t DcMemory::read16_slow(std::uint32_t a) {
+#ifdef DREAM_DEV_INTERPRETER
+    if (recording_)
+        return static_cast<std::uint16_t>(recording_->capture(a, 2, false));
+#endif
     return load<std::uint16_t>(a);
 }
 std::uint32_t DcMemory::read32_slow(std::uint32_t a) {
+#ifdef DREAM_DEV_INTERPRETER
+    if (recording_)
+        return static_cast<std::uint32_t>(recording_->capture(a, 4, false));
+#endif
     if ((a & 0xFFFFFFC0u) == 0xFF000000u) {  // CCN: MMU and cache control, exception registers
         switch (a & 0x3Cu) {
             case 0x20:
@@ -564,6 +600,10 @@ std::uint32_t DcMemory::read32_slow(std::uint32_t a) {
     return load<std::uint32_t>(a);
 }
 std::uint64_t DcMemory::read64_slow(std::uint32_t a) {
+#ifdef DREAM_DEV_INTERPRETER
+    if (recording_)
+        return static_cast<std::uint64_t>(recording_->capture(a, 8, false));
+#endif
     const Target t = resolve(a, 8, false);
     if (t.kind == Target::kBytes) {
         std::uint64_t v;
@@ -576,12 +616,30 @@ std::uint64_t DcMemory::read64_slow(std::uint32_t a) {
     return 0;
 }
 void DcMemory::write8_slow(std::uint32_t a, std::uint8_t v) {
+#ifdef DREAM_DEV_INTERPRETER
+    if (recording_) {
+        recording_->capture(a, 1, true, v);
+        return;
+    }
+#endif
     store<std::uint8_t>(a, v);
 }
 void DcMemory::write16_slow(std::uint32_t a, std::uint16_t v) {
+#ifdef DREAM_DEV_INTERPRETER
+    if (recording_) {
+        recording_->capture(a, 2, true, v);
+        return;
+    }
+#endif
     store<std::uint16_t>(a, v);
 }
 void DcMemory::write32_slow(std::uint32_t a, std::uint32_t v) {
+#ifdef DREAM_DEV_INTERPRETER
+    if (recording_) {
+        recording_->capture(a, 4, true, v);
+        return;
+    }
+#endif
     if ((a & 0xFFFFFFC0u) == 0xFF000000u) {
         switch (a & 0x3Cu) {
             case 0x20:
@@ -612,6 +670,12 @@ void DcMemory::write32_slow(std::uint32_t a, std::uint32_t v) {
     store<std::uint32_t>(a, v);
 }
 void DcMemory::write64_slow(std::uint32_t a, std::uint64_t v) {
+#ifdef DREAM_DEV_INTERPRETER
+    if (recording_) {
+        recording_->capture(a, 8, true, v);
+        return;
+    }
+#endif
     const Target t = resolve(a, 8, true);
     if (t.kind == Target::kBytes) {
         const std::uint32_t lo = static_cast<std::uint32_t>(v);
@@ -636,12 +700,144 @@ void DcMemory::write64_slow(std::uint32_t a, std::uint64_t v) {
     }
 }
 
+bool DcMemory::sq_maps_to_ram(std::uint32_t first, unsigned bursts,
+                              std::span<std::uint32_t> offsets) const noexcept {
+    if (!offsets.empty() && offsets.size() < bursts)
+        return false;
+    if ((first & 0xFC00001Fu) != 0xE0000000u || !bursts || bursts > (0xE4000000u - first) / 32)
+        return false;
+    const unsigned n = (first >> 5) & 1u;
+    constexpr unsigned ram = 3u << 2;
+    if (!(ccn_[4] & 1u)) {
+        if (qacr_[n] != ram || (bursts > 1 && qacr_[n ^ 1] != ram))
+            return false;
+        if (!offsets.empty())
+            for (unsigned i = 0; i < bursts; ++i) offsets[i] = (first + 32 * i) & (kRamSize - 1);
+        return true;
+    }
+    // Use a private copy of the lookup hint. A later page can still require fallback.
+    unsigned hint = g_utlb_last_hit;
+    for (unsigned i = 0; i < bursts; ++i) {
+        const auto addr = first + 32 * i;
+        std::uint32_t pa = 0;
+        if (utlb_.translate_cached(addr, pa, hint)) {
+            if ((pa >> 26) != 3)
+                return false;
+        } else {
+            if (qacr_[(addr >> 5) & 1u] != ram)
+                return false;
+            pa = addr;
+        }
+        if (!offsets.empty())
+            offsets[i] = pa & (kRamSize - 1);
+    }
+    return true;
+}
+
+bool DcMemory::probe_sq_run(std::uint32_t first, unsigned bursts, SqRun& run) const noexcept {
+    if ((first & 0xfc00001fu) != 0xe0000000u || !bursts || bursts > (0xe4000000u - first) / 32 ||
+        !fast_ram_write_ || journaling || tracing_writes() || pvr::DrawTrace::current())
+        return false;
+#ifdef DREAM_NETPLAY
+    if (WriteWatch::current())
+        return false;
+#endif
+#ifdef DREAM_DEV_INTERPRETER
+    if (recording_)
+        return false;
+#endif
+    run = {first & (kRamSize - 1), g_utlb_last_hit, 0, 0};
+    if (!(ccn_[4] & 1u))
+        return bursts <= (kRamSize - run.offset) / 32 && sq_maps_to_ram(first, bursts);
+
+    // No mapping can change inside the smallest UTLB page. Carry the
+    // temporary hint across pages just as consecutive PREFs would.
+    for (unsigned i = 0; i < bursts;) {
+        const auto va = first + 32 * i;
+        const unsigned n = std::min(bursts - i, (1024u - (va & 1023u)) / 32);
+        auto pa = va;
+        if (utlb_.translate_cached(va, pa, run.hint)) {
+            if ((pa >> 26) != 3)
+                return false;
+            run.translated += n;
+        } else {
+            const auto bank = (va >> 5) & 1u;
+            if (qacr_[bank] != (3u << 2) || (n > 1 && qacr_[bank ^ 1] != (3u << 2)))
+                return false;
+            run.missed += n;
+        }
+        const auto offset = pa & (kRamSize - 1);
+        if (!i) {
+            run.offset = offset;
+            if (bursts > (kRamSize - offset) / 32)
+                return false;
+        } else if (offset != run.offset + 32 * i) {
+            return false;
+        }
+        i += n;
+    }
+    return true;
+}
+
+void DcMemory::commit_sq_run(const SqRun& run, const StoreQueues& queues) noexcept {
+    g_utlb_last_hit = run.hint;
+    sq_tlb_flushes += run.translated;
+    sq_tlb_misses += run.missed;
+    std::memcpy(sq_, queues.data(), sizeof sq_);
+}
+
+std::atomic<bool> DcMemory::sq_run_enabled_{false};
+
+void DcMemory::set_sq_run_enabled(bool enabled) noexcept {
+    sq_run_enabled_.store(enabled, std::memory_order_relaxed);
+}
+
+std::uint8_t* DcMemory::begin_vertex_run(std::uint32_t first, unsigned count) noexcept {
+    auto* trace = pvr::DrawTrace::current();
+    if (!trace || !trace->ninja())
+        return nullptr;
+    const auto offset = sq_run_offset(first, count, true);
+    if (offset == kRamSize || !trace->reserve_run(offset, first, count))
+        return nullptr;
+    if (ccn_[4] & 1u)
+        sq_tlb_flushes += count;
+    WriteWatch::before(Bank::Ram, ram_.get(), offset, count * 32);
+    return ram_.get() + offset;
+}
+
+std::uint32_t DcMemory::sq_run_offset(std::uint32_t first, unsigned bursts,
+                                      bool native) const noexcept {
+    if ((first & 0xfc00001fu) != 0xe0000000u || bursts < 2 || bursts > (0xe4000000u - first) / 32 ||
+        !fast_ram_write_ || journaling || tracing_writes() ||
+        (!native && pvr::DrawTrace::current()))
+        return kRamSize;
+    auto pa = first;
+    if (ccn_[4] & 1u) {
+        // Even the smallest UTLB page covers the run. Only reuse the current hit:
+        // changing the hint here would change the state captured by a checkpoint.
+        auto hint = g_utlb_last_hit;
+        if (bursts > (1024u - (first & 1023u)) / 32 || !utlb_.translate_cached(first, pa, hint) ||
+            hint != g_utlb_last_hit || (pa >> 26) != 3)
+            return kRamSize;
+    } else if (qacr_[0] != (3u << 2) || qacr_[1] != (3u << 2)) {
+        return kRamSize;
+    }
+    const auto offset = pa & (kRamSize - 1);
+    return bursts <= (kRamSize - offset) / 32 ? offset : kRamSize;
+}
+
 // PREF @Rn with Rn in the store-queue area: the 32 bytes of SQ0 or SQ1 (address bit 5) land at
 // physical (QACRn.AREA << 26) | (Rn & 0x03FFFFE0); SH7750 manual 4.6 and Flycast storeq.cpp.
 // With MMUCR.AT set the UTLB maps Rn instead and QACR is not used. A miss raises a TLB miss on
 // hardware; here the burst takes the QACR route and is counted, so a title that depends on the
 // exception shows in the report instead of faulting.
 void DcMemory::sq_flush(std::uint32_t a) {
+#ifdef DREAM_DEV_INTERPRETER
+    if (recording_) {
+        recording_->capture(a, 32, true);
+        return;
+    }
+#endif
     const unsigned n = (a >> 5) & 1;
     std::uint32_t dest = (qacr_[n] << 24) | (a & 0x03FFFFE0u);
     if (ccn_[4] & 1u) {
@@ -655,12 +851,22 @@ void DcMemory::sq_flush(std::uint32_t a) {
     }
     const std::uint32_t* words = sq_[n];
     const std::uint32_t phys_dest = dest & 0x1FFFFFFFu;
-    if (!journaling && !tracing_writes()) {
-        if ((phys_dest >> 26) == 3) {
-            WriteWatch::before(Bank::Ram, ram_.get(), (phys_dest & (kRamSize - 1)), 32);
-            std::memcpy(ram_.get() + (phys_dest & (kRamSize - 1)), words, 32);
+    if ((phys_dest >> 26) == 3) {
+        const auto off = phys_dest & (kRamSize - 1);
+        if (auto* trace = pvr::DrawTrace::for_burst())
+            trace->store(off, a & ~31u, words);
+        if (!journaling && !tracing_writes()) {
+            before_sq_ram(ram_.get(), off);
+#if defined(_M_X64) || defined(__x86_64__)
+            if (auto* host = pvr::HostDraw::current();
+                host && host->may_store_packet(off) && host->store_packet(off, words))
+                return;
+#endif
+            std::memcpy(ram_.get() + off, words, 32);
             return;
         }
+    }
+    if (!journaling && !tracing_writes()) {
         if ((phys_dest >> 26) == 1 && (phys_dest & 0x01000000u) == 0) {
             const std::uint32_t voff = phys_dest & 0x007FFFFFu;
             WriteWatch::before(Bank::Vram, vram_.get(), voff, 32);
@@ -676,6 +882,7 @@ void DcMemory::sq_flush(std::uint32_t a) {
     if ((phys_dest >> 26) == 1 && (phys_dest & 0x01000000u) != 0) {
         // 32-bit VRAM view interleaves words across the two banks; write word by word.
         const std::uint32_t base_off = phys_dest & 0x007FFFFFu;
+        WriteWatch::Batch writes;
         for (unsigned i = 0; i < 8; ++i) {
             const std::uint32_t voff = vram_map32((base_off + 4 * i) & 0x007FFFFFu);
             if (journaling) {
@@ -683,7 +890,7 @@ void DcMemory::sq_flush(std::uint32_t a) {
                 std::memcpy(&old, vram_.get() + voff, 4);
                 journal.push_back({dest + 4 * i, old, words[i], 4});
             }
-            WriteWatch::before(Bank::Vram, vram_.get(), voff, 4);
+            writes.before(Bank::Vram, vram_.get(), voff, 4);
             std::memcpy(vram_.get() + voff, &words[i], 4);
             pending_vram_[voff / kVramPage] = true;
         }
@@ -713,8 +920,42 @@ void DcMemory::sq_flush(std::uint32_t a) {
         // twice and then blames the emitter for the difference.
         if (journaling)
             journal_saw_device = true;
+        if (auto* trace = pvr::DrawTrace::for_burst();
+            trace && t.mmio_addr >= pvr::Core::kFifoBase && t.mmio_addr < pvr::Core::kYuvBase) {
+            if (auto* core = dynamic_cast<pvr::Core*>(t.mmio)) {
+                const auto first = static_cast<std::uint32_t>(core->ta.stream.size());
+                if (trace->kamui()) {
+                    // The first-data callback may alter the SQ before it
+                    // reaches the TA. Index the accepted packet, exactly once.
+                    trace->begin_transfer();
+                    t.mmio->write_burst(t.mmio_addr, words);
+                    trace->direct(first, a & ~31u, core->ta.stream);
+                    return;
+                }
+                trace->event(pvr::DrawTrace::Direct, {first, a & ~31u}, {words, 8});
+            }
+        }
         t.mmio->write_burst(t.mmio_addr, words);
     }
 }
 
 }  // namespace dream::mem
+
+namespace dream::sh4 {
+
+bool fill_sq_pair(Memory& m, std::uint32_t src, std::uint32_t dst, std::uint32_t& last) noexcept {
+    if ((dst & 0xfc00001fu) != 0xe0000000u || dst > 0xe3ffffc0u || !m.fast_writes_enabled())
+        return false;
+    const auto* bytes = m.ram_group<64, 4, false>(src);
+    const auto* dc = dynamic_cast<mem::DcMemory*>(&m);
+    if (!bytes || !dc || dc->tracing_writes())
+        return false;
+    // Bit 5 selects the first queue. Neither queue is flushed until the original PREF.
+    for (unsigned i = 0; i < 64; i += 4) {
+        last = Memory::group_read<std::uint32_t>(bytes + i);
+        m.sq_write32(dst + i, last);
+    }
+    return true;
+}
+
+}  // namespace dream::sh4

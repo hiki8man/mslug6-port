@@ -3,15 +3,13 @@
 #include <cstdint>
 
 #include "dream/runtime/memory.h"
+#include "dream/runtime/sdk.h"
 #include "dream/runtime/sh4/ctx.h"
 
 namespace dream::native {
 
 // The adapter decides which guest entry points match these ABIs and cycle costs.
 // A false result leaves guest state untouched for the translated fallback.
-void set_enabled(bool enabled) noexcept;
-bool is_enabled() noexcept;
-
 // SHC integer helpers and reverse word copies.
 bool sdivsi3(sh4::Ctx& c, Memory& m) noexcept;
 bool udivsi3(sh4::Ctx& c, Memory& m) noexcept;

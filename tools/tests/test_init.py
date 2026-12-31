@@ -12,7 +12,7 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from awtool.init import init_project
-from awtool.project import configure
+from awtool.project import configure, read_config
 
 
 class TestInit(unittest.TestCase):
@@ -101,6 +101,62 @@ crc32 = {zlib.crc32(epr)}
                 with self.assertRaises(ValueError):
                     configure(self.root, self.root / "build")
         self.assertFalse((self.root / "build").exists())
+
+    def test_render_profile_defaults_and_independent_overrides(self):
+        init_project(self.root, "demo", self.cart, entry=self.entry)
+        path = self.game / "game.toml"
+        original = path.read_text(encoding="utf-8")
+        out = self.root / "build"
+        for submission in (None, "ta", "kamui", "ninja"):
+            for batching in (None, "off", "strict", "atlas"):
+                with self.subTest(submission=submission, batching=batching):
+                    config = original
+                    if submission or batching:
+                        config += "\n[render]\n"
+                    if submission:
+                        config += f'submission = "{submission}"\n'
+                    if batching:
+                        config += f'batching = "{batching}"\n'
+                    path.write_text(config, encoding="utf-8")
+                    configure(self.root, out)
+                    header = (out / "aw_project.h").read_text(encoding="utf-8")
+                    cmake = (out / "project.cmake").read_text(encoding="utf-8")
+                    source = "TA" if submission in (None, "ta") else submission.capitalize()
+                    mode = (batching or "off").capitalize()
+                    self.assertIn(f".render = {{render::Submission::{source}, "
+                                  f"render::BatchMode::{mode}}}", header)
+                    self.assertIn(f'set(AW_RENDER_SUBMISSION "{submission or "ta"}")', cmake)
+
+    def test_render_profile_rejects_invalid_keys_types_and_modes(self):
+        init_project(self.root, "demo", self.cart, entry=self.entry)
+        path = self.game / "game.toml"
+        original = path.read_text(encoding="utf-8")
+        for key, value in (("render", '"ta"'), ("render.batch", '"strict"'),
+                           ("render.batching", "true"), ("render.batching", '"auto"'),
+                           ("render.submission", '["ta"]'), ("render.submission", '"fast"')):
+            with self.subTest(key=key, value=value):
+                path.write_text(f"{key} = {value}\n" + original, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, key):
+                    configure(self.root, self.root / "build")
+        self.assertFalse((self.root / "build").exists())
+
+    def test_render_section_preserves_embedded_slot_identity(self):
+        init_project(self.root, "demo", self.cart, entry=self.entry)
+        path = self.game / "game.toml"
+        original = path.read_text(encoding="utf-8")
+        fake = 'notes = """a literal header\n[render]\nbatching = "strict"\n"""\n\n'
+        original = original.replace("[game]\n", "[game]\n" + fake)
+        section = '[render] # host only\nsubmission = "ninja"\nbatching = "atlas"\n'
+        for text in (original, section + "\n" + original, original + section,
+                     original + "\n" + section + "\n\n",
+                     original.replace("[binary]", section + "\n[binary]"),
+                     original.replace("[functions]", section + "[functions]")):
+            with self.subTest(text=text):
+                path.write_text(text, encoding="utf-8")
+                embedded, data = read_config(self.game, {})
+                self.assertEqual(embedded, original)
+                self.assertEqual(data["render"]["submission"], "ta" if text == original else "ninja")
+                self.assertEqual(path.read_text(encoding="utf-8"), text)
 
     def test_reinitialization_cannot_replace_or_merge_game_files(self):
         init_project(self.root, "one", self.cart, entry=self.entry)

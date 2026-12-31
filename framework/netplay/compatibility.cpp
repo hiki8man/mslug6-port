@@ -6,15 +6,19 @@
 #include <vector>
 
 #include "dream/log.h"
-#include "boot/translation_identity.h"
+#include "dream/runtime/sdk.h"
 #include "dream/translator/config/game_config.h"
 
-#include "boot/boot.h"
 #include "rom/rom_setup.h"
+#include "session/game_profile.h"
+#include "session/translation_identity.h"
 
 namespace dream::netplay {
 namespace {
 constexpr std::uint32_t interpreter_mode = 2;
+// Static and embedded cores are built with their host. An external loader
+// overwrites this once before the game or any networking threads start.
+std::uint32_t core_version = sh4::kExecutionVersion;
 
 using boot::Fingerprint;
 using boot::add_translation_plan;
@@ -75,10 +79,33 @@ Compatibility identify(const boot::GameProfile& game, const translator::GameConf
     }
     for (auto key : patches)
         enabled.text(key);
+    // Preserve both original fingerprints (default, or just helpers off).
+    // Other SDK choices can change guest execution too. Use a single snapshot
+    // and a fixed-width suffix, independent of flags on a paused local game.
+    const auto modules = native::sdk::module_overrides();
+    if (modules == (1u << static_cast<unsigned>(native::sdk::Module::Helpers))) {
+        enabled.text("sdk:helpers:off");
+    } else if (modules) {
+        enabled.word(0xffffffffu);  // Cannot be a patch key length.
+        enabled.text("aw.sdk.modules.v1");
+        enabled.word(modules);
+    }
     result.patches = enabled.value;
     return result;
 }
 }  // namespace
+
+void set_external_core_version(std::uint32_t version) noexcept {
+    core_version = version;
+}
+
+void require_core_version() {
+    if (core_version != sh4::kExecutionVersion) {
+        DREAM_LOG_ERROR(Netplay, "External core SH-4 execution version=%08x required=%08x",
+                        core_version, sh4::kExecutionVersion);
+        throw std::runtime_error("local core.aot SH-4 execution version mismatch");
+    }
+}
 
 Compatibility linked_compatibility(const boot::GameProfile& game, std::uint32_t game_revision,
                                    std::uint32_t rules_revision, std::uint32_t program_crc,
@@ -120,12 +147,19 @@ void verify_session_data(const boot::GameProfile& game, const translator::GameCo
 }
 
 void require_compatible(const Compatibility& local, const Compatibility& peer) {
+    require_core_version();
     const auto reject = [](const char* reason) {
         DREAM_LOG_ERROR(Netplay, "%s", reason);
         throw std::runtime_error(reason);
     };
     if (local.protocol != peer.protocol)
         reject("netplay protocol mismatch");
+    if (local.math_version() != sh4::fp::kMathVersion ||
+        local.math_version() != peer.math_version())
+        reject("SH-4 math version mismatch");
+    if (local.timing_version() != sh4::kTimingVersion ||
+        local.timing_version() != peer.timing_version())
+        reject("SH-4 timing version mismatch");
     if (local.core != peer.core || local.mode != peer.mode)
         reject("simulation core or mode mismatch");
     if (!local.game || local.game != peer.game || local.program_crc != peer.program_crc ||

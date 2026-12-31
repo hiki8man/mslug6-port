@@ -9,9 +9,9 @@
 
 #include "dream/runtime/system.h"
 
-#include "boot/boot_profile.h"
-#include "boot/miss_log.h"
 #include "doctest.h"
+#include "session/boot_profile.h"
+#include "session/miss_log.h"
 
 namespace {
 namespace fs = std::filesystem;

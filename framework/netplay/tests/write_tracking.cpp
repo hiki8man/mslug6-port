@@ -11,6 +11,64 @@ Checkpoint::Image empty_devices() {
     return std::make_shared<Checkpoint::Buffer>(1);
 }
 
+TEST_CASE("a write batch observes replacement and removal of the current thread's watch") {
+    struct Watch final : mem::WriteWatch {
+        std::uint64_t bits = 0;
+        Watch* next = nullptr;
+        unsigned calls = 0;
+        void capture(mem::Bank, unsigned) override {
+            ++calls;
+            active = next;
+        }
+    } first, second;
+    std::uint8_t data[2 * mem::WriteWatch::block]{};
+    constexpr auto bank = mem::Bank::Aram;
+    for (auto* w : {&first, &second})
+        w->ranges[static_cast<unsigned>(bank)] = {data, sizeof(data), &w->bits};
+    first.next = &second;
+    auto* prior = mem::WriteWatch::active;
+    mem::WriteWatch::active = &first;
+    mem::WriteWatch::Batch batch;
+    batch.before(bank, data, 0, 2);
+    batch.before(bank, data, 0, 2);
+    batch.before(bank, data, mem::WriteWatch::block, 2);
+    mem::WriteWatch::active = prior;
+    CHECK(first.calls == 1);
+    CHECK(second.calls == 1);
+    CHECK(first.bits == 1);
+    CHECK(second.bits == 1);
+}
+
+TEST_CASE("SQ RAM shares saved scalar blocks but captures the next block and the next step") {
+    mem::DcMemory m;
+    History h(m);
+    m.set_qacr(0, 12);
+    m.set_qacr(1, 12);
+    m.write32(0x8c0000e0, 11);
+    m.write32(0x8c000100, 22);
+    const auto initial = h.reset(-1, empty_devices());
+    for (unsigned step = 1; step <= 2; ++step) {
+        h.begin();
+        if (step == 1)
+            m.write8(0xac0000fc, 1);
+        m.write32(0xe0000020, step);
+        m.write32(0xe0000000, step + 2);
+        m.sq_flush(0xe10000e0);
+        m.sq_flush(0xe1000100);
+        CHECK(m.read32(0x8c0000e0) == step);
+        CHECK(m.read32(0x8c000100) == step + 2);
+        if (step == 1)
+            h.commit(empty_devices());
+        else
+            h.discard();
+    }
+    CHECK(m.read32(0x8c0000e0) == 1);
+    CHECK(m.read32(0x8c000100) == 3);
+    h.rewind(initial);
+    CHECK(m.read32(0x8c0000e0) == 11);
+    CHECK(m.read32(0x8c000100) == 22);
+}
+
 TEST_CASE("fast RAM flags cover aliases but never suppress the next block or step") {
     mem::DcMemory m, other;
     History h(m);
@@ -33,6 +91,66 @@ TEST_CASE("fast RAM flags cover aliases but never suppress the next block or ste
     h.rewind(start);
     CHECK(m.read64(0x8c0000fc) == 0);
     CHECK(other.read8(0x8c0000fc) == 42);
+}
+
+TEST_CASE("grouped RAM accesses share a saved block across aliases for one step only") {
+    mem::DcMemory m;
+    History h(m);
+    constexpr auto addr = 0x8c0000f8u;
+    constexpr auto alias = 0xac0000f8u;
+    m.write32(addr, 11);
+    m.write32(addr + 4, 22);
+    m.write32(addr + 8, 33);
+    const auto start = h.reset(-1, empty_devices());
+    h.begin();
+    CHECK((m.ram_group<8, 4, false>(alias) != nullptr));
+    CHECK((m.ram_group<8, 4, true>(alias) == nullptr));
+    m.write32(addr, 44);  // Scalar fallback captures the original block.
+    auto* p = m.ram_group<8, 4, true>(alias);
+    REQUIRE(p != nullptr);
+    CHECK(m.group_read<std::uint32_t>(p) == 44);
+    m.group_write<std::uint32_t>(p + 4, 0x12345678u);
+    m.group_write<std::uint16_t>(p + 6, 0xabcd);
+    CHECK(m.group_read<std::uint8_t>(p + 7) == 0xab);
+    CHECK(m.read32(0x0c0000fc) == 0xabcd5678u);
+    CHECK((m.ram_group<8, 4, true>(addr + 4) == nullptr));
+    m.write32(addr + 8, 55);
+    h.commit(empty_devices());
+    h.begin();
+    CHECK((m.ram_group<8, 4, true>(addr) == nullptr));
+    m.write32(alias + 4, 66);
+    h.discard();
+    CHECK(m.read32(addr + 4) == 0xabcd5678u);
+    h.rewind(start);
+    CHECK(m.read32(addr) == 11);
+    CHECK(m.read32(addr + 4) == 22);
+    CHECK(m.read32(addr + 8) == 33);
+}
+
+TEST_CASE("grouped RAM guards reject mirror wrap, non-RAM and observed accesses") {
+    mem::DcMemory m;
+    constexpr auto addr = 0x8cfffff8u;
+    CHECK((m.ram_group<8, 4, true>(addr) == nullptr));
+    History h(m);
+    h.reset(-1, empty_devices());
+    h.begin();
+    m.write32(addr, 11);
+    CHECK((m.ram_group<8, 4, true>(addr) != nullptr));
+    CHECK((m.ram_group<8, 4, false>(addr + 4) == nullptr));
+    CHECK((m.ram_group<8, 4, true>(addr - 2) == nullptr));
+    CHECK((m.ram_group<8, 4, false>(0x04000000) == nullptr));
+    CHECK((m.ram_group<8, 4, true>(0xe0000000) == nullptr));
+    m.hash_writes = true;
+    CHECK((m.ram_group<8, 4, true>(addr) == nullptr));
+    m.hash_writes = false;
+    m.journaling = true;
+    CHECK((m.ram_group<8, 4, false>(addr) == nullptr));
+    CHECK((m.ram_group<8, 4, true>(addr) == nullptr));
+    m.journaling = false;
+    m.disable_fast_writes();
+    CHECK((m.ram_group<8, 4, true>(addr) == nullptr));
+    CHECK((m.ram_group<8, 4, false>(addr) != nullptr));
+    h.discard();
 }
 
 TEST_CASE("RAM fast stores preserve both ends of a rollback bitmap word boundary") {

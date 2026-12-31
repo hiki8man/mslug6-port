@@ -49,6 +49,13 @@ from the decrypted EPR into `local/extracted/` for translation.
 The board also verifies a checksum over the decrypted program data against the key. MAME does not
 model that check, and neither does this port.
 
+On fixed Windows drives, [read-only mappings](../framework/aw/chip_storage.h)
+let local instances share pages of loose chips with at least 64 KiB visible.
+The loader verifies the full file, including any hidden suffix. Close the
+game before replacing these files. Set `AW_CART_STORAGE=resident` for private
+copies. Archive members, first import from the root, unsupported drives and
+failed mappings use private copies.
+
 ## NVRAM
 
 The board keeps its settings in the 29L001MC and reprograms it on first boot: the AMD software
