@@ -205,7 +205,12 @@ textures. See [`texture_cache.cpp`](../framework/render/src/vk/texture_cache.cpp
 The [game profile](../game/game.cpp) limits CPU texture repair to 256×256
 VQ-compressed RGB565 textures without mipmaps. The [Stage 2 Boss Sky
 Fix](../game/patches/stage_2_boss_sky.cpp) checks a hash of the texture codebook and indices
-before repairing the decoded edges. The cache reuses the result until the source
+before repairing the decoded edges. The same 15 signatures identify the sky
+when selecting the backdrop colour for the current brightness DIP. If
+`texture_content_hash` changes, regenerate the signatures from the 18 VQ
+entries listed in the patch and update the synthetic hash test in
+[`test_stage_2_boss_sky.cpp`](../game/tests/test_stage_2_boss_sky.cpp).
+The cache reuses the result until the source
 changes. Other eligible textures can still use GPU palette lookup on all
 four backends and native 16-bit uploads on Vulkan and Direct3D 11 where
 supported. This selector is separate from the sprite filters below. Include

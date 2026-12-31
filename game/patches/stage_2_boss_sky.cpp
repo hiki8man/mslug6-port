@@ -17,13 +17,15 @@ namespace {
 
 #ifdef DREAM_WITH_RENDERER
 
-// These 256x256 RGB565 VQ sky tiles come from MS6_0204.afs. Use the texture
-// cache's word-at-a-time FNV hash of the codebook and indices for both fixes.
+// MS6_0204.afs, entries 112-113, 119-121, 127-128, 134-135, 142-143,
+// 149-151, 157-158 and 164-165 (zero-based). Three tiles repeat.
+// Both fixes use texture_content_hash on the 2048-byte VQ codebook followed
+// by 16384 index bytes. Regenerate these signatures if that hash changes.
 constexpr std::array<std::uint64_t, 15> kSlopeSkyHashes{
-    0x0580704daa718930ull, 0x822ea1f106eee3daull, 0xeae581a034571efaull, 0x91df8c1e68349e9eull,
-    0x44aa0f6b0c437f91ull, 0x41b566a7d223864cull, 0x757b2f3797270534ull, 0xa687d4082aa5b0bcull,
-    0x00e982cf654d8bd5ull, 0x322c395fa02da20cull, 0x35cfe21e13d25d7cull, 0xe2fea0473b9ab328ull,
-    0x22f1c28db7d65e90ull, 0x7cff233b6a52153eull, 0x2d7d9c451c704b11ull,
+    0x8e700d60ac5d81acull, 0xb6c7ca3a4625712aull, 0xc62046cd4f1ec82cull, 0xdce80eddf740f00cull,
+    0x748433c7f35431e5ull, 0xead73b6952c9d2e6ull, 0x4131962c6bc16814ull, 0x53c90403e2c4dfaaull,
+    0x3de0f0b773e18ac9ull, 0x4d794185d5f994d2ull, 0x601e8010e19c9c94ull, 0x0f37728f23dac8d6ull,
+    0xffab85a0341fad50ull, 0x1121f9f45f0f642aull, 0xa94395b3f6c920b9ull,
 };
 constexpr std::uint32_t kOriginalBackdrop = 0x00203850;
 constexpr std::uint32_t kRgbMask = 0x00ffffff;

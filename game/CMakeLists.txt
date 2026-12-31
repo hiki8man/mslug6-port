@@ -52,10 +52,12 @@ aw_add_game(
 if(DREAM_BUILD_TESTS)
   add_executable(mslug6_native_tests tests/test_native.cpp tests/test_cheats.cpp
     tests/test_render_timing.cpp patches/render_timing.cpp
+    tests/test_stage_2_boss_sky.cpp patches/stage_2_boss_sky.cpp
     tests/test_map_preload.cpp patches/map_preload.cpp ${_cheats}
     "${DREAM_ROOT}/framework/runtime/tests/test_main.cpp")
   target_include_directories(mslug6_native_tests SYSTEM PRIVATE "${DREAM_ROOT}/third_party/doctest")
-  target_link_libraries(mslug6_native_tests PRIVATE mslug6_native dream::patches)
+  target_compile_definitions(mslug6_native_tests PRIVATE DREAM_WITH_RENDERER=1)
+  target_link_libraries(mslug6_native_tests PRIVATE mslug6_native dream::patches dream::render)
   dream_target_defaults(mslug6_native_tests)
   add_test(NAME game.native COMMAND mslug6_native_tests)
 endif()
