@@ -163,7 +163,7 @@ the game's own storage and apply timing.
 | `debug_menu` | `false` | Enables the game's built-in debug menu. |
 | `remove_overscan_bars` | `true` | Locks the window to 480p and removes the gameplay masks. Mirrors the edges of the character select, MISSION ALL OVER, staff roll, GAME OVER and ranking backgrounds into the top and bottom 16 rows. The staff roll keeps its original text area while the scrolling blueprints and GAME OVER scanlines fill the screen. Moves credits and difficulty down one tile and the two VS title prompts up one tile. |
 | `render_timing` | `true` | Starts late battle draws on TA completion while keeping the normal VBlank display swap. |
-| `loading_optimization` | `true` | Controls cartridge DMA, idle yields, and the boot warning return optimization together. The Simplified Chinese menu label is 加载优化. |
+| `loading_optimization` | `true` | Controls cartridge DMA, idle yields, and guarded same-task returns together. The Simplified Chinese menu label is 加载优化. |
 | `map_resource_preload` | `true` | Prepares the map animation archive index and reuses it at scripted switches. Takes effect on restart. |
 
 [Render timing optimization](../game/patches/render_timing.cpp) applies to two-VBlank
@@ -182,12 +182,19 @@ opts into fast transfers by default and controls three paths.
 - Cartridge DMA completes sooner and retains the asynchronous interrupt and busy window.
 - The SH-4 idle skip advances to the next hardware event when the guest idle thread repeatedly
   yields to itself.
-- During the 600-VBlank boot warning countdown, a guarded return avoids host C++ exception
-  unwinding when the same idle thread resumes on its own stack. This path keeps the guest clock
-  and countdown length intact.
+- During boot and gameplay, a guarded return avoids host exception unwinding when the same
+  idle task resumes. The framework checks the restore address, task context, stack frame and
+  both saved return addresses. A mismatch uses the ordinary dispatcher. This path preserves
+  the SH-4 clock, interrupt checks and the 600-VBlank warning countdown. It does not batch
+  idle dispatches. The binding is restored with local saves and rollback snapshots.
+
+For a replaceable `core.aot`, the build checks the task restore and all three translated
+call sites before exporting `ms6_guarded_idle_v1`. Cores without that marker still run
+with ordinary returns. Disabling native support or the SDK `system` module also bypasses
+the guarded path.
 
 Turning off `loading_optimization` disables all three paths. With the patch enabled,
-`--accurate-load` restores hardware-rate cartridge DMA and disables the idle skip. The warning
+`--accurate-load` restores hardware-rate cartridge DMA and disables the idle skip. The guarded
 return optimization still applies because it preserves guest timing. The flag also disables
 the independent map resource preload for that run. The loading patches do not change the audio playback rate.
 
@@ -199,7 +206,8 @@ writes the new key. Map resource preload inherits `fast_section_112` unless
 
 To check the warning path, launch with the environment variable `DREAM_MSLUG6_WARNING_TRACE`
 set. Subtract the start VBlank from the end VBlank. The result should be 600 with the patch
-enabled or disabled. The trace reports deferred idle returns when the patch is active.
+enabled or disabled. The trace reports deferred returns during the countdown separately
+from hits and attempts outside it.
 The startup log also reports whether fast or hardware-rate cartridge DMA is in use.
 
 ### Map resource preload

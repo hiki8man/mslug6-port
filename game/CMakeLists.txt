@@ -49,9 +49,21 @@ aw_add_game(
             hooks/maximum_brightness.py hooks/render_timing.py hooks/sprite_draws.py hooks/warning_idle.py
 )
 
+if(TARGET aw_external_core)
+  target_compile_definitions(aw_game_support PRIVATE MS6_EXTERNAL_AOT=1)
+  get_target_property(_parts aw_translated SOURCES)
+  set(_check "${CMAKE_CURRENT_SOURCE_DIR}/hooks/verify_idle_core.py")
+  set(_marker "${CMAKE_CURRENT_BINARY_DIR}/idle_core.cpp")
+  add_custom_command(OUTPUT "${_marker}"
+    COMMAND Python3::Interpreter -B "${_check}" "${_marker}" ${_parts}
+    DEPENDS "${_check}" ${_parts} VERBATIM)
+  target_sources(aw_external_core PRIVATE "${_marker}")
+endif()
+
 if(DREAM_BUILD_TESTS)
   add_executable(mslug6_native_tests tests/test_native.cpp tests/test_cheats.cpp
     tests/test_render_timing.cpp patches/render_timing.cpp
+    tests/test_loading_optimization.cpp patches/loading_optimization.cpp
     tests/test_stage_2_boss_sky.cpp patches/stage_2_boss_sky.cpp
     tests/test_map_preload.cpp patches/map_preload.cpp ${_cheats}
     "${DREAM_ROOT}/framework/runtime/tests/test_main.cpp")
