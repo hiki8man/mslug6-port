@@ -13,6 +13,16 @@ def load(pc, offset, src, dst):
 
 
 class TestCompoundTiming(unittest.TestCase):
+    def test_object_prediction_and_all_resumable_exits_are_paired(self):
+        start = "    // 0x8c0b2d20: mov.l @(44,r15),r3\n"
+        tail = "    // 0x8c0b3156: mov.l @(44,r15),r3\n"
+        output = timing._object_sweeps(start + tail * 3, "p2::")
+        self.assertEqual(output, "    p2::preview_object_sweep(m, c.r[15]);\n" + start
+                         + ("    p2::finish_object_sweep(m, c.r[15]);\n" + tail) * 3)
+        for src in (start, tail, start * 2 + tail, start + tail + tail.replace("44", "40")):
+            with self.assertRaises(ValueError):
+                timing._object_sweeps(src, "p2::")
+
     probes = (load(0x8C075A16, 8, 2, 3) + load(0x8C075A24, 12, 3, 3)
               + load(0x8C075FBA, 8, 2, 3) + load(0x8C075FC8, 12, 3, 3))
     move = load(0x8C0762B8, 8, 2, 1) + load(0x8C0762C2, 12, 2, 1)

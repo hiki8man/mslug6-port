@@ -53,6 +53,19 @@ def _motion_waits(source: str, ns: str) -> str:
         f"    {ns}after_motion_wait(m, c.r[15]);\n", "motion_wait_result")
 
 
+def _object_sweeps(source: str, ns: str) -> str:
+    """Predict object contacts at the actual step length, before adding support motion."""
+    source = _insert_before(
+        source, "    // 0x8c0b2d20: mov.l @(44,r15),r3\n",
+        f"    {ns}preview_object_sweep(m, c.r[15]);\n", "object_sweep_start")
+    # The translator also emits the tail in functions entered midway through
+    # the box loop. A resumed contact must finish exactly like a normal call.
+    tail = "    // 0x8c0b3156: mov.l @(44,r15),r3\n"
+    if not source.count(tail) or source.count(tail) != source.count("    // 0x8c0b3156:"):
+        raise ValueError("p2_60fps: unexpected object sweep exit")
+    return source.replace(tail, f"    {ns}finish_object_sweep(m, c.r[15]);\n" + tail)
+
+
 def _compound_sweeps(source: str, ns: str) -> str:
     """Scale only velocity terms of the compound ground solver, before geometry is added."""
     # Both contact predictions must see the same remainder. Only the third
@@ -571,6 +584,7 @@ def apply(source: str) -> str:
         "script_wait_tick",
     )
     source = _motion_distances(source, ns)
+    source = _object_sweeps(source, ns)
     source = _compound_sweeps(source, ns)
     source = _motion_waits(source, ns)
 

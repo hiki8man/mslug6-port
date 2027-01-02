@@ -185,6 +185,85 @@ TEST_CASE(
         }
         p2::end_actor_step(move, m, nullptr, nullptr);
     }
+    SUBCASE("moving boxes resolve a single half step before the terrain sweep") {
+        constexpr auto task = 0x8c3bd0f0u, sp = 0x8ce92000u;
+        constexpr auto vx = 0x8c3fb99cu, vy = 0x8c3fb9a0u;
+        constexpr auto x = sp + 36u, y = sp + 32u;
+        sh4::Ctx move{};
+        move.r[4] = task;
+        move.r[15] = sp + 56u;
+        m.write32(sp + 48u, task);
+        auto predict = [&](unsigned caller, unsigned dx, unsigned dy) {
+            m.write32(sp + 52u, caller);
+            m.write32(vx, dx);
+            m.write32(vy, dy);
+            m.write32(x, dx);
+            m.write32(y, dy);
+            p2::preview_object_sweep(m, sp);
+            CHECK(m.read32(vx) == dx);
+            CHECK(m.read32(vy) == dy);
+        };
+        auto finish = [&](unsigned flags, unsigned caller) {
+            m.write8(sp + 21u, static_cast<std::uint8_t>(flags));
+            p2::finish_object_sweep(m, sp);
+            move.pr = caller;
+            m.write32(move.r[15], m.read32(x));
+            m.write32(move.r[15] + 4u, m.read32(y));
+            return p2::move_72510_pre(move, m);
+        };
+        SUBCASE("a closing wall pushes past the whole gap including the last fixed-point bit") {
+            predict(0x8c073caau, 258668u, 64615u);
+            CHECK(m.read32(x) == 129334u);
+            CHECK(m.read32(y) == 32307u);
+            m.write32(x, 0u - 131000u);
+            CHECK_FALSE(finish(0x80, 0x8c073cd6u).active);
+            CHECK(m.read32(move.r[15]) == 0u - 131000u);
+            CHECK(m.read32(move.r[15] + 4u) == 32307u);
+            predict(0x8c074066u, 0u, 64615u);
+            CHECK(m.read32(y) == 32308u);
+            m.write32(x, 0u - 1u);
+            CHECK_FALSE(finish(0x80, 0x8c0740a0u).active);
+            CHECK(m.read32(move.r[15]) == 0u - 1u);
+        }
+        SUBCASE("both platform faces preserve the resolved displacement") {
+            for (auto dy : {0u - 65536u, 65535u}) {
+                predict(0x8c073caau, 4u << 16, dy * 4u);
+                CHECK(m.read32(x) == 2u << 16);
+                CHECK(m.read32(y) == dy * 2u);
+                m.write32(y, dy);
+                CHECK_FALSE(finish(0x80, 0x8c073cd6u).active);
+                CHECK(m.read32(move.r[15]) == 2u << 16);
+                CHECK(m.read32(move.r[15] + 4u) == dy);
+            }
+        }
+        SUBCASE("misses and rebounds leave the ordinary solver one velocity step") {
+            for (auto flags : {0u, 0x20u, 0x40u}) {
+                predict(0x8c073caau, 4u << 16, 0u - 3u);
+                CHECK(m.read32(x) == 2u << 16);  // A wall three units away is still out of reach.
+                const auto expected = m.read32(y);
+                const auto sweep = finish(flags, 0x8c073e86u);
+                REQUIRE(sweep.active);
+                CHECK(sweep.orig_vy == -3);
+                CHECK(sweep.half_vx == 2 << 16);
+                CHECK(static_cast<unsigned>(sweep.half_vy) == expected);
+            }
+        }
+        SUBCASE("already integrated ground contacts and full steps are unchanged") {
+            predict(0x8c0763a2u, 6, 8);
+            CHECK(m.read32(x) == 6);
+            m.write32(y, 1);
+            CHECK_FALSE(finish(0, 0x8c076406u).active);
+            CHECK(m.read32(y) == 1);
+            m.write32(0x8c372780u, 4);
+            REQUIRE(wait() == 2);
+            predict(0x8c073caau, 6, 8);
+            CHECK(m.read32(x) == 6);
+            CHECK(m.read32(y) == 8);
+            m.write32(x, 1);
+            CHECK_FALSE(finish(0, 0x8c073e86u).active);
+            CHECK(m.read32(x) == 1);
+        }
+    }
     SUBCASE("fixed horizontal backgrounds take half a step only on split combat updates") {
         constexpr auto scene = 0x8c3fb922u;
         m.write16(scene, 15);

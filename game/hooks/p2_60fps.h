@@ -27,6 +27,8 @@ struct SavedD21c {
 // The terrain routine also accepts an instantaneous probe or a VM displacement.
 enum class SweepKind { Velocity, Probe, ScriptX };
 void mark_sweep_distance(std::uint32_t task, SweepKind kind) noexcept;
+void preview_object_sweep(Memory& m, std::uint32_t sp);
+void finish_object_sweep(Memory& m, std::uint32_t sp);
 
 std::uint32_t walk_distance(std::uint32_t pos, std::uint32_t velocity) noexcept;
 

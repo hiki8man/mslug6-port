@@ -1573,39 +1573,20 @@ std::uint32_t walk_distance(std::uint32_t pos, std::uint32_t velocity) noexcept 
     return static_cast<std::uint32_t>(static_cast<std::int32_t>(velocity) / 2);
 }
 
-Saved72510 move_72510_pre(sh4::Ctx& c, Memory& m) {
+namespace {
+
+// 0x8c0b2cca saves the caller's PR and task in its guest frame. Its third
+// caller (0x8c0763a2) has already integrated both axes in the ground solver.
+bool split_object_sweep(Memory& m, std::uint32_t sp) {
+    if (!g.combat || !is_ram(sp))
+        return false;
+    const auto pr = m.read32(sp + 52u);
+    return pr == 0x8c073caau || pr == 0x8c074066u;
+}
+
+Saved72510 prepare_sweep(Memory& m, std::uint32_t task, std::uint32_t vx, std::uint32_t vy) {
     Saved72510 s{};
-    if (!g.combat)
-        return s;
-    // 07558e has already integrated the velocity. Its eight calls pass
-    // geometry, probe offsets or the final displacement, never raw speed.
-    switch (c.pr) {
-        case 0x8c075728u:
-        case 0x8c075822u:
-        case 0x8c075a92u:
-        case 0x8c075cbau:
-        case 0x8c075dd2u:
-        case 0x8c076032u:
-        case 0x8c076406u:
-        case 0x8c076458u:
-            return s;
-    }
-    // The sweep helper also serves absolute placement and geometric queries.
-    // Exclude those before touching velocity carry or acceleration cadence.
-    // Keep mixed contact/velocity sweeps on the existing path.
-    switch (c.pr) {
-        case 0x8c073a6au:  // zero-distance ground contact
-        case 0x8c07472cu:  // fixed-length segments
-        case 0x8c0747f4u:  // probe flags
-        case 0x8c07489cu:  // segment between two points
-        case 0x8c0749e4u:  // placement offset
-        case 0x8c074aa0u:  // parent-relative placement
-            return s;
-    }
-    const std::uint32_t sp = c.r[15];
-    if (!is_ram(sp))
-        return s;
-    s.task = c.r[4];
+    s.task = task;
     // Consume only the next sweep of this task. A probe is already a
     // complete segment. A VM horizontal step can still have gravity on Y.
     if (s.task == g.dispatch_task && g.sweep_kind != SweepKind::Velocity) {
@@ -1615,8 +1596,8 @@ Saved72510 move_72510_pre(sh4::Ctx& c, Memory& m) {
             return s;
         s.fixed_x = true;
     }
-    s.orig_vx = static_cast<std::int32_t>(m.read32(sp + 0u));
-    s.orig_vy = static_cast<std::int32_t>(m.read32(sp + 4u));
+    s.orig_vx = static_cast<std::int32_t>(vx);
+    s.orig_vy = static_cast<std::int32_t>(vy);
     s.half_vx = s.fixed_x ? s.orig_vx : g.half_step(s.task, 0u, s.orig_vx);
     if (is_ram(s.task)) {
         g.last_move_pass[s.task] = g.motion_pass();
@@ -1631,6 +1612,78 @@ Saved72510 move_72510_pre(sh4::Ctx& c, Memory& m) {
     }
     s.half_vy = g.half_step(s.task, 1u, s.orig_vy);
     s.active = true;
+    return s;
+}
+
+}  // namespace
+
+void preview_object_sweep(Memory& m, std::uint32_t sp) {
+    if (!split_object_sweep(m, sp))
+        return;
+    const auto task = m.read32(sp + 48u);
+    const auto kind = task == g.dispatch_task ? g.sweep_kind : SweepKind::Velocity;
+    // Change only the local prediction. Leave the full speed in scratch for
+    // the no-contact and rebound paths, and don't consume any remainder yet.
+    if (kind == SweepKind::Velocity)
+        m.write32(sp + 36u, preview_motion(task, 0, m.read32(sp + 36u)));
+    if (kind != SweepKind::Probe)
+        m.write32(sp + 32u, preview_motion(task, 1, m.read32(sp + 32u)));
+}
+
+void finish_object_sweep(Memory& m, std::uint32_t sp) {
+    if (!split_object_sweep(m, sp))
+        return;
+    const auto vx = m.read32(kScratchVx);
+    const auto vy = m.read32(kScratchVy);
+    if (!(m.read8(sp + 21u) & 0x80u)) {
+        // The normal terrain sweep will consume the step, possibly after
+        // a bounce (0x20/0x40) has replaced the incoming velocity.
+        m.write32(sp + 36u, vx);
+        m.write32(sp + 32u, vy);
+        return;
+    }
+    // Advance the motion clock once using the incoming speed. The guest has
+    // already resolved both displacement components against all the boxes.
+    prepare_sweep(m, m.read32(sp + 48u), vx, vy);
+}
+
+Saved72510 move_72510_pre(sh4::Ctx& c, Memory& m) {
+    if (!g.combat)
+        return {};
+    // 07558e has already integrated the velocity. Its eight calls pass
+    // geometry, probe offsets or the final displacement, never raw speed.
+    switch (c.pr) {
+        case 0x8c075728u:
+        case 0x8c075822u:
+        case 0x8c075a92u:
+        case 0x8c075cbau:
+        case 0x8c075dd2u:
+        case 0x8c076032u:
+        case 0x8c076406u:
+        case 0x8c076458u:
+            return {};
+    }
+    // The sweep helper also serves absolute placement and geometric queries.
+    // Exclude those before touching velocity carry or acceleration cadence.
+    switch (c.pr) {
+        // Dynamic contacts are already resolved at half-step precision.
+        // Both callers reload the task's own velocity after the sweep.
+        case 0x8c073cd6u:
+        case 0x8c0740a0u:
+        case 0x8c073a6au:  // zero-distance ground contact
+        case 0x8c07472cu:  // fixed-length segments
+        case 0x8c0747f4u:  // probe flags
+        case 0x8c07489cu:  // segment between two points
+        case 0x8c0749e4u:  // placement offset
+        case 0x8c074aa0u:  // parent-relative placement
+            return {};
+    }
+    const std::uint32_t sp = c.r[15];
+    if (!is_ram(sp))
+        return {};
+    const auto s = prepare_sweep(m, c.r[4], m.read32(sp), m.read32(sp + 4u));
+    if (!s.active)
+        return s;
     m.write32(sp + 0u, static_cast<std::uint32_t>(s.half_vx));
     m.write32(sp + 4u, static_cast<std::uint32_t>(s.half_vy));
     return s;
