@@ -196,11 +196,16 @@ class ReleasePackage(unittest.TestCase):
         # BootProbeChecks covers the real checker's launch protocol.
         self.checker = self.root / "tools/tests/check_package_boot.py"
         self.checker.parent.mkdir(exist_ok=True)
-        args = [str(self.boot), "Demo.exe", "demo", "x86" if x86 else "x64", mode]
-        self.checker.write_text(
-            "import sys\n" + (f"assert sys.argv[1:] == {args!r}\n" if mode != "static"
-                              else "raise SystemExit('static package launched AOT check')\n"),
-            encoding="utf-8")
+        # PowerShell may expand an 8.3 path in the CI runner's temporary directory.
+        args = ["Demo.exe", "demo", "x86" if x86 else "x64", mode]
+        probe = (
+            "import os, sys\n"
+            f"assert os.path.samefile(sys.argv[1], {str(self.boot)!r}), sys.argv\n"
+            f"assert sys.argv[2:] == {args!r}, sys.argv\n"
+        )
+        if mode == "static":
+            probe = "raise SystemExit('static package launched AOT check')\n"
+        self.checker.write_text(probe, encoding="utf-8")
         self.boot_stamp = self.bin / "boot.sha256"
         tag = "static" if mode == "static" else f"framework-{mode}"
         self.boot_stamp.write_text(f"{sha256(self.boot.read_bytes()).hexdigest()}  {tag}\n",
