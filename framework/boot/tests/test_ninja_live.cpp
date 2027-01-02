@@ -640,8 +640,11 @@ TEST_CASE("Ninja invalidates earlier strips when the rest of a list cannot be pr
         t.transfer(32, 0x0c000000, 5, list.words);
     }
     SUBCASE("one more packet than the per-submit budget") {
-        list.words.resize(131073 * 8, 0);
-        list.transfer(4, 131073 - 4);
+        constexpr Word packet_count = 131073;
+        std::vector<Word> oversized(packet_count * 8);
+        std::copy(list.words.begin(), list.words.end(), oversized.begin());
+        list.words.swap(oversized);
+        list.transfer(4, packet_count - 4);
         reason = boot::NinjaIssue::Capacity;
     }
     SUBCASE("an unregistered drawing site in the middle of the list") {
