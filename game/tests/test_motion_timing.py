@@ -5,9 +5,25 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
 import motion_timing as motion
+import p2_60fps as p2
 
 
 class MotionTimingTests(unittest.TestCase):
+    def test_background_step_only_changes_both_single_precision_addends(self):
+        marker = "    // 0x8c068762: fadd fr3,fr1\n"
+        add = "c.fr[1] = fp::add(c.fr[1], c.fr[3]);"
+        double = "set_dr(c, 0, fp::add(get_dr(c, 0), get_dr(c, 2)));"
+        simple = marker + "    " + add + "\n"
+        resume = marker + "    if (c.fpscr & FPSCR_PR) { " + double + " } else { " + add + " }\n"
+        other = simple.replace("8c068762", "8c068764")
+        out = p2._fixed_background_scroll(resume + simple + other, "test::")
+        self.assertEqual(out.count("test::background_scroll_dx(m, c.fr[3])"), 2)
+        self.assertIn(double, out)
+        self.assertTrue(out.endswith(other))
+        for invalid in (simple, resume, simple + simple + resume):
+            with self.assertRaises(ValueError):
+                p2._fixed_background_scroll(invalid, "test::")
+
     def test_only_self_destroying_contact_probe_has_fixed_reach(self):
         calls = ("fn_8c073ad6", "fn_8c0b1a20", "fn_8c05f278")
         ops = ["mov.l @(20,r3),r0", "tst #32,r0", "rts"]

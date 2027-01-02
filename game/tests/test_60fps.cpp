@@ -49,6 +49,9 @@ TEST_CASE("experimental 60 FPS: visible, opt-in and fixed for the current boot")
     CHECK_FALSE(p2::enabled());
     CHECK_FALSE(p2::combat_active());
     CHECK_FALSE(p2::track_task_steps());
+    BareMemory m;
+    m.write16(0x8c3fb922u, 15);
+    CHECK(p2::background_scroll_dx(m, 0.84375f) == 0.84375f);
     REQUIRE(patches.configure(chosen, {"other", true, false}, error));
     CHECK_FALSE(p2::enabled());
 }
@@ -181,6 +184,25 @@ TEST_CASE(
             CHECK(p2::walk_distance(pos + 4u, 3u) == 1u);
         }
         p2::end_actor_step(move, m, nullptr, nullptr);
+    }
+    SUBCASE("fixed horizontal backgrounds take half a step only on split combat updates") {
+        constexpr auto scene = 0x8c3fb922u;
+        m.write16(scene, 15);
+        CHECK(p2::background_scroll_dx(m, 0.84375f) == 0.421875f);
+        m.write16(scene, 16);
+        CHECK(p2::background_scroll_dx(m, 0.875f) == 0.4375f);
+        m.write16(scene, 17);
+        CHECK(p2::background_scroll_dx(m, 0.875f) == 0.875f);
+        m.write16(scene, 16);
+        m.write8(0x8c3fb8deu, 1);
+        CHECK(p2::background_scroll_dx(m, 0.875f) == 0.875f);
+        m.write8(0x8c3fb8deu, 0);
+        m.write16(0x8c3fb90cu, 1);
+        CHECK(p2::background_scroll_dx(m, 0.875f) == 0.875f);
+        m.write16(0x8c3fb90cu, 0);
+        m.write32(0x8c372780u, 4);  // Queued render forces a full step.
+        REQUIRE(wait() == 2);
+        CHECK(p2::background_scroll_dx(m, 0.875f) == 0.875f);
     }
     SUBCASE("a paused request spanning multiple native waits carries a half once") {
         m.write8(0x8c3fc32eu, 1);

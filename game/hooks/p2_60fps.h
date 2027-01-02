@@ -174,6 +174,7 @@ void cam_x_post(sh4::Ctx& c, Memory& m);
 bool cam_y_pre(sh4::Ctx& c, Memory& m);
 void cam_y_post(sh4::Ctx& c, Memory& m);
 std::uint32_t cam_autoscroll_half(std::uint32_t raw_delta);
+float background_scroll_dx(Memory& m, float dx);
 
 // Derived spawn velocity compensation (fn_8c061b90 uses curr - prev, which is 0.5x in 60 Hz).
 void spawn_vel_post(Memory& m, std::uint32_t dst_task);

@@ -29,6 +29,20 @@ def _insert_before(source: str, anchor: str, code: str, label: str) -> str:
     return _replace_once(source, anchor, code + anchor, label)
 
 
+def _fixed_background_scroll(source: str, ns: str) -> str:
+    # Both the specialized and resumable forms update the horizontal layer
+    # accumulator. Scale only the single precision addend, leaving FR3 intact.
+    marker = "    // 0x8c068762: fadd fr3,fr1\n"
+    single = "c.fr[1] = fp::add(c.fr[1], c.fr[3]);"
+    adjusted = f"c.fr[1] = fp::add(c.fr[1], {ns}background_scroll_dx(m, c.fr[3]));"
+    branch = "if (c.fpscr & FPSCR_PR) { set_dr(c, 0, fp::add(get_dr(c, 0), get_dr(c, 2))); } else { "
+    for prefix in ("", branch):
+        anchor = marker + "    " + prefix + single
+        source = _replace_once(source, anchor, marker + "    " + prefix + adjusted,
+                               "fixed_background_scroll")
+    return source
+
+
 def _motion_waits(source: str, ns: str) -> str:
     """Reconcile the previous motion WAIT before the VM fetches the next opcode."""
     source = _insert_before(
@@ -649,6 +663,7 @@ def apply(source: str) -> str:
         f"    if ({ns}combat_active()) c.r[3] = {ns}cam_autoscroll_half(c.r[3]);\n",
         "cam_autoscroll_half",
     )
+    source = _fixed_background_scroll(source, ns)
 
     # 8. Central sprite animation bytecode VM (fn_8c078f30):
     #    - 0x8c07905c: native 60Hz timing by omitting the 2INT `shll r0` (*2)!

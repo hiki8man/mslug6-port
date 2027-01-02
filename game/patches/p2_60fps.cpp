@@ -37,6 +37,9 @@ namespace {
 constexpr std::uint32_t kFlags38 = 0x8C386938u;
 constexpr std::uint32_t kDebugMenuOpen = 0x8C3FC32Cu;
 constexpr std::uint32_t kGamePaused = 0x8C3FC32Eu;
+constexpr std::uint32_t kScrollMode = 0x8C3FB8DEu;
+constexpr std::uint32_t kCameraAutoSpeed = 0x8C3FB90Cu;
+constexpr std::uint32_t kSceneId = 0x8C3FB922u;
 constexpr std::uint32_t kPendingArea = 0x8C3FB93Bu;  // FF once the scene task consumes the request
 constexpr std::uint32_t kStageFlags = 0x8C3FB93Du;
 constexpr std::uint8_t kEntryReleased = 0x04u;  // same ready bit as the guest's entry helper
@@ -1707,6 +1710,20 @@ bool player_fire_cancel_hold(std::uint32_t player_data_addr, bool can_cancel,
     if (inserted)
         return delay_vbs > 0u;
     return (g.vblank - it->second) < delay_vbs;
+}
+
+float background_scroll_dx(Memory& m, float dx) {
+    // In 4-02 and 4-03 the script advances the layers independently of the
+    // camera. A render drain still consumes a full 2INT step.
+    if (!combat_active())
+        return dx;
+    const auto scene = m.read16(kSceneId);
+    if (scene != 15u && scene != 16u)
+        return dx;
+    // The camera autoscroll and follow paths already split their movement.
+    if (m.read16(kCameraAutoSpeed) != 0 || (m.read8(kScrollMode) & 1u))
+        return dx;
+    return dx * 0.5f;
 }
 
 bool cam_x_pre(sh4::Ctx& c, Memory&) {
