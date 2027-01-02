@@ -2,6 +2,7 @@
 #include <string>
 #include <string_view>
 
+#include "dream/runtime/checkpoint.h"
 #include "dream/runtime/memory.h"
 #include "dream/runtime/sh4/abi.h"
 #include "dream/runtime/system.h"
@@ -79,6 +80,59 @@ TEST_CASE(
     };
     REQUIRE(wait() == 1);
     REQUIRE_FALSE(step());
+    SUBCASE("VULCAN FIX holds aim only on the half-step after a confirmed lock") {
+        sh4::Ctx gun{};
+        gun.r[4] = 0x8c3bd0f0u;
+        gun.r[3] = 0x8c3d5000u;
+        gun.r[15] = 0x8ce92000u;
+        m.write16(gun.r[4] + 4u, 0x30u);
+        auto advance = [&] {
+            REQUIRE(wait() == 1);
+            step();
+        };
+        auto visit = [&](bool waiting, bool expect_lock) {
+            const auto work = gun.r[3], sp = gun.r[15];
+            REQUIRE_FALSE(p2::begin_actor_step(gun, m, {}));
+            m.write8(work + 9u, 3);
+            m.write8(work + 10u, 5);
+            m.write16(work + 16u, 0xf234u);
+            m.write16(work + 22u, 123);
+            m.write16(sp + 34u, 0);
+            m.write16(sp + 38u, 456);
+            gun.r[2] = waiting ? 0u : ~0u;
+            gun.t = waiting;
+            p2::maintain_vulcan_lock(gun, m);
+            CHECK(gun.t == waiting);
+            CHECK(m.read16(sp + 34u) == unsigned(expect_lock));
+            CHECK(m.read16(work + 22u) == (expect_lock ? 0xf234u : 123u));
+            CHECK(m.read16(sp + 38u) == (expect_lock ? 0xf234u : 456u));
+            CHECK(m.read8(work + 9u) == 3);
+            CHECK(m.read8(work + 10u) == 5);
+            p2::end_actor_step(gun, m, nullptr, nullptr);
+        };
+        visit(true, false);  // Reaching zero does not yet lock the turret.
+        advance();
+        visit(false, false);  // Native code takes the underflow branch.
+        advance();
+        visit(true, true);
+        advance();
+        visit(false, false);
+        advance();
+        advance();  // A released shot missed the next visit.
+        visit(true, false);
+        advance();
+        visit(false, false);
+        advance();
+        gun.r[3] += 0x100u;
+        visit(true, false);
+        advance();
+        visit(false, false);
+        Checkpoint slot;
+        p2::capture_pending_textures(slot);
+        slot.restore();
+        advance();
+        visit(true, false);
+    }
     SUBCASE("a paused request spanning multiple native waits carries a half once") {
         m.write8(0x8c3fc32eu, 1);
         CHECK(wait() == 2);

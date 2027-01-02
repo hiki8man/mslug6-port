@@ -32,6 +32,33 @@ class TestRepeatTiming(unittest.TestCase):
         ops[1] = "mov.b r0,@(3,r2)"
         self.assertFalse(sites(ops))
 
+    def test_vulcan_lock_requires_both_aim_targets_and_the_stack_flag(self):
+        body = ["mov.l r4,@(8,r15)", "mov.l @(8,r15),r2", "mov.w 0x8c000080,r0",
+                "mov.l @(r0,r2),r3", "mov.l r3,@r15", "mov.b @(7,r0),r0",
+                "mov.b r0,@(10,r2)", "mov.l @r15,r3", "mov #8,r2", "mov #29,r0",
+                "mov.b r2,@(r0,r3)"] + ["nop"]*7 + ["mov.l @r15,r3", "mov #29,r0"]
+        i = len(body)
+        body += ["mov.b @(r0,r3),r2", "add #-1,r2", "mov.b r2,@(r0,r3)",
+                 "exts.b r2,r2", "cmp/pz r2", f"bt {0x8c000000+2*(i+26):#x}",
+                 "mov.l @r15,r2", "mov #0,r3", "mov #29,r0", "mov.b r3,@(r0,r2)",
+                 "mov.l @r15,r2", "mov.l @r15,r0", "mov.b @(7,r0),r0",
+                 "mov.b r0,@(10,r2)", "mov #1,r3", "mov #34,r0", "mov.w r3,@(r0,r15)",
+                 "mov.l @r15,r2", "mov.l @r15,r0", "mov.w @(16,r0),r0",
+                 "mov.w r0,@(22,r2)", "mov.l @r15,r3", "mov.w @(16,r3),r0",
+                 "mov r15,r1", "add #38,r1", "mov.w r0,@r1", "rts"]
+        lines = {2: "c.r[0] = static_cast<std::uint32_t>(176);", i+1: "c.r[2] -= 1;",
+                 i+2: "m.write8(c.r[3] + c.r[0], c.r[2]);", i+4: "c.t = c.r[2] < 128;"}
+        out = timing.apply(translated(body, lines), "lab::")
+        self.assertEqual(out.count("lab::maintain_vulcan_lock"), 1)
+        self.assertIn("c.t = true;\n    }\n    lab::maintain_vulcan_lock(c, m);", out)
+        self.assertEqual(timing.apply(out, "lab::"), out)
+        for j in (15, 20, 24):
+            changed = body.copy()
+            changed[i+j] = "nop"
+            other = timing.apply(translated(changed, lines), "lab::")
+            self.assertIn("lab::hold_private_clock", other)
+            self.assertNotIn("maintain_vulcan_lock", other)
+
     def test_byte_phase_holds_both_wrapping_and_emission(self):
         body = ["mov.l r4,@(8,r15)", "mov.l @(8,r15),r2", "mov.w 0x8c000080,r0",
                 "mov.l @(r0,r2),r3", "mov.l r3,@r15", "mov.l @r15,r0",

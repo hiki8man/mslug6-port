@@ -143,6 +143,10 @@ struct State {
             std::uint32_t site = 0;
             std::uint32_t value = 0;
         } animation_sample;
+        struct VulcanLock {
+            std::uint64_t next_step = 0;
+            std::uint32_t work = 0;
+        } vulcan_lock;
         std::uint64_t born = ~0ull;
         std::uint32_t entry = 0;
         bool short_init = false;
@@ -417,6 +421,13 @@ TextureGroups textures;
 void capture_pending_textures(Checkpoint& slot) {
     if (enabled() || slot.reading())
         textures.capture(slot);
+    // Never carry a one-step lock from the discarded timeline into a loaded game.
+    if (enabled()) {
+        slot.on_restore([] {
+            for (auto& [_, task] : g.private_clocks)
+                task.vulcan_lock = {};
+        });
+    }
 }
 
 void begin_texture_prepare(Memory& m) {
@@ -1206,6 +1217,27 @@ bool hold_private_clock(std::uint32_t field, std::uint32_t site) {
         clock.half = !clock.half;
     }
     return clock.half;
+}
+
+// Called before the signed delay branch, only on an eligible held shot.
+// The guest clears the lock flag on every visit, including the half-step
+// where the delay and burst refill are held. Zero alone is still waiting.
+void maintain_vulcan_lock(const sh4::Ctx& c, Memory& m) {
+    const auto work = c.r[3];
+    if (!enabled() || !is_ram(g.dispatch_task) || !is_ram(work))
+        return;
+    auto& lock = g.private_clocks[g.dispatch_task].vulcan_lock;
+    if (!c.t) {
+        // The native underflow path will lock now, also during a 2INT drain.
+        lock = {g.logic_step_seq + 1, work};
+        return;
+    }
+    if (!g.combat || c.r[2] != 0 || lock.next_step != g.logic_step_seq || lock.work != work)
+        return;
+    const auto angle = m.read16(work + 16u);
+    m.write16(c.r[15] + 34u, 1u);
+    m.write16(work + 22u, angle);
+    m.write16(c.r[15] + 38u, angle);
 }
 
 bool hold_lifetime_clock(std::uint32_t field, std::uint32_t site) {

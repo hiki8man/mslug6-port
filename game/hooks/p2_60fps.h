@@ -87,6 +87,7 @@ bool skip_30hz_event() noexcept;
 // Stage 3F. A secondary pass still runs motion, collision and rendering.
 bool skip_task_clock() noexcept;
 bool hold_private_clock(std::uint32_t field, std::uint32_t site);
+void maintain_vulcan_lock(const sh4::Ctx& c, Memory& m);
 bool hold_lifetime_clock(std::uint32_t field, std::uint32_t site);
 bool final_cancel_window(Memory& m, std::uint32_t player_data);
 bool hold_sound_timer(std::uint32_t task);

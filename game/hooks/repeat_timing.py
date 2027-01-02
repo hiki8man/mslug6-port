@@ -232,6 +232,18 @@ def apply(source, ns):
             block += "".join("    " + line for line in code.splitlines(True)) + "    }"
             if waiting is not None:
                 block += " else {\n        c.t = " + str(waiting).lower() + ";\n    }"
+            # VULCAN FIX shares the expiry branch with the queue refill. Match
+            # its stack flag and both target-angle stores before preserving it.
+            if (kind == "burst" and i + 26 < len(pcs)
+                    and ops[i-2:i+1] == [f"mov.l {slot},r3", "mov #29,r0", "mov.b @(r0,r3),r2"]
+                    and ops[i+5] == f"bt {pcs[i+26]:#x}"
+                    and ops[i+14:i+26] == [
+                        "mov #1,r3", "mov #34,r0", "mov.w r3,@(r0,r15)",
+                        f"mov.l {slot},r2", f"mov.l {slot},r0", "mov.w @(16,r0),r0",
+                        "mov.w r0,@(22,r2)", f"mov.l {slot},r3", "mov.w @(16,r3),r0",
+                        "mov r15,r1", "add #38,r1", "mov.w r0,@r1"]):
+                block += f"\n    {ns}maintain_vulcan_lock(c, m);"
+                counts["vulcan_lock"] += 1
             pending.append((site, kind, begin, stop, block + "\n"))
         # A change to either side of a shared cooldown disqualifies both.
         for site, kind, begin, stop, block in pending:
