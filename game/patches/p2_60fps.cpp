@@ -1589,20 +1589,24 @@ Saved72510 move_72510_pre(sh4::Ctx& c, Memory& m) {
     if (!is_ram(sp))
         return s;
     s.task = c.r[4];
-    // Temporary probes already specify an entire segment.
-    if (s.task == g.dispatch_task && g.sweep_kind == SweepKind::Probe) {
+    // Consume only the next sweep of this task. A probe is already a
+    // complete segment. A VM horizontal step can still have gravity on Y.
+    if (s.task == g.dispatch_task && g.sweep_kind != SweepKind::Velocity) {
+        const auto kind = g.sweep_kind;
         g.sweep_kind = SweepKind::Velocity;
-        return s;
+        if (kind == SweepKind::Probe)
+            return s;
+        s.fixed_x = true;
     }
     s.orig_vx = static_cast<std::int32_t>(m.read32(sp + 0u));
     s.orig_vy = static_cast<std::int32_t>(m.read32(sp + 4u));
+    s.half_vx = s.fixed_x ? s.orig_vx : g.half_step(s.task, 0u, s.orig_vx);
     if (is_ram(s.task)) {
         g.last_move_pass[s.task] = g.motion_pass();
         const std::uint32_t pos = m.read32(s.task + 0x88u);
         if (is_ram(pos))
             g.last_move_pass[pos] = g.motion_pass();
     }
-    s.half_vx = g.half_step(s.task, 0u, s.orig_vx);
     s.half_vy = g.half_step(s.task, 1u, s.orig_vy);
     s.active = true;
     m.write32(sp + 0u, static_cast<std::uint32_t>(s.half_vx));
@@ -1616,11 +1620,13 @@ void move_72510_post(sh4::Ctx&, Memory& m, const Saved72510& saved) {
     const auto out_vx = static_cast<std::int32_t>(m.read32(kScratchVx));
     const auto out_vy = static_cast<std::int32_t>(m.read32(kScratchVy));
 
-    if (out_vx == saved.half_vx) {
-        m.write32(kScratchVx, static_cast<std::uint32_t>(saved.orig_vx));
-    } else if (out_vx != 0) {
-        m.write32(kScratchVx,
-                  static_cast<std::uint32_t>(clamp_s32(static_cast<std::int64_t>(out_vx) * 2)));
+    if (!saved.fixed_x) {
+        if (out_vx == saved.half_vx) {
+            m.write32(kScratchVx, static_cast<std::uint32_t>(saved.orig_vx));
+        } else if (out_vx != 0) {
+            m.write32(kScratchVx,
+                      static_cast<std::uint32_t>(clamp_s32(static_cast<std::int64_t>(out_vx) * 2)));
+        }
     }
 
     if (out_vy == saved.half_vy) {

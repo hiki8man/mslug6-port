@@ -34,6 +34,30 @@ def resistance_clocks(ops, pcs):
             yield i+7
 
 
+def scripted_sweep(ops):
+    # The VM supplies a Q16 displacement and applies facing. Zeroing the
+    # same field after a single sweep proves it isn't a persistent speed.
+    for i, op in enumerate(ops):
+        if op != "shll16 r1" or i < 3 or i+32 >= len(ops):
+            continue
+        arg = re.fullmatch(r"mov\.l (@\(\d+,r15\)),r3", ops[i-3])
+        if not arg or f"mov.l r4,{arg[1]}" not in ops[:6]:
+            continue
+        arg = arg[1]
+        if (ops[i-2:i+3] == ["mov.l #0x8c3fc130,r2", "mov.l @r2,r1", op,
+                              "mov.w #160,r0", "mov.l r1,@(r0,r3)"]
+                and ops[i+3:i+8] == [f"mov.l {arg},r0", "mov #36,r1", "mov.b @(r0,r1),r0",
+                                     "extu.b r0,r0", "tst #1,r0"]
+                and ops[i+9:i+17] == [f"mov.l {arg},r3", f"mov.l {arg},r0", "mov.w #160,r2",
+                                      "mov.l @(r0,r2),r0", "neg r0,r0", "mov.w #160,r1",
+                                      "add r3,r1", "mov.l r0,@r1"]
+                and ops[i+26:i+33] == [f"mov.l {arg},r4", "mov.l #0x8c074000,r3", "jsr @r3",
+                                       f"mov.l {arg},r2", "mov #0,r3",
+                                       "mov.w #160,r0", "mov.l r3,@(r0,r2)"]):
+            return i+28
+    return None
+
+
 def contact_cooldown(ops, slot):
     # The same contact path triggers a sound, tests a word cooldown and
     # decrements it before updating the independent invulnerability byte.

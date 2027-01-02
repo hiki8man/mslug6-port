@@ -24,8 +24,8 @@ struct SavedD21c {
     bool active = false;
 };
 
-// The terrain routine also accepts an instantaneous probe.
-enum class SweepKind { Velocity, Probe };
+// The terrain routine also accepts an instantaneous probe or a VM displacement.
+enum class SweepKind { Velocity, Probe, ScriptX };
 void mark_sweep_distance(std::uint32_t task, SweepKind kind) noexcept;
 
 struct Saved72510 {
@@ -34,6 +34,7 @@ struct Saved72510 {
     std::int32_t orig_vy = 0;
     std::int32_t half_vx = 0;
     std::int32_t half_vy = 0;
+    bool fixed_x = false;
     bool active = false;
 };
 

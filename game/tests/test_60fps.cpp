@@ -136,6 +136,7 @@ TEST_CASE(
     SUBCASE("one-shot terrain sweeps preserve reach without changing ordinary velocity") {
         sh4::Ctx move{};
         constexpr auto task = 0x8c3bd0f0u, sp = 0x8ce92000u;
+        constexpr auto out_x = 0x8c3fb99cu, out_y = 0x8c3fb9a0u;
         move.r[4] = task;
         move.r[15] = sp;
         move.pr = 0x8c073e86u;
@@ -156,6 +157,18 @@ TEST_CASE(
         REQUIRE(ordinary.active);
         CHECK(ordinary.half_vx == -98304);
         CHECK(ordinary.half_vy == 262144);
+
+        p2::mark_sweep_distance(task, p2::SweepKind::ScriptX);
+        const auto scripted = sweep();
+        REQUIRE(scripted.active);
+        CHECK(scripted.half_vx == -196608);
+        CHECK(scripted.half_vy == 262144);
+        m.write32(out_x, 0u - (1u << 16));  // Clipped by a wall.
+        m.write32(out_y, 4u << 16);
+        p2::move_72510_post(move, m, scripted);
+        CHECK(m.read32(out_x) == 0u - (1u << 16));
+        CHECK(m.read32(out_y) == (8u << 16));
+        CHECK(sweep().half_vx == -98304);
         p2::end_actor_step(move, m, nullptr, nullptr);
     }
     SUBCASE("a paused request spanning multiple native waits carries a half once") {

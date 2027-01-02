@@ -317,6 +317,13 @@ def apply(source, ns):
                 gate(cooldown)
                 counts["contact_cooldown"] += 1
 
+        if "fn_8c074000(c, m);" in body:
+            i = motion.scripted_sweep(ops)
+            if i is not None:
+                at = start + body.index("        c.pc = ", instructions[i].end(),
+                                        instructions[i+2].start())
+                edits[at] = f"        {ns}mark_sweep_distance(c.r[4], {ns}SweepKind::ScriptX);\n"
+                counts["script_step"] += 1
         for kind, update, branch, hold in _timer_sites(ops, pcs, loads, slot):
             if kind == "wait" and _collision_poll(ops, pcs, branch):
                 entry = pcs.index(int(ops[branch].split()[1], 16))
@@ -356,7 +363,7 @@ def apply(source, ns):
     # drift rather than silently changing which clocks or distances are live.
     expected = dict(wait=7, reload=7, lifetime=9, phase=2, guidance=1, distance=1,
                     collision_poll=1, sound_clock=2, resistance=3,
-                    contact_cooldown=1)
+                    contact_cooldown=1, script_step=1)
     if counts != expected:
         raise ValueError(f"P3-F translation changed: expected {expected}, found {dict(counts)}")
     print("P3-F task clocks:", dict(counts))
