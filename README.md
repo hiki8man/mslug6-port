@@ -27,6 +27,7 @@ You can play the game from start to finish. The port remains under active develo
   - **Render Timing Optimization** (`render_timing`) lets late battle frames start drawing as soon as the back buffer is free. Display swaps remain synchronized to VBlank.
   - **Loading Optimization** (`loading_optimization`) speeds up cartridge transfers and reduces idle-thread overhead while preserving the boot warning countdown.
   - **Map Resource Preload** (`map_resource_preload`) prepares the map animation archive index in advance and reuses it at scripted transitions, including 1-1-2, 3-03 and 3-04.
+  - **Experimental 60 FPS** (`experimental_60fps`) targets 60 Hz combat updates in offline play. It defaults to off and requires a restart. Heavy scenes can temporarily return to 30 Hz. Some animations, collisions and attack timing may differ. Keep this setting unchanged when resuming a save state.
 - **Cartridge loading** accepts a complete set of loose chips, a ZIP or a 7Z archive. [Running the Windows package](#running-the-windows-package)
 
 ## Running the Windows Package

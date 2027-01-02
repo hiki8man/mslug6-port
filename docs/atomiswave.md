@@ -165,6 +165,17 @@ the game's own storage and apply timing.
 | `render_timing` | `true` | Starts late battle draws on TA completion while keeping the normal VBlank display swap. |
 | `loading_optimization` | `true` | Controls cartridge DMA, idle yields, and guarded same-task returns together. The Simplified Chinese menu label is 加载优化. |
 | `map_resource_preload` | `true` | Prepares the map animation archive index and reuses it at scripted switches. Takes effect on restart. |
+| `experimental_60fps` | `false` | Targets 60 Hz updates in offline combat. The Simplified Chinese menu label is 实验性60帧. Takes effect on restart. |
+
+[Experimental 60 FPS](../game/patches/p2_60fps.cpp) splits movement across VBlanks
+and keeps discrete game events on their original clock. Scene transitions and
+busy rendering queues can still use two-VBlank updates. Netplay disables the
+patch for both peers and keeps the saved offline preference. Use a matching
+translated core when replacing an external AOT file.
+
+Save states do not capture every timing detail of this experiment. Start a new
+game after switching modes. Expect possible differences in attack timing,
+collision results and sprite display.
 
 [Render timing optimization](../game/patches/render_timing.cpp) applies to two-VBlank
 updates during gameplay and the battle demo. If the TA list becomes ready after the
