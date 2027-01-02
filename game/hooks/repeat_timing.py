@@ -2,6 +2,7 @@
 import re
 from collections import Counter
 
+import motion_timing as motion
 import task_timing as task
 
 _ENTRY = re.compile(r"^static void \w+__resume\([^\n]+\) \{$", re.M)
@@ -147,6 +148,9 @@ def _sites(ops, pcs, slot):
         _, width, offset, _, reg = load
         if (i+5 >= len(pcs) or not _decrement(ops, load, i)
                 or any(lo <= pcs[i] <= hi for lo, hi in back)):
+            continue
+        if motion.shared_wait(ops, pcs, loads, i):
+            yield "shared_wait", i, pcs[i+1], None
             continue
         if ops[i+3:i+5] == [f"exts.{width} {reg},{reg}", f"cmp/pz {reg}"]:
             if width == "b" and _burst_delay(ops, pcs, slot, i, offset):

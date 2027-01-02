@@ -324,6 +324,21 @@ def apply(source, ns):
                                         instructions[i+2].start())
                 edits[at] = f"        {ns}mark_sweep_distance(c.r[4], {ns}SweepKind::ScriptX);\n"
                 counts["script_step"] += 1
+            for i in motion.walk_budgets(ops, slot):
+                at = start + instructions[i+1].start()
+                if not body.startswith("    c.r[3] = m.read32(c.r[1] + 8u);", instructions[i].end()):
+                    raise ValueError(f"unexpected walk budget at {pcs[i]:#x}")
+                edits[at] = f"    c.r[3] = {ns}walk_distance(c.r[1], c.r[3]);\n"
+                counts["walk_budget"] += 1
+
+        for i, reg, arg in motion.sprite_spins(ops, slot):
+            at = start + instructions[i].end()
+            if at in edits or not source.startswith(f"    c.r[1] += c.r[{reg}];", at):
+                raise ValueError(f"unexpected sprite spin at {pcs[i]:#x}")
+            edits[at] = (f"    if ({ns}combat_active()) c.r[{reg}] = "
+                         f"{ns}spin_half_step(m.read32(c.r[15] + {arg}u), c.r[{reg}]);\n")
+            counts["sprite_spin"] += 1
+
         for kind, update, branch, hold in _timer_sites(ops, pcs, loads, slot):
             if kind == "wait" and _collision_poll(ops, pcs, branch):
                 entry = pcs.index(int(ops[branch].split()[1], 16))
@@ -363,7 +378,7 @@ def apply(source, ns):
     # drift rather than silently changing which clocks or distances are live.
     expected = dict(wait=7, reload=7, lifetime=9, phase=2, guidance=1, distance=1,
                     collision_poll=1, sound_clock=2, resistance=3,
-                    contact_cooldown=1, script_step=1)
+                    contact_cooldown=1, script_step=1, walk_budget=4, sprite_spin=5)
     if counts != expected:
         raise ValueError(f"P3-F translation changed: expected {expected}, found {dict(counts)}")
     print("P3-F task clocks:", dict(counts))

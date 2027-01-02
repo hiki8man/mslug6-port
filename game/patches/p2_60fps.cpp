@@ -133,6 +133,9 @@ struct State {
     std::uint32_t setup_pose = 0;
     std::uint32_t dispatch_task = 0;
     SweepKind sweep_kind = SweepKind::Velocity;
+    std::uint32_t walk_pos = 0;
+    std::int32_t walk_vx = 0;
+    std::int32_t walk_dx = 0;
     struct PrivateClock {
         std::uint64_t step = ~0ull;
         bool half = false;
@@ -1007,6 +1010,7 @@ bool full_animation_step() noexcept {
 bool begin_actor_step(sh4::Ctx& c, Memory& m, Decision decision) {
     const auto task = c.r[4];
     g.dispatch_task = task;
+    g.walk_pos = 0;
     g.sweep_kind = SweepKind::Velocity;
     g.setup_pose = 0;
     g.animation_pass = State::AnimationPass::Normal;
@@ -1556,6 +1560,16 @@ void mark_sweep_distance(std::uint32_t task, SweepKind kind) noexcept {
         g.sweep_kind = kind;
 }
 
+std::uint32_t walk_distance(std::uint32_t pos, std::uint32_t velocity) noexcept {
+    if (!g.combat || !velocity)
+        return velocity;
+    // Budgets are debited after the sweep, when the carry already belongs to
+    // the next visit. Reuse the exact step unless contact changed the speed.
+    if (pos && pos == g.walk_pos && velocity == static_cast<std::uint32_t>(g.walk_vx))
+        return static_cast<std::uint32_t>(g.walk_dx);
+    return static_cast<std::uint32_t>(static_cast<std::int32_t>(velocity) / 2);
+}
+
 Saved72510 move_72510_pre(sh4::Ctx& c, Memory& m) {
     Saved72510 s{};
     if (!g.combat)
@@ -1604,6 +1618,11 @@ Saved72510 move_72510_pre(sh4::Ctx& c, Memory& m) {
     if (is_ram(s.task)) {
         g.last_move_pass[s.task] = g.motion_pass();
         const std::uint32_t pos = m.read32(s.task + 0x88u);
+        if (s.task == g.dispatch_task) {
+            g.walk_pos = pos;
+            g.walk_vx = s.orig_vx;
+            g.walk_dx = s.half_vx;
+        }
         if (is_ram(pos))
             g.last_move_pass[pos] = g.motion_pass();
     }

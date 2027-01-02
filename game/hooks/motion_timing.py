@@ -69,3 +69,77 @@ def contact_cooldown(ops, slot):
                     "mov.w r3,@(r0,r2)", f"mov.l {slot},r2", "mov #46,r0", "mov.b @(r0,r2),r3"]):
             return i
     return None
+
+
+def sprite_spins(ops, slot):
+    # signed work word -> wrapping angle -> high byte of the sprite rotation.
+    # A leaf routine may compute this for both graphics and child hitboxes.
+    for i, op in enumerate(ops):
+        if op not in ("add r3,r1", "add r2,r1") or i < 7 or i+11 >= len(ops):
+            continue
+        src, dst = (3, 2) if op == "add r3,r1" else (2, 3)
+        arg = re.fullmatch(rf"mov\.l @\((\d+),r15\),r{dst}", ops[i+2])
+        angle = re.fullmatch(r"mov #(\d+),r0", ops[i-6])
+        rate = re.fullmatch(r"mov #(\d+),r1", ops[i-4])
+        if not (arg and angle and rate and int(rate[1])+2 == int(angle[1])):
+            continue
+        if f"mov.l r4,@({arg[1]},r15)" not in ops[:12]:
+            continue
+        if (ops[i-7:i] == [
+                f"mov.l {slot},r{dst}", angle[0], f"mov.l {slot},r{src}", rate[0],
+                f"add r{src},r1", f"mov.w @r1,r{src}", f"mov.w @(r0,r{dst}),r1"]
+                and ops[i+1:i+12] == [
+                    f"mov.w r1,@(r0,r{dst})", arg[0], "mov #92,r0", f"mov.l @(r0,r{dst}),r{src}",
+                    f"mov.l {slot},r1", angle[0], f"mov.w @(r0,r1),r{dst}", "mov #-8,r1",
+                    f"shad r1,r{dst}", "mov #21,r0", f"mov.b r{dst},@(r0,r{src})"]):
+            yield i, src, int(arg[1])
+
+
+def walk_budgets(ops, slot):
+    # The controller deducts vx from a signed Q16 distance and chooses
+    # the stop comparison by facing. Never rescale the stored velocity.
+    for i, op in enumerate(ops):
+        if op != "sub r3,r1" or i < 6:
+            continue
+        arg = re.fullmatch(r"mov\.l (@\(\d+,r15\)),r3", ops[i-5])
+        field = re.fullmatch(r"mov\.l @\((\d+),r2\),r1", ops[i-1])
+        if not (arg and field and f"mov.l r4,{arg[1]}" in ops[:12]):
+            continue
+        if ops[i-6:i-1] != [f"mov.l {slot},r2", arg[0], "mov.w #136,r0",
+                             "mov.l @(r0,r3),r1", "mov.l @(8,r1),r3"]:
+            continue
+        distance = field[1]
+        if ops[i+1:i+5] != [f"mov.l r1,@({distance},r2)", f"mov.l {arg[1]},r0",
+                            "mov #36,r1", "mov.b @(r0,r1),r0"]:
+            continue
+        if "tst #1,r0" not in ops[i+5:i+9]:
+            continue
+        tests = set()
+        for j in range(i+7, min(i+30, len(ops)-1)):
+            branch = re.fullmatch(r"cmp/(pz|pl) (r\d+)", ops[j])
+            if not branch or not ops[j+1].startswith("b"):
+                continue
+            if any(ops[j-2:j] == [f"mov.l {slot},r{b}", f"mov.l @({distance},r{b}),{branch[2]}"]
+                   for b in range(4)):
+                tests.add(branch[1])
+        if tests == {"pz", "pl"}:
+            yield i - 2
+
+
+def shared_wait(ops, pcs, loads, i):
+    # Saturating word countdown, then at least two separate actions test
+    # the same field before dispatch. Zero remains observable between ticks.
+    start, width, offset, _, _ = loads[i]
+    if width != "w" or start < 3 or start >= 16 or i+3 >= len(pcs):
+        return False
+    first = loads.get(start-3)
+    if not first or first[1:3] != (width, offset):
+        return False
+    if ops[start-2:start] != [f"tst {first[4]},{first[4]}", f"bt {pcs[i+3]:#x}"]:
+        return False
+    checks = 0
+    for j, (_, w, off, _, r) in loads.items():
+        if i+3 < j < min(i+80, len(pcs)-2) and (w, off) == (width, offset):
+            if ops[j+1] == f"tst {r},{r}" and ops[j+2].startswith("bf "):
+                checks += 1
+    return checks >= 2

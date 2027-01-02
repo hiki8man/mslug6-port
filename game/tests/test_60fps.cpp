@@ -169,6 +169,17 @@ TEST_CASE(
         CHECK(m.read32(out_x) == 0u - (1u << 16));
         CHECK(m.read32(out_y) == (8u << 16));
         CHECK(sweep().half_vx == -98304);
+
+        constexpr auto pos = task + 0x60u;
+        m.write32(task + 0x88u, pos);
+        for (auto dx : {1, 2}) {
+            m.write32(sp, 3u);  // Odd Q16 velocity alternates two unequal steps.
+            const auto walked = p2::move_72510_pre(move, m);
+            CHECK(walked.half_vx == dx);
+            CHECK(p2::walk_distance(pos, 3u) == static_cast<std::uint32_t>(dx));
+            CHECK(p2::walk_distance(pos, 0u) == 0u);
+            CHECK(p2::walk_distance(pos + 4u, 3u) == 1u);
+        }
         p2::end_actor_step(move, m, nullptr, nullptr);
     }
     SUBCASE("a paused request spanning multiple native waits carries a half once") {
