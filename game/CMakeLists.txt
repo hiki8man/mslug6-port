@@ -23,6 +23,7 @@ set(_sources
   patches/debug_menu.cpp
   patches/loading_optimization.cpp
   patches/render_timing.cpp
+  patches/p2_60fps.cpp
   patches/maximum_brightness.cpp
   patches/remove_overscan_bars.cpp
   patches/stage_2_boss_sky.cpp
@@ -47,6 +48,9 @@ aw_add_game(
   HOOK ${_hook}
   HOOK_DEPS hooks/apply.py hooks/arcade_settings.py hooks/cheats.py hooks/hud.py hooks/map_preload.py
             hooks/maximum_brightness.py hooks/render_timing.py hooks/sprite_draws.py hooks/warning_idle.py
+            hooks/p2_60fps.py hooks/task_timing.py hooks/action_timing.py hooks/private_timing.py
+            hooks/repeat_timing.py hooks/event_timing.py hooks/stack_accel.py hooks/feedback_timing.py
+            hooks/flight_timing.py hooks/random_timing.py
 )
 
 if(TARGET aw_external_core)
@@ -63,6 +67,7 @@ endif()
 if(DREAM_BUILD_TESTS)
   add_executable(mslug6_native_tests tests/test_native.cpp tests/test_cheats.cpp
     tests/test_render_timing.cpp patches/render_timing.cpp
+    tests/test_60fps.cpp tests/test_texture_groups.cpp patches/p2_60fps.cpp
     tests/test_loading_optimization.cpp patches/loading_optimization.cpp
     tests/test_stage_2_boss_sky.cpp patches/stage_2_boss_sky.cpp
     tests/test_map_preload.cpp patches/map_preload.cpp ${_cheats}

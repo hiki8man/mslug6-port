@@ -1,0 +1,132 @@
+#include <array>
+#include <string>
+#include <string_view>
+
+#include "dream/runtime/memory.h"
+#include "dream/runtime/sh4/abi.h"
+#include "dream/runtime/system.h"
+
+#include "doctest.h"
+#include "game/hooks/p2_60fps.h"
+#include "game/patches/registry.h"
+
+namespace dream::mslug6::patches {
+
+TEST_CASE("experimental 60 FPS: visible, opt-in and fixed for the current boot") {
+    constexpr std::array factories{make_experimental_60fps_patch};
+    boot::Patches patches(factories);
+    const auto entries = patches.menu_entries();
+    REQUIRE(entries.size() == 1);
+    const auto& entry = entries.front();
+    CHECK(std::string_view(entry.key) == "experimental_60fps");
+    CHECK(std::string_view(entry.label) == "patch.experimental_60fps");
+    CHECK(entry.page == PatchPage::Patches);
+    CHECK(entry.persistent());
+    CHECK_FALSE(entry.live);
+    CHECK(entry.configured_value({}) == 0);
+    CHECK(entry.configured_value({{"native_60fps_p2", true}}) == 0);
+    std::string error;
+    auto sys = std::make_unique<System>();
+    constexpr boot::PatchOptions game{"mslug6", true, false};
+    REQUIRE(patches.configure(PatchSettings{}, game, error));
+    CHECK_FALSE(p2::enabled());
+    patches.request_live_change(entry.key, true);
+    patches.on_guest_vblank(*sys);
+    CHECK_FALSE(p2::enabled());
+    const PatchSettings chosen{{entry.key, true}};
+    REQUIRE(patches.configure(chosen, game, error));
+    REQUIRE(p2::enabled());
+    {
+        boot::Patches menu(factories);
+        CHECK(menu.menu_entries().size() == 1);
+    }
+    CHECK(p2::enabled());
+    patches.request_live_change(entry.key, false);
+    patches.on_guest_vblank(*sys);
+    CHECK(p2::enabled());
+    REQUIRE(patches.configure(PatchSettings{{entry.key, false}}, game, error));
+    CHECK_FALSE(p2::enabled());
+    CHECK_FALSE(p2::combat_active());
+    CHECK_FALSE(p2::track_task_steps());
+    REQUIRE(patches.configure(chosen, {"other", true, false}, error));
+    CHECK_FALSE(p2::enabled());
+}
+
+TEST_CASE(
+    "experimental 60 FPS: carry only an unfinished step across a scene and start attachments with "
+    "their parent") {
+    auto patch = make_experimental_60fps_patch();
+    REQUIRE(patch->configure(1, {"mslug6", true, false}));
+    auto sys = std::make_unique<System>();
+    BareMemory m;
+    sh4::Ctx c{};
+    c.r[15] = 0x8ce93000u;
+    c.r[2] = 0x8c3d38f0u;
+    m.write8(0x8c3fb93du, 4);
+    m.write8(0x8c3fb93bu, 0xff);
+    m.write8(0x8c38692cu, 2);
+    auto wait = [&] {
+        patch->on_guest_vblank(*sys);
+        m.write8(c.r[15] + 19u, 2);
+        p2::on_wait_target(c, m);
+        return m.read8(c.r[15] + 19u);
+    };
+    auto step = [&] {
+        for (auto addr : {0x8c386946u, c.r[2] + 8u}) m.write16(addr, m.read16(addr) + 1);
+        p2::on_logic_step_after_tick(c, m);
+        CHECK(m.read16(0x8c386946u) == m.read16(c.r[2] + 8u));
+        return p2::tick_edge();
+    };
+    REQUIRE(wait() == 1);
+    REQUIRE_FALSE(step());
+    SUBCASE("a paused request spanning multiple native waits carries a half once") {
+        m.write8(0x8c3fc32eu, 1);
+        CHECK(wait() == 2);
+        CHECK_FALSE(p2::tick_edge());
+        m.write8(0x8c3fb93bu, 7);
+        CHECK(wait() == 2);
+        CHECK(wait() == 2);
+        CHECK_FALSE(p2::combat_active());
+        m.write8(0x8c3fc32eu, 0);
+        m.write8(0x8c3fb93bu, 0xff);
+        m.write8(0x8c3fb93du, 0);
+        CHECK(wait() == 2);
+        m.write8(0x8c3fb93du, 4);
+        REQUIRE(wait() == 1);
+        CHECK(step());
+        CHECK(m.read16(0x8c386946u) == 1);
+        REQUIRE(wait() == 1);
+        CHECK_FALSE(step());
+    }
+    SUBCASE("native 1INT cancels the pending half") {
+        m.write8(0x8c3fb93bu, 7);
+        CHECK(wait() == 2);
+        m.write32(0x8c386938u, 0x20000u);
+        CHECK(wait() == 2);
+        m.write32(0x8c386938u, 0);
+        m.write8(0x8c3fb93bu, 0xff);
+        REQUIRE(wait() == 1);
+        CHECK_FALSE(step());
+    }
+    SUBCASE("an ungrouped attachment inherits the parent clock, an independent task does not") {
+        constexpr auto child = 0x8c3bd0f0u, parent = 0x8c3bca9cu;
+        m.write32(child + 0x14u, parent);
+        m.write16(parent + 4u, 0xa1u);
+        auto deferred = [&](p2::Decision decision) {
+            c.r[4] = child;
+            const bool held = p2::begin_actor_step(c, m, decision);
+            p2::end_actor_step(c, m, nullptr, nullptr);
+            return held;
+        };
+        CHECK(deferred({p2::Decision::Idle, 0}));
+        CHECK(deferred({p2::Decision::Launch, 0}));
+        m.write16(child + 4u, 0x30u);
+        CHECK_FALSE(deferred({}));
+        m.write16(child + 4u, 0);
+        REQUIRE(wait() == 1);
+        REQUIRE(step());
+        CHECK_FALSE(deferred({p2::Decision::Idle, 0}));
+    }
+}
+
+}  // namespace dream::mslug6::patches

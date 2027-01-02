@@ -47,6 +47,7 @@ constexpr i18n::BuiltinRow kTranslations[] = {
     {"patch.render_timing", "Render Timing Optimization", "绘制时序优化", "繪製時序最佳化"},
     {"patch.loading_optimization", "Loading Optimization", "加载优化", "載入最佳化"},
     {"patch.map_resource_preload", "Map Resource Preload", "地图资源预加载", "地圖資源預載"},
+    {"patch.experimental_60fps", "Experimental 60 FPS", "实验性60帧", "實驗性60幀"},
 };
 
 }  // namespace
