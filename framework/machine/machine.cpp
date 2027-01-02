@@ -165,6 +165,7 @@ bool BootMachine::init(const MachineConfig& cfg, Patches& patches,
     // PowerVR core & TA FIFO hooks.
     sys.memory.map_mmio(dream::pvr::Core::kRegBase, dream::pvr::Core::kRegEnd, &pvr);
     sys.memory.map_mmio(dream::pvr::Core::kFifoBase, dream::pvr::Core::kFifoEnd, &pvr);
+    patches.on_pvr_ready(pvr);
     if (cfg.stop_on_ta) {
         pvr.on_first_ta_data = [this] {
             reached_ta = true;

@@ -102,6 +102,10 @@ void Patches::on_machine_ready(System& sys, aw::Machine* atomiswave) {
     for (auto& patch : patches_) patch->on_machine_ready(sys, atomiswave);
 }
 
+void Patches::on_pvr_ready(pvr::Core& core) {
+    for (auto& patch : patches_) patch->on_pvr_ready(core);
+}
+
 void Patches::capture(Checkpoint& slot) {
     for (auto& patch : patches_) patch->capture(slot);
 }

@@ -22,6 +22,9 @@ class Aica;
 namespace aw {
 class Machine;
 }
+namespace pvr {
+class Core;
+}
 namespace render {
 struct Frame;
 struct Polygon;
@@ -64,6 +67,7 @@ public:
     void request_live_change(std::string_view key, int value);
     void sync_live_values(System& sys, const std::function<void(std::string_view, int)>& changed);
     void on_machine_ready(System& sys, aw::Machine* atomiswave);
+    void on_pvr_ready(pvr::Core& core);
     void capture(Checkpoint& slot);
     void on_guest_vblank(System& sys);
     void on_window_vblank(System& sys, const aica::Aica* aica);

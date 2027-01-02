@@ -17,6 +17,8 @@ public:
     virtual void request_live_change(int) {}
     virtual std::optional<int> live_value(System&) const { return std::nullopt; }
     virtual void on_machine_ready(System&, aw::Machine*) {}
+    // The register and TA ranges are mapped. A patch may attach handlers for this run.
+    virtual void on_pvr_ready(pvr::Core&) {}
     virtual void capture(Checkpoint&) {}
     virtual void on_guest_vblank(System&) {}
     virtual void on_window_vblank(System&, const aica::Aica*) {}

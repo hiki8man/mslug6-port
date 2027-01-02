@@ -6,6 +6,7 @@
 
 #include "dream/render/display_list.h"
 #include "dream/render/texture.h"
+#include "dream/runtime/pvr/core.h"
 #include "dream/runtime/system.h"
 
 #include "doctest.h"
@@ -83,6 +84,37 @@ TEST_CASE("texture filtering is optional for both empty and legacy patch registr
     constexpr TextureTransformFilter filter = [](const render::TextureInfo&) { return false; };
     const Patches selected(factories, filter);
     CHECK(selected.texture_filter() == filter);
+}
+
+TEST_CASE("only an enabled patch attaches a handoff to this boot's PVR") {
+    struct Handoff : NonTexturePatch {
+        Handoff() : NonTexturePatch({"handoff", "Handoff", "test", MenuOption::toggle(false)}) {}
+        bool active = false;
+        bool configure(int value, const PatchOptions&) override {
+            active = value != 0;
+            return active;
+        }
+        void on_pvr_ready(pvr::Core& core) override {
+            if (active)
+                core.texture_handoff = [](std::uint32_t, bool, bool) {
+                    return pvr::Core::TextureRanges{};
+                };
+        }
+    };
+    constexpr PatchFactory create = []() -> std::unique_ptr<Patch> {
+        return std::make_unique<Handoff>();
+    };
+    constexpr std::array factories{create};
+    Patches patches(factories);
+    std::string error;
+    for (bool enabled : {false, true, false}) {
+        auto sys = std::make_unique<System>();
+        pvr::Core core(sys->sched, sys->holly, sys->spg, sys->memory);
+        REQUIRE(
+            patches.configure(PatchSettings{{"handoff", enabled}}, {"test", false, false}, error));
+        patches.on_pvr_ready(core);
+        CHECK(static_cast<bool>(core.texture_handoff) == enabled);
+    }
 }
 
 TEST_CASE("non-texture patches preserve GPU texture paths and legacy callbacks") {
