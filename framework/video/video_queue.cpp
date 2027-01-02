@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <stdexcept>
+#include <unordered_map>
 #include <utility>
 
 #include "dream/runtime/pvr/core.h"
@@ -36,6 +38,53 @@ bool valid_frame(const FrameHeader& h, std::size_t pixel_bytes) {
     if (!visible)
         return !(h.flags & kOffscreen) && !pixel_bytes;
     return (h.flags & kEnabled) && pixel_bytes == h.width * h.height * sizeof(std::uint32_t);
+}
+
+// Retain the actual guest pages in VideoSnapshots::pages_. Only this draw sees
+// the preserved bytes. The next scan-out or RTT must see the new contents.
+void overlay_textures(VideoState& state, pvr::Core::TextureRanges ranges) {
+    std::shared_ptr<VideoPages> pages;
+    std::array<std::shared_ptr<VideoChunk>, kVideoChunkCount> chunks{};
+    std::unordered_map<std::size_t, std::shared_ptr<VideoPage>> touched;
+    for (const auto& range : ranges) {
+        std::size_t offset = range.offset;
+        auto bytes = range.bytes;
+        if (bytes.empty())
+            continue;
+        if (range.palette) {
+            if (offset < 0x1000 || offset >= sizeof(state.regs) ||
+                bytes.size() > sizeof(state.regs) - offset)
+                throw std::out_of_range("invalid palette handoff");
+            std::memcpy(reinterpret_cast<std::uint8_t*>(state.regs.data()) + offset, bytes.data(),
+                        bytes.size());
+            continue;
+        }
+        constexpr auto size = kVideoPageCount * kVideoPageSize;
+        if (offset >= size || bytes.size() > size - offset)
+            throw std::out_of_range("invalid VRAM handoff");
+        if (!pages)
+            pages = std::make_shared<VideoPages>(*state.pages);
+        while (!bytes.empty()) {
+            const auto index = offset / kVideoPageSize;
+            auto& page = touched[index];
+            if (!page) {
+                const auto c = index / kVideoPagesPerChunk;
+                if (!chunks[c]) {
+                    chunks[c] = std::make_shared<VideoChunk>(*pages->chunks[c]);
+                    pages->chunks[c] = chunks[c];
+                }
+                page = std::make_shared<VideoPage>(*(*state.pages)[index]);
+                (*chunks[c])[index % kVideoPagesPerChunk] = page;
+            }
+            const auto within = offset % kVideoPageSize;
+            const auto n = std::min(bytes.size(), kVideoPageSize - within);
+            std::memcpy(page->data() + within, bytes.data(), n);
+            bytes = bytes.subspan(n);
+            offset += n;
+        }
+    }
+    if (pages)
+        state.pages = std::move(pages);
 }
 }  // namespace
 
@@ -148,8 +197,11 @@ VideoRender VideoSnapshots::draw(System& sys, const std::uint32_t* regs,
         job.stream.assign(stream.begin(), stream.end());
     const auto target = job.state.regs[pvr::Core::kFbWSof1 / 4];
     job.address = target & 0x00FFFFFFu;
-    if (!(target & 0x01000000u))
+    if (!(target & 0x01000000u)) {
+        if (const auto ranges = pvr::Core::screen_textures(regs); !ranges.empty())
+            overlay_textures(job.state, ranges);
         job.background_patches = patches.capture_render_background(sys);
+    }
     return job;
 }
 

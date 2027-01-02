@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <vector>
 
 #include "dream/runtime/holly/intc.h"
@@ -93,6 +94,29 @@ public:
     // Account for a verified native polygon header and its contiguous 32-byte vertices.
     // On refusal the caller must feed the original packets starting at the header.
     bool write_native(std::uint32_t pcw, unsigned vertex_count, bool continuation = false);
+
+    // Guest thread, before a new upload. Visit each unsubmitted ISP list without
+    // consuming it. The stream is valid only for the duration of the callback.
+    using PendingVisitor = std::function<void(std::uint32_t isp, bool saved,
+                                              const std::vector<std::uint32_t>& stream)>;
+    void visit_pending_streams(const PendingVisitor& visit) const;
+
+    // The same ISP address may be reused before its previous list is consumed.
+    // Keep any retained data attached to the actual active or saved list.
+    enum class ListChange { SaveActive, DropActive, DropSaved, Reset };
+    std::function<void(std::uint32_t isp, ListChange)> on_list_change;
+
+    // A producer may preserve texture bytes referenced by a pending ISP list.
+    // Ranges borrow its storage only until on_render returns. The snapshot
+    // consumer must take its own copy, never patch the guest's memory.
+    struct TextureRange {
+        std::uint32_t offset;  // VRAM byte offset, or palette register byte offset
+        std::span<const std::uint8_t> bytes;
+        bool palette = false;
+    };
+    using TextureRanges = std::span<const TextureRange>;
+    std::function<TextureRanges(std::uint32_t isp, bool saved, bool screen)> texture_handoff;
+    static TextureRanges screen_textures(const std::uint32_t* regs) noexcept;
 
     std::uint32_t reg(std::uint32_t offset) const noexcept { return regs_[offset >> 2]; }
     // The whole register block, for callers that need several registers as a unit: describing the

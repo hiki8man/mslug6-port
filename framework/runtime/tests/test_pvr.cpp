@@ -149,6 +149,35 @@ TEST_CASE("checkpoint: restore both TA banks and continue a half-submitted sprit
     CHECK(draws == expected);
 }
 
+TEST_CASE("pvr: pending list inspection sees both banks and leaves them intact") {
+    Rig r;
+    auto& m = r.sys.memory;
+    for (unsigned bank = 1; bank <= 2; ++bank) {
+        m.write32(0xA05F8128u, bank << 20);
+        r.list_init();
+        r.chunk(Rig::pcw(pvr::kEndOfList, bank));
+    }
+    unsigned seen = 0;
+    const auto inspect = [&](std::uint32_t isp, bool saved, const auto& words) {
+        CHECK(saved == (isp == 0x100000u));
+        REQUIRE(words.size() == 8);
+        CHECK(words[0] == Rig::pcw(pvr::kEndOfList, isp >> 20));
+        seen |= isp;
+    };
+    r.core.visit_pending_streams(inspect);
+    CHECK(seen == 0x300000u);
+    for (unsigned bank = 1; bank <= 2; ++bank) {
+        m.write32(0xA05F8020u, bank << 20);
+        r.core.on_render = [&](const auto& words) { inspect(bank << 20, bank == 1, words); };
+        seen = 0;
+        m.write32(0xA05F8014u, 1u);
+        CHECK(seen == (bank << 20));
+        seen = 0;
+        r.core.visit_pending_streams(inspect);
+        CHECK(seen == (bank == 1 ? 0x200000u : 0u));
+    }
+}
+
 TEST_CASE("pvr: STARTRENDER completes on the clock; texture and frame-buffer paths are tracked") {
     Rig r;
     auto& m = r.sys.memory;

@@ -18,6 +18,21 @@ namespace dream::pvr {
 // Frame B separate instead of concatenating both into Frame A and leaving Frame B empty (1 black
 // frame). DREAM_TA_LEGACY_RESET=1 restores the old single-stream reset behavior for comparison.
 namespace {
+// on_render predates snapshots and only passes a TA stream. Bind the borrowed
+// ranges to this render call, not the renderer, to cover both launch paths.
+struct ScreenTextures {
+    const std::uint32_t* regs;
+    Core::TextureRanges ranges;
+    static thread_local const ScreenTextures* current;
+    const ScreenTextures* previous = current;
+    ScreenTextures(const std::uint32_t* regs_, Core::TextureRanges ranges_)
+        : regs(regs_), ranges(ranges_) {
+        current = this;
+    }
+    ~ScreenTextures() { current = previous; }
+};
+thread_local const ScreenTextures* ScreenTextures::current = nullptr;
+
 bool ta_list_model() {
     static const bool legacy = std::getenv("DREAM_TA_LEGACY_RESET") != nullptr;
     return !legacy;
@@ -272,6 +287,8 @@ void Core::capture(Checkpoint& slot) {
 }
 
 void Core::reset() {
+    if (on_list_change)
+        on_list_change(0, ListChange::Reset);
     if (auto* host = HostDraw::current())
         host->reset();
     if (auto* trace = DrawTrace::current())
@@ -286,6 +303,32 @@ void Core::reset() {
     bank.saved.clear();
     fifo_fill_ = 0;
     seen_ta_data_ = false;
+}
+
+void Core::visit_pending_streams(const PendingVisitor& visit) const {
+    if (!ta_list_model())
+        return;
+    const auto inspect = [&](std::uint32_t isp, const auto& words, bool saved) {
+        if (words.empty())
+            return;
+        if (auto* host = HostDraw::current()) {
+            // Native strips can reserve empty words. As with checkpoint capture,
+            // expand a private copy, leaving the compact live list untouched.
+            auto copy = words;
+            host->restore_stream(copy, isp, saved);
+            visit(isp, saved, copy);
+        } else {
+            visit(isp, saved, words);
+        }
+    };
+    const auto& bank = isp_bank(this);
+    inspect(bank.active_base, ta.stream, false);
+    for (const auto& [isp, words] : bank.saved) inspect(isp, words, true);
+}
+
+Core::TextureRanges Core::screen_textures(const std::uint32_t* regs) noexcept {
+    const auto* draw = ScreenTextures::current;
+    return draw && draw->regs == regs ? draw->ranges : TextureRanges{};
 }
 
 void Core::start_render() {
@@ -306,8 +349,15 @@ void Core::start_render() {
                          {static_cast<std::uint32_t>(spg_.frames()), base, regs_[kFbWSof1 >> 2],
                           regs_[kParamBase >> 2] & 0x00FFFFE0u, source},
                          words);
-        if (on_render)
+        if (texture_handoff && source != DrawTrace::Legacy) {
+            const bool screen = !(reg(kFbWSof1) & 0x01000000u);
+            const auto ranges = texture_handoff(base, source == DrawTrace::Saved, screen);
+            ScreenTextures scope(reg_block(), screen ? ranges : TextureRanges{});
+            if (on_render)
+                on_render(words);
+        } else if (on_render) {
             on_render(words);
+        }
     };
     if (!ta_list_model()) {
         submit(ta.stream, DrawTrace::Legacy, regs_[kTaIspBase >> 2] & 0x00FFFFE0u);
@@ -324,6 +374,8 @@ void Core::start_render() {
         stream_words = ta.stream.size();
         submit(ta.stream, DrawTrace::Active, bank.active_base);
         ta.reset();
+        if (on_list_change && bank.saved.contains(param_base))
+            on_list_change(param_base, ListChange::DropSaved);
         bank.saved.erase(param_base);
     } else if (auto it = bank.saved.find(param_base);
                it != bank.saved.end() && !it->second.empty()) {
@@ -527,6 +579,8 @@ void Core::write(std::uint32_t addr, std::uint32_t value, unsigned size) {
                     if (!ta.stream.empty()) {
                         if (auto* host = HostDraw::current())
                             host->save_bank(bank.active_base);
+                        if (on_list_change)
+                            on_list_change(bank.active_base, ListChange::SaveActive);
                         bank.saved[bank.active_base] = std::move(ta.stream);
                         ta.reset();
                     }
@@ -537,6 +591,8 @@ void Core::write(std::uint32_t addr, std::uint32_t value, unsigned size) {
             }
             return;
         case kTaListCont:
+            if (on_list_change)
+                on_list_change(isp_bank(this).active_base, ListChange::DropActive);
             if (auto* host = HostDraw::current())
                 host->discard_active();
             if (auto* trace = DrawTrace::current())

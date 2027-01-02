@@ -474,6 +474,48 @@ TEST_CASE("video: snapshots own TA data and skip background patches for render-t
     CHECK(rtt.state.pages == screen.state.pages);
 }
 
+TEST_CASE("video: borrowed texture versions belong only to the matching screen submission") {
+    using Core = dream::pvr::Core;
+    dream::System sys;
+    Core core(sys.sched, sys.holly, sys.spg, sys.memory);
+    Patches patches(std::span<const PatchFactory>{});
+    VideoSnapshots snapshots;
+    VideoRender job;
+    constexpr auto edge = kVideoPagesPerChunk * kVideoPageSize;
+    sys.memory.write8(0x04000000u + edge, 42);
+    const auto original = snapshots.capture(sys.memory);
+    std::array<std::uint8_t, 4> bytes{7, 8, 9, 10};
+    const Core::TextureRange ranges[]{{edge - 1, bytes}, {0x1000, bytes, true}};
+    bool screen = false;
+    core.texture_handoff = [&](std::uint32_t isp, bool saved, bool value) -> Core::TextureRanges {
+        CHECK(isp == 0);
+        CHECK_FALSE(saved);
+        screen = value;
+        return ranges;
+    };
+    core.on_render = [&](const auto& words) {
+        CHECK(Core::screen_textures(nullptr).empty());
+        job = snapshots.draw(sys, core.reg_block(), words, patches);
+    };
+    core.write(Core::kRegBase + Core::kStartRender, 1, 4);
+    CHECK(screen);
+    CHECK(Core::screen_textures(core.reg_block()).empty());
+    CHECK(job.state.regs[0x1000 / 4] == 0x0a090807);
+    CHECK(core.reg(0x1000) == 0);
+    bytes.fill(0);
+    const auto& pages = *job.state.pages;
+    CHECK((*pages[kVideoPagesPerChunk - 1]).back() == 7);
+    CHECK((*pages[kVideoPagesPerChunk]).front() == 8);
+    CHECK(pages[0] == (*original)[0]);
+    CHECK(snapshots.capture(sys.memory) == original);
+    CHECK((*(*original)[kVideoPagesPerChunk]).front() == 42);
+    core.write(Core::kRegBase + Core::kFbWSof1, 0x01000000u, 4);
+    core.write(Core::kRegBase + Core::kStartRender, 1, 4);
+    CHECK_FALSE(screen);
+    CHECK(job.state.pages == original);
+    CHECK(job.state.regs[0x1000 / 4] == 0);
+}
+
 TEST_CASE("video: VRAM snapshots share clean pages and preserve previous frame contents") {
     dream::mem::DcMemory memory;
     VideoSnapshots snapshots;
