@@ -71,6 +71,36 @@ def contact_cooldown(ops, slot):
     return None
 
 
+def oscillation(ops, slot):
+    # A triangular speed ramp adds/subtracts a vertical offset and reverses
+    # sign at zero. The ramp and its flags must advance on the same visit.
+    if len(ops) < 83 or slot != "@r15" or ops[11] != "tst #2,r0":
+        return None
+    counter = re.fullmatch(r"mov #(\d+),r0", ops[17])
+    if not counter:
+        return None
+    field = int(counter[1])
+    bits = field + 2
+    for i, sign in ((13, "add"), (25, "sub")):
+        if ops[i:i+11] != [
+                "mov.l @(4,r15),r2", "mov.w #136,r0", "mov.l @(r0,r2),r3", "mov.l @r15,r2",
+                f"mov #{field},r0", "mov.w @(r0,r2),r2", "mov #15,r1", "shad r1,r2",
+                "mov.l @(4,r3),r0", f"{sign} r2,r0", "mov.l r0,@(4,r3)"]:
+            return None
+    if (ops[7:11] == ops[36:40] and ops[8] == f"mov #{bits},r1" and ops[40] == "tst #1,r0"
+            and ops[42:47] == ["mov.l @r15,r2", f"mov #{field},r0", "mov.w @(r0,r2),r3",
+                               "add #-1,r3", "mov.w r3,@(r0,r2)"]
+            and ops[48:53] == ["mov.l @r15,r0", f"mov #{field},r3", "mov.w @(r0,r3),r2",
+                               "add #1,r2", "mov.w r2,@(r0,r3)"]
+            and ops[54] == f"mov #{field},r0" and ops[63] == "or r1,r3"
+            and ops[66:70] == ["mov.l @r15,r2", f"mov #{field},r0", "mov.w @(r0,r2),r1", "cmp/pl r1"]
+            and ops[75:83] == ["and r1,r3", "mov.b r3,@(r0,r2)", "mov.l @r15,r3",
+                               f"mov #{bits},r0", "mov #2,r2", "mov.b @(r0,r3),r1",
+                               "xor r2,r1", "mov.b r1,@(r0,r3)"]):
+        return field
+    return None
+
+
 def sprite_spins(ops, slot):
     # signed work word -> wrapping angle -> high byte of the sprite rotation.
     # A leaf routine may compute this for both graphics and child hitboxes.

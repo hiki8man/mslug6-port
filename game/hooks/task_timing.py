@@ -339,6 +339,18 @@ def apply(source, ns):
                          f"{ns}spin_half_step(m.read32(c.r[15] + {arg}u), c.r[{reg}]);\n")
             counts["sprite_spin"] += 1
 
+        field = motion.oscillation(ops, slot)
+        if field is not None:
+            # Split the Q16 displacement, keep the ramp and flag transitions together.
+            for i in (19, 31):
+                at = start + instructions[i+1].start()
+                edits[at] = f"    if ({ns}combat_active()) c.r[1] = 14u;\n"
+            for i in (45, 51, 63, 75, 81):
+                at = start + instructions[i].end()
+                edits[at] = (f"    if (!{ns}combat_active() || !{ns}hold_private_clock(m.read32(c.r[15]) + "
+                             f"{field}u, {pcs[45]:#x}u))\n    ")
+            counts["oscillation"] += 1
+
         for kind, update, branch, hold in _timer_sites(ops, pcs, loads, slot):
             if kind == "wait" and _collision_poll(ops, pcs, branch):
                 entry = pcs.index(int(ops[branch].split()[1], 16))
@@ -378,7 +390,7 @@ def apply(source, ns):
     # drift rather than silently changing which clocks or distances are live.
     expected = dict(wait=7, reload=7, lifetime=9, phase=2, guidance=1, distance=1,
                     collision_poll=1, sound_clock=2, resistance=3,
-                    contact_cooldown=1, script_step=1, walk_budget=4, sprite_spin=5)
+                    contact_cooldown=1, script_step=1, walk_budget=4, sprite_spin=5, oscillation=1)
     if counts != expected:
         raise ValueError(f"P3-F translation changed: expected {expected}, found {dict(counts)}")
     print("P3-F task clocks:", dict(counts))
