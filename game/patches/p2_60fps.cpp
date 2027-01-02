@@ -132,6 +132,7 @@ struct State {
     enum class AnimationPass { Normal, Decide, ContactOnly } animation_pass = AnimationPass::Normal;
     std::uint32_t setup_pose = 0;
     std::uint32_t dispatch_task = 0;
+    SweepKind sweep_kind = SweepKind::Velocity;
     struct PrivateClock {
         std::uint64_t step = ~0ull;
         bool half = false;
@@ -1006,6 +1007,7 @@ bool full_animation_step() noexcept {
 bool begin_actor_step(sh4::Ctx& c, Memory& m, Decision decision) {
     const auto task = c.r[4];
     g.dispatch_task = task;
+    g.sweep_kind = SweepKind::Velocity;
     g.setup_pose = 0;
     g.animation_pass = State::AnimationPass::Normal;
     if (g.combat) {
@@ -1549,6 +1551,11 @@ void move_d21c_post(sh4::Ctx&, Memory& m, const SavedD21c& saved) {
     m.write32(saved.pos + 12u, static_cast<std::uint32_t>(saved.orig_vy));
 }
 
+void mark_sweep_distance(std::uint32_t task, SweepKind kind) noexcept {
+    if (g.combat && task == g.dispatch_task)
+        g.sweep_kind = kind;
+}
+
 Saved72510 move_72510_pre(sh4::Ctx& c, Memory& m) {
     Saved72510 s{};
     if (!g.combat)
@@ -1582,6 +1589,11 @@ Saved72510 move_72510_pre(sh4::Ctx& c, Memory& m) {
     if (!is_ram(sp))
         return s;
     s.task = c.r[4];
+    // Temporary probes already specify an entire segment.
+    if (s.task == g.dispatch_task && g.sweep_kind == SweepKind::Probe) {
+        g.sweep_kind = SweepKind::Velocity;
+        return s;
+    }
     s.orig_vx = static_cast<std::int32_t>(m.read32(sp + 0u));
     s.orig_vy = static_cast<std::int32_t>(m.read32(sp + 4u));
     if (is_ram(s.task)) {

@@ -2,6 +2,7 @@
 import re
 from collections import Counter
 
+import motion_timing as motion
 from action_timing import _CALL, _HEADER, _PLAY, _SET, _START, _TEST
 from task_timing import _INS, _workspace
 
@@ -143,6 +144,13 @@ def apply(source, ns):
     counts = Counter()
     for pc, (start, body) in bodies.items():
         calls = seq[pc]
+        # Named tasks and anonymous callbacks share this dispatch path.
+        if calls and calls[0] == "fn_8c073ad6" and motion.fixed_probe(
+                calls, [i[2] for i in _INS.finditer(body)]):
+            sweep = _CALL.search(body)
+            edits.append((start + sweep.start(), f"        {ns}mark_sweep_distance("
+                          f"c.r[4], {ns}SweepKind::Probe);\n"))
+            counts["fixed_probe"] += 1
         if _refresh_site(calls, anim):
             draw = next(m for m in _CALL.finditer(body) if m[2] == _DRAW)
             ins = list(_INS.finditer(body))
@@ -233,7 +241,7 @@ def apply(source, ns):
                 for pc, target in sorted(edges.items())]
     print("P3-O task decisions:", dict(counts), "direct", len(direct), flush=True)
     if (len(setups) != 3 or len(direct) != 7
-            or counts != dict(poll=3, setup_edge=8, contact=2, duration=1, animation_sample=1)):
+            or counts != dict(poll=3, setup_edge=8, contact=2, duration=1, animation_sample=1, fixed_probe=1)):
         raise ValueError(f"unexpected random decision sites {counts}, setups={len(setups)}")
     parts = []
     last = 0

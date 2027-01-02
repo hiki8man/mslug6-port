@@ -133,6 +133,31 @@ TEST_CASE(
         advance();
         visit(true, false);
     }
+    SUBCASE("one-shot terrain sweeps preserve reach without changing ordinary velocity") {
+        sh4::Ctx move{};
+        constexpr auto task = 0x8c3bd0f0u, sp = 0x8ce92000u;
+        move.r[4] = task;
+        move.r[15] = sp;
+        move.pr = 0x8c073e86u;
+        m.write16(task + 4u, 0x30u);
+        REQUIRE_FALSE(p2::begin_actor_step(move, m, {}));
+        auto sweep = [&] {
+            m.write32(sp, 0u - (3u << 16));
+            m.write32(sp + 4u, 8u << 16);
+            return p2::move_72510_pre(move, m);
+        };
+        p2::mark_sweep_distance(task, p2::SweepKind::Probe);
+        CHECK_FALSE(sweep().active);
+        CHECK(m.read32(sp) == 0u - (3u << 16));
+        CHECK(m.read32(sp + 4u) == (8u << 16));
+
+        p2::mark_sweep_distance(task + 0xb4u, p2::SweepKind::Probe);
+        const auto ordinary = sweep();
+        REQUIRE(ordinary.active);
+        CHECK(ordinary.half_vx == -98304);
+        CHECK(ordinary.half_vy == 262144);
+        p2::end_actor_step(move, m, nullptr, nullptr);
+    }
     SUBCASE("a paused request spanning multiple native waits carries a half once") {
         m.write8(0x8c3fc32eu, 1);
         CHECK(wait() == 2);

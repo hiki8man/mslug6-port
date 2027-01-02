@@ -50,7 +50,7 @@ aw_add_game(
             hooks/maximum_brightness.py hooks/render_timing.py hooks/sprite_draws.py hooks/warning_idle.py
             hooks/p2_60fps.py hooks/task_timing.py hooks/action_timing.py hooks/private_timing.py
             hooks/repeat_timing.py hooks/event_timing.py hooks/stack_accel.py hooks/feedback_timing.py
-            hooks/flight_timing.py hooks/random_timing.py
+            hooks/flight_timing.py hooks/random_timing.py hooks/motion_timing.py
 )
 
 if(TARGET aw_external_core)

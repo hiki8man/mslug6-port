@@ -6,6 +6,8 @@ against their translated instruction shapes. Both are combat-only.
 import re
 from collections import Counter
 
+import motion_timing as motion
+
 _FN = re.compile(r"^static void fn_(8c[0-9a-f]{6})__resume\([^\n]+\) \{$", re.M)
 _INS = re.compile(r"^    // (0x8c[0-9a-f]{6}): ([^\n]+)\n", re.M)
 _STACK = r"(@(?:r15|\(\d+,r15\)))"
@@ -306,6 +308,15 @@ def apply(source, ns):
                     raise ValueError(f"duplicate task branch at {pcs[branch]:#x}")
                 edits[at] = f"    if ({ns}skip_task_clock()) c.t = {str(t_value).lower()};\n"
 
+        for i in motion.resistance_clocks(ops, pcs):
+            gate(i)
+            counts["resistance"] += 1
+        if "fn_8c0d9c2c(c, m);" in body:
+            cooldown = motion.contact_cooldown(ops, slot)
+            if cooldown is not None:
+                gate(cooldown)
+                counts["contact_cooldown"] += 1
+
         for kind, update, branch, hold in _timer_sites(ops, pcs, loads, slot):
             if kind == "wait" and _collision_poll(ops, pcs, branch):
                 entry = pcs.index(int(ops[branch].split()[1], 16))
@@ -344,7 +355,8 @@ def apply(source, ns):
     # Like the target-clamp checks in P3-E, fail the build on translation
     # drift rather than silently changing which clocks or distances are live.
     expected = dict(wait=7, reload=7, lifetime=9, phase=2, guidance=1, distance=1,
-                    collision_poll=1, sound_clock=2)
+                    collision_poll=1, sound_clock=2, resistance=3,
+                    contact_cooldown=1)
     if counts != expected:
         raise ValueError(f"P3-F translation changed: expected {expected}, found {dict(counts)}")
     print("P3-F task clocks:", dict(counts))
