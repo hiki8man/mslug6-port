@@ -153,14 +153,14 @@ TEST_CASE("Ninja prepares a single packet sequence only for stable whole texture
         packed = eligible = false;
     }
     Trace trace(
-        [](void* raw, Trace::Event tag, std::span<const unsigned> m,
+        [](void* raw, Trace::Event tag, std::span<const unsigned> meta,
            std::span<const std::byte> data) noexcept {
-            if (tag != Trace::Inputs || m.size() != 3)
+            if (tag != Trace::Inputs || meta.size() != 3)
                 return;
             auto& out = *static_cast<Capture*>(raw);
             ++out.calls;
-            out.queue = m[0];
-            out.stride = m[1];
+            out.queue = meta[0];
+            out.stride = meta[1];
             if (data.size() == sizeof(out.data))
                 std::memcpy(out.data.data(), data.data(), data.size());
         },

@@ -190,10 +190,13 @@ struct ZipReader {
 
 bool read_zip(const fs::path& path, const Cartridge& cart, std::vector<ChipData>& out,
               std::string& error) {
+    struct FileCloser {
+        void operator()(FILE* handle) const noexcept { std::fclose(handle); }
+    };
 #ifdef _WIN32
-    std::unique_ptr<FILE, decltype(&std::fclose)> file(_wfopen(path.c_str(), L"rb"), std::fclose);
+    std::unique_ptr<FILE, FileCloser> file(_wfopen(path.c_str(), L"rb"));
 #else
-    std::unique_ptr<FILE, decltype(&std::fclose)> file(std::fopen(path.c_str(), "rb"), std::fclose);
+    std::unique_ptr<FILE, FileCloser> file(std::fopen(path.c_str(), "rb"));
 #endif
     ZipReader archive;
     auto* zip = &archive.zip;
